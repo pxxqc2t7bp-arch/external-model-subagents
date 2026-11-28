@@ -1,0 +1,104 @@
+# External Model Subagents（v3.0 — 受控堆内存的 Rust 多模型子代理与 Swarm 调度中心）
+
+[English](./README.md) | 简体中文
+
+超轻量级原生**纯 `std` Rust MCP Server 与 CLI 调度中枢**（`~800 KB` Release 二进制、`~2 MB` 空闲 RSS、`0.0%` 空闲 CPU），用于在 Antigravity 中统一编排外部 AI 编程 CLI（**OpenAI Codex**、**Claude Code**、**Trae**、**ZCode**、**DeepSeek**、**Kimi** 及自定义 CLI）与零密钥暴露的 **HTTP SSE 模型通道**（**Pi**、**OpenRouter**、自定义网关）。
+
+## v3.0 核心能力
+
+- **结构化多模型 Swarm 协作模式（`swarm`）**：
+  - **`panel`（评审团）**：多模型并行审查/分析，基于置信度加权的 `SWARM_VOTE` 共识裁决，容忍单节点局部失败。
+  - **`pipeline`（流水线）**：多阶段串行工作流（`analyze -> refine -> verify`），支持单遍有界模板变量展开（`{task}`、`{prev_output}`、`{context.<stage>}`）与输出校验器（`non_empty`、`json_valid`、`contains`、`min_chars`）。
+  - **`debate`（对抗辩论）**：多轮 `proposer`（正方）与 `challenger`（反方）交叉质询，最后由独立 `judge`（裁判）模型给出裁决。
+- **丰富的 CLI + 零凭据泄露 HTTP 生态**：
+  - 内置 `codex`、`claude`、`trae`、`zcode`、`deepseek`（CLI + R1 推理 HTTP 回退）、`kimi`（CLI + Moonshot HTTP 回退）及 `pi`（HTTP SSE）适配器。
+  - 支持声明式扩展 `harnesses.json`（自定义 CLI）与 `http-harnesses.json`（`openai_sse` / `anthropic_sse`，通过 `curl -K -` 标准输入传递鉴权头——进程 `argv` 与子进程环境变量中零 API Key 暴露）。
+- **三条 100% 正交解耦的控制轴**：
+  1. **Headless Guard（无头防护）**：自动剥离 GUI 弹窗、TTY 钩子、远端 OAuth 插件阻塞以及自递归 MCP 死循环。
+  2. **`project_rules`（`smart` | `on` | `off`）**：独立控制 `AGENTS.md` / `CLAUDE.md` 项目规则，绝不误伤 MCP 与本地 Skills。
+  3. **`capabilities`（`code` | `full`）与 `mcps: [...]`**：默认零外部 MCP 秒级启动，支持按名称精准切片挂载 MCP 或开启全量插件能力。
+- **可观测性、指标与时间旅行调试**：
+  - `ext-models-mcp status --metrics`（或 MCP `status` 传入 `include_metrics: true`）实时输出无锁 `AtomicU64` 派单/Swarm 计数、5 档延迟直方图以及 `#[global_allocator]` 堆内存水位。
+  - `ext-models-mcp debug <call_id>` 与 `ext-models-mcp replay <call_id>` 支持查看调用产物并安全重放（自动拦截含已脱敏密钥的调用）。
+
+## 项目架构
+
+`ext-models-mcp` 采用纯 `std` Rust（仅依赖 `serde_json` 与 Unix `libc`，零异步运行时与重型网络库膨胀）构建为严格的**四层单向依赖架构**：
+
+```mermaid
+flowchart TD
+    Host["主代理 (Master Orchestrator) / CLI 用户"] -->|"stdio JSON-RPC (dispatch, status) / CLI 参数"| Entry["1. 入口与协议层 (main.rs, mcp_server.rs, protocol.rs)"]
+    Entry -->|"边界一次性校验请求 + cancel / deadline"| Orch["2. 编排、Swarm 与路由层 (harness/mod.rs, harness/catalog.rs, swarm/*)"]
+    Orch -->|"Panel / Pipeline / Debate 进程内协作"| Orch
+    Orch -->|"四阶段正交流水线"| Adapters["3. 适配器层 (codex, claude, trae, zcode, deepseek, kimi, pi, custom, http_client)"]
+    Adapters -->|"CommandSpec (argv, stdin, env_remove, temp_files)"| Infra["4. 沙箱、流控与内存底座 (sandbox.rs, stream.rs, alloc_cap.rs, error.rs, metrics.rs, observability.rs)"]
+```
+
+### 分层职责明细
+
+| 层级 | 核心模块 | 关键职责 |
+| :--- | :--- | :--- |
+| **1. 入口与协议层** | `src/main.rs`, `src/mcp_server.rs`, `src/protocol.rs`, `src/debug_cli.rs` | 解析 CLI 参数与有界 JSON-RPC 2.0 请求帧（`<= 512 KiB`），严格只暴露 `dispatch` 与 `status` 两个 MCP 工具；通过 `Condvar` 管理可即时唤醒回收的 `5s` 进度心跳线程，并在收到 `notifications/cancelled` 或 `stdin` EOF 时终止全部在途子进程组。 |
+| **2. 编排、Swarm 与路由层** | `src/harness/mod.rs`, `src/harness/catalog.rs`, `src/swarm/*` | 在入口处一次性完成入参校验（`SwarmSpec`、`DispatchEnv`）；执行严格保版本的 `(harness, provider, model)` 路由（拒绝静默降级模型版本）；编排进程内 `panel`（`thread::scope` + 加权共识）、`pipeline`（`128 KiB` 有界单遍模板 + 校验器）与 `debate`（正反方对抗 + 裁判）。 |
+| **3. 正交适配器层** | `src/harness/{codex,claude,trae,zcode,deepseek,kimi,pi,custom,http_client}.rs` | 所有 CLI 与 HTTP SSE 通道统一实现四阶段 `CommandSpec` 流水线：`build_base` → `apply_headless_guard`（剔除钩子、弹窗与自递归 MCP）→ `apply_project_rules`（`smart` \| `on` \| `off`）→ `apply_capabilities`（`code` \| `mcps` \| `full`），并按行有界解析流式输出。 |
+| **4. 沙箱、流控与内存底座** | `src/sandbox.rs`, `src/stream.rs`, `src/alloc_cap.rs`, `src/error.rs`, `src/metrics.rs`, `src/observability.rs` | 强制执行 `#[global_allocator]` 硬堆内存上限（`EXT_MODELS_MAX_HEAP_MB`，常驻按 `4 MiB` 门禁测试）、`JobPermit` 并发信号量、`-SIGTERM -> -SIGKILL` 进程组看门狗（`ChildGuard`）、不触碰原仓库 `.git/index` 的脏工作区感知 `WorktreeSession` 与 `O(1)` 流式 `.patch` 导出、`0o600` + `O_NOFOLLOW` 安全文件写入、扁平 `RichError`（6 种错误类型）及无锁指标统计。 |
+
+### 三大核心工程不变量
+- **边界解析一次，内部信任类型**：所有非授信 JSON 参数、CLI 选项和配置文件均在入口边界一次性完成校验与裁剪；内部模块（`swarm/*`、各适配器辅助函数）直接操作强类型 Rust 结构，杜绝层层重复判空与过度防御性代码。
+- **零凭据泄露**：目录扫描器仅读取 provider/模型名称元数据；HTTP 适配器通过 `curl -K -` 标准输入传入鉴权头并从子进程环境剔除密钥变量；Claude MCP 配置采用 `0o600` 临时私有文件代替命令行内联参数；标准输出与 `debug`/`replay` 元数据自动脱敏环境密钥。
+- **严格受控的资源开销**：`256 KiB` 工作线程栈、`64 KiB` 有界行读取器、保留前序诊断上下文的 `TailBuffer` 环形尾缓冲，以及 `< 1 MB` 的 LTO Strip Release 二进制体积。
+
+## 快速安装
+
+```bash
+./scripts/install.sh
+```
+
+## 快速示例
+
+```bash
+# 1. 查看已安装的 CLI 通道、模型列表、实时堆水位与累计运行指标
+ext-models-mcp status --metrics
+
+# 2. 运行 3 模型 Panel Swarm 并执行加权共识投票
+ext-models-mcp run --swarm '{"type":"panel","consensus_threshold":0.66,"agents":[{"harness":"codex","role":"security"},{"harness":"claude","role":"architecture"},{"harness":"deepseek","role":"reasoning"}]}' "Audit src/sandbox.rs for race conditions"
+
+# 3. 诊断或重放历史派单
+ext-models-mcp debug c12345_1
+ext-models-mcp replay c12345_1
+```
+
+## 安全边界与扩展配置说明
+
+当显式开启 `capabilities="full"` 时，子代理可调用用户已配置的外部 MCP 服务与插件（携带各自的凭据与外部副作用权限，可能读写 Git worktree 之外的资源），因此仅应在受信任的配置与任务下启用；默认 `capabilities="code"` 不挂载任何外部 MCP。`codex` 与 `claude` 会自动屏蔽本中枢自身的递归 MCP 与桌面控制类 MCP；在 `trae` 上由于 `traecli` 暂无原生禁用规则文件的 CLI 开关，`project_rules="off"` 采用 best-effort 提示级覆盖。
+
+| 配置文件 | 支持字段契约 |
+| :--- | :--- |
+| `harnesses.json` | 每个 CLI 条目必填 `id` 与 `binary`；可选字段为 `strengths`、`args`、`plan_flags`、`write_flags`、`full_flags`、`prompt_via_stdin`、`json_result_field`。参数模板单遍展开 `{cwd}`、`{model}` 与 `{prompt}`。 |
+| `http-harnesses.json` | 每个条目必填 `id`、`endpoint`、`api_key_env` 与 `default_model`；可选字段为 `strengths`、`models`、`extra_headers` 与 `response_format`（别名 `format`，支持 `openai_sse` 或 `anthropic_sse`）。 |
+| `models.json` | 顶层按 harness 名称映射为 `{provider名称: [模型ID数组]}`。 |
+
+上述两类 harness 配置文件均支持顶层数组或包含 `harnesses` 数组的对象，并兼容 `$schema` 字段；可通过 `EXT_MODELS_HARNESSES_FILE`、`EXT_MODELS_HTTP_HARNESSES_FILE` 或 `EXT_MODELS_CATALOG_FILE` 指定自定义路径。
+
+## 环境变量
+
+| 变量名 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `EXT_MODELS_MAX_HEAP_MB` | `16` | Rust 进程硬堆内存上限（MiB，范围 `4..=256`） |
+| `EXT_MODELS_MAX_JOBS` | `3` | 最大并发外部 CLI / HTTP 子进程数（`1..=12`） |
+| `EXT_MODELS_ARTIFACT_TTL_DAYS` | `7` | 自动清理 `/tmp/ext-models` 过期产物的天数（`0` = 禁用） |
+| `EXT_MODELS_DEFAULT_RULES` | `smart` | 默认 `project_rules` 策略（`smart` \| `on` \| `off`） |
+| `EXT_MODELS_DEFAULT_CAPS` | `code` | 默认 `capabilities` 能力档位（`code` \| `full`） |
+| `EXT_MODELS_LOG_FILE` | *(未设置)* | 可选的结构化事件日志文件路径（Unix 下强制 `0o600`） |
+| `EXT_MODELS_LOG_LEVEL` | `info` | 日志级别（`error` \| `warn` \| `info` \| `debug`） |
+| `EXT_MODELS_LOG_FORMAT` | `human` | 日志编码格式（`human` \| `json`） |
+
+## 相关文档
+- [架构设计指南](./ARCHITECTURE.md)
+- [工程与反膨胀契约](./AGENTS.md)
+- [贡献指南](./CONTRIBUTING.md)
+- [变更日志](./CHANGELOG.md)
+
+## 开源协议
+
+MIT

@@ -1,6 +1,8 @@
 # External Model Subagents (v3.0 — Heap-Bounded Rust Swarm & Harness Hub)
 
-Ultra-lightweight native **pure-`std` Rust MCP Server & CLI Hub** (`~650 KB` binary, `~2 MB` idle RSS, `0.0%` idle CPU) for orchestrating external AI coding CLIs (**OpenAI Codex**, **Claude Code**, **Trae**, **ZCode**, **DeepSeek**, **Kimi**, plus custom CLIs) and zero-exposure **HTTP SSE harnesses** (**Pi**, **OpenRouter**, custom gateways) from Antigravity.
+English | [简体中文](./README.zh-CN.md)
+
+Ultra-lightweight native **pure-`std` Rust MCP Server & CLI Hub** (`~800 KB` binary, `~2 MB` idle RSS, `0.0%` idle CPU) for orchestrating external AI coding CLIs (**OpenAI Codex**, **Claude Code**, **Trae**, **ZCode**, **DeepSeek**, **Kimi**, plus custom CLIs) and zero-exposure **HTTP SSE harnesses** (**Pi**, **OpenRouter**, custom gateways) from Antigravity.
 
 ## Key Capabilities in v3.0
 
@@ -18,6 +20,33 @@ Ultra-lightweight native **pure-`std` Rust MCP Server & CLI Hub** (`~650 KB` bin
 - **Observability, Metrics & Time-Travel Debugging**:
   - `ext-models-mcp status --metrics` (or MCP `status` with `include_metrics: true`) reports `AtomicU64` dispatch/swarm counters, 5-bucket latency histograms, and live `#[global_allocator]` heap stats.
   - `ext-models-mcp debug <call_id>` & `ext-models-mcp replay <call_id>` inspect timelines/artifacts and safely replay calls.
+
+## Architecture
+
+`ext-models-mcp` is structured as a strict **four-layer, one-way dependency graph** in pure `std` Rust (`serde_json` + `#[cfg(unix)] libc` only; zero async runtime or TLS crate bloat):
+
+```mermaid
+flowchart TD
+    Host["Master Orchestrator / CLI User"] -->|"stdio JSON-RPC (dispatch, status) / CLI flags"| Entry["1. Entrypoint & Protocol Layer (main.rs, mcp_server.rs, protocol.rs)"]
+    Entry -->|"Boundary-validated request + cancel/deadline"| Orch["2. Orchestration & Routing Layer (harness/mod.rs, harness/catalog.rs, swarm/*)"]
+    Orch -->|"Panel / Pipeline / Debate"| Orch
+    Orch -->|"4-Stage Orthogonal Pipeline"| Adapters["3. Adapter Layer (codex, claude, trae, zcode, deepseek, kimi, pi, custom, http_client)"]
+    Adapters -->|"CommandSpec (argv, stdin, env_remove, temp_files)"| Infra["4. Sandbox & Streaming Primitives (sandbox.rs, stream.rs, alloc_cap.rs, error.rs, metrics.rs, observability.rs)"]
+```
+
+### Layer Breakdown
+
+| Layer | Modules | Core Responsibilities |
+| :--- | :--- | :--- |
+| **1. Entrypoint & Protocol** | `src/main.rs`, `src/mcp_server.rs`, `src/protocol.rs`, `src/debug_cli.rs` | Parses CLI flags and bounded JSON-RPC 2.0 frames (`<= 512 KiB`), exposes exactly two MCP tools (`dispatch` and `status`), manages `Condvar`-synchronized `5s` progress heartbeats, and aborts active requests on `notifications/cancelled` or `stdin` EOF. |
+| **2. Orchestration, Swarm & Router** | `src/harness/mod.rs`, `src/harness/catalog.rs`, `src/swarm/*` | Validates untrusted inputs once at ingress (`SwarmSpec`, `DispatchEnv`); resolves `(harness, provider, model)` with strict version preservation; coordinates in-process `panel` (`thread::scope` + weighted `SWARM_VOTE` consensus), `pipeline` (bounded `128 KiB` single-pass templates + output validators), and `debate` (`proposer` vs `challenger` + `judge`). |
+| **3. Orthogonal Harness Adapters** | `src/harness/{codex,claude,trae,zcode,deepseek,kimi,pi,custom,http_client}.rs` | Every CLI and HTTP SSE harness implements the same 4-stage `CommandSpec` pipeline: `build_base` -> `apply_headless_guard` (strips hooks, GUI popups, and recursive MCPs) -> `apply_project_rules` (`smart` \| `on` \| `off`) -> `apply_capabilities` (`code` \| `mcps` \| `full`), plus bounded line-by-line stdout parsing. |
+| **4. Sandbox, Stream & Memory Primitives** | `src/sandbox.rs`, `src/stream.rs`, `src/alloc_cap.rs`, `src/error.rs`, `src/metrics.rs`, `src/observability.rs` | Enforces `#[global_allocator]` hard heap ceiling (`EXT_MODELS_MAX_HEAP_MB`, tested at `4 MiB`), `JobPermit` concurrency semaphore, `-SIGTERM -> -SIGKILL` process-group supervision (`ChildGuard`), dirty-aware Git `WorktreeSession` with `O(1)` streaming `.patch` export, `0o600` + `O_NOFOLLOW` artifacts/logs, flat `RichError`, and lock-free `AtomicU64` metrics. |
+
+### Core Engineering Invariants
+- **Parse Once at Boundaries, Trust Internally**: Untrusted JSON arguments, CLI flags, and config files are validated and clamped once at ingress; internal `swarm/*` and adapter helpers operate on typed Rust structs without speculative re-checks.
+- **Zero Credential Leakage**: Scanners inspect only provider/model metadata; HTTP SSE adapters pass auth headers via `curl -K -` stdin while stripping `api_key_env` from child environments; Claude MCP configs use ephemeral `0o600` files instead of `argv`; outputs and `debug`/`replay` metadata automatically redact live secrets.
+- **Bounded Resource Footprint**: `256 KiB` worker thread stacks, `64 KiB` bounded line readers, `TailBuffer` ring diagnostics, and `< 1 MB` stripped LTO release binary.
 
 ## Quick Install
 
