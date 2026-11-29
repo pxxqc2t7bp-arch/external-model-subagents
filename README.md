@@ -18,7 +18,9 @@ Ultra-lightweight native **pure-`std` Rust MCP Server & CLI Hub** (`~800 KB` bin
   2. **`project_rules` (`smart` | `on` | `off`)**: Controls `AGENTS.md` / `CLAUDE.md` independently of MCPs and skills.
   3. **`capabilities` (`code` | `full`) & `mcps: [...]`**: Instant zero-MCP default, selective MCP slicing, or full plugin access.
 - **Observability, Metrics & Time-Travel Debugging**:
-  - `ext-models-mcp status --metrics` (or MCP `status` with `include_metrics: true`) reports `AtomicU64` dispatch/swarm counters, 5-bucket latency histograms, and live `#[global_allocator]` heap stats.
+  - Inline `dispatch` / `run` headers and `debug <call_id>` show token counts, TTFT, TPOT, TPS, and call timing.
+  - `ext-models-mcp status --metrics` (or MCP `status` with `include_metrics: true`) reports `AtomicU64` dispatch/swarm counters, 5-bucket latency histograms, and live `#[global_allocator]` heap stats and a `usage_history` summary.
+  - `ext-models-mcp stats [-H H] [-m M] [--since 24h|7d|all] [-n N] [--json]` summarizes recorded calls by harness and model.
   - `ext-models-mcp debug <call_id>` & `ext-models-mcp replay <call_id>` inspect timelines/artifacts and safely replay calls.
 
 ## Architecture
@@ -41,7 +43,7 @@ flowchart TD
 | **1. Entrypoint & Protocol** | `src/main.rs`, `src/mcp_server.rs`, `src/protocol.rs`, `src/debug_cli.rs` | Parses CLI flags and bounded JSON-RPC 2.0 frames (`<= 512 KiB`), exposes exactly two MCP tools (`dispatch` and `status`), manages `Condvar`-synchronized `5s` progress heartbeats, and aborts active requests on `notifications/cancelled` or `stdin` EOF. |
 | **2. Orchestration, Swarm & Router** | `src/harness/mod.rs`, `src/harness/catalog.rs`, `src/swarm/*` | Validates untrusted inputs once at ingress (`SwarmSpec`, `DispatchEnv`); resolves `(harness, provider, model)` with strict version preservation; coordinates in-process `panel` (`thread::scope` + weighted `SWARM_VOTE` consensus), `pipeline` (bounded `128 KiB` single-pass templates + output validators), and `debate` (`proposer` vs `challenger` + `judge`). |
 | **3. Orthogonal Harness Adapters** | `src/harness/{codex,claude,trae,zcode,deepseek,kimi,pi,custom,http_client}.rs` | Every CLI and HTTP SSE harness implements the same 4-stage `CommandSpec` pipeline: `build_base` -> `apply_headless_guard` (strips hooks, GUI popups, and recursive MCPs) -> `apply_project_rules` (`smart` \| `on` \| `off`) -> `apply_capabilities` (`code` \| `mcps` \| `full`), plus bounded line-by-line stdout parsing. |
-| **4. Sandbox, Stream & Memory Primitives** | `src/sandbox.rs`, `src/stream.rs`, `src/alloc_cap.rs`, `src/error.rs`, `src/metrics.rs`, `src/observability.rs` | Enforces `#[global_allocator]` hard heap ceiling (`EXT_MODELS_MAX_HEAP_MB`, tested at `4 MiB`), `JobPermit` concurrency semaphore, `-SIGTERM -> -SIGKILL` process-group supervision (`ChildGuard`), dirty-aware Git `WorktreeSession` with `O(1)` streaming `.patch` export, `0o600` + `O_NOFOLLOW` artifacts/logs, flat `RichError`, and lock-free `AtomicU64` metrics. |
+| **4. Sandbox, Stream & Memory Primitives** | `src/sandbox.rs`, `src/stream.rs`, `src/alloc_cap.rs`, `src/error.rs`, `src/metrics.rs`, `src/usage.rs`, `src/observability.rs` | Enforces `#[global_allocator]` hard heap ceiling (`EXT_MODELS_MAX_HEAP_MB`, tested at `4 MiB`), `JobPermit` concurrency semaphore, `-SIGTERM -> -SIGKILL` process-group supervision (`ChildGuard`), dirty-aware Git `WorktreeSession` with `O(1)` streaming `.patch` export, `0o600` + `O_NOFOLLOW` artifacts/logs, flat `RichError`, and lock-free `AtomicU64` metrics. |
 
 ### Core Engineering Invariants
 - **Parse Once at Boundaries, Trust Internally**: Untrusted JSON arguments, CLI flags, and config files are validated and clamped once at ingress; internal `swarm/*` and adapter helpers operate on typed Rust structs without speculative re-checks.
@@ -75,7 +77,7 @@ With `capabilities="full"`, the worker can invoke configured MCP servers and plu
 | File | Supported fields |
 | --- | --- |
 | `harnesses.json` | Each CLI entry requires `id` and `binary`. Optional fields are `strengths`, `args`, `plan_flags`, `write_flags`, `full_flags`, `prompt_via_stdin` and `json_result_field`. Argument templates expand `{cwd}`, `{model}` and `{prompt}` once. |
-| `http-harnesses.json` | Each entry requires `id`, `endpoint`, `api_key_env` and `default_model`. Optional fields are `strengths`, `models`, `extra_headers` and `response_format` (alias `format`), which accepts `openai_sse` or `anthropic_sse`. |
+| `http-harnesses.json` | Each entry requires `id`, `endpoint`, `api_key_env` and `default_model`. Optional fields are `strengths`, `models`, `extra_headers` and `response_format` (alias `format`), which accepts `openai_sse` or `anthropic_sse`. Set `"include_usage": true` to request streamed usage from an `openai_sse` endpoint. |
 | `models.json` | Maps each harness name to an object of provider names and their arrays of model ID strings. |
 
 The two harness files accept an array of entries or an object containing a `harnesses` array. Both support `$schema` metadata. Set `EXT_MODELS_HARNESSES_FILE`, `EXT_MODELS_HTTP_HARNESSES_FILE` or `EXT_MODELS_CATALOG_FILE` to select the corresponding file.
@@ -89,6 +91,7 @@ The two harness files accept an array of entries or an object containing a `harn
 | `EXT_MODELS_ARTIFACT_TTL_DAYS` | `7` | Auto-clean expired `/tmp/ext-models` artifacts (`0` = disable) |
 | `EXT_MODELS_DEFAULT_RULES` | `smart` | Default `project_rules` policy (`smart` \| `on` \| `off`) |
 | `EXT_MODELS_DEFAULT_CAPS` | `code` | Default `capabilities` profile (`code` \| `full`) |
+| `EXT_MODELS_USAGE_FILE` | `~/.gemini/config/plugins/external-model-subagents/usage.jsonl` | Usage ledger, auto-compacted at `1 MiB`. Set to `off` to disable. |
 | `EXT_MODELS_LOG_FILE` | *(unset)* | Opt-in path for structured event logs |
 | `EXT_MODELS_LOG_LEVEL` | `info` | Log verbosity (`error` \| `warn` \| `info` \| `debug`) |
 | `EXT_MODELS_LOG_FORMAT` | `human` | Log encoding (`human` \| `json`) |

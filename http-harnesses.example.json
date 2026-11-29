@@ -16,6 +16,7 @@
       "default_model": "deepseek/deepseek-r1",
       "models": ["deepseek/deepseek-r1", "qwen/qwen3-coder"],
       "response_format": "openai_sse",
+      "include_usage": true,
       "strengths": "Unified OpenAI-compatible multi-vendor HTTP gateway"
     }
   ]

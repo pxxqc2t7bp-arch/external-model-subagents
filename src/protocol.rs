@@ -138,7 +138,7 @@ pub fn tools_schema() -> Value {
                 "properties": {
                     "cwd": { "type": "string", "description": "Optional workspace path to include project-scoped MCPs." },
                     "probe_models": { "type": "boolean", "description": "Refresh uncached dynamic CLI model lists (e.g. Trae)." },
-                    "include_metrics": { "type": "boolean", "description": "Include process-local dispatch, swarm, routing and latency metrics." }
+                    "include_metrics": { "type": "boolean", "description": "Include process-local dispatch, swarm, routing and latency metrics, plus token and TTFT/TPOT/TPS usage history." }
                 }
             }
         }

@@ -199,6 +199,8 @@ impl Drop for ChildGuard {
 }
 
 pub struct ExecOutcome {
+    pub spawned_at: Instant,
+    pub queue_ms: u64,
     pub exit_code: i32,
     pub timed_out: bool,
     pub idle_timed_out: bool,
@@ -242,8 +244,10 @@ pub fn run_supervised_bounded<F>(
 where
     F: FnMut(&str, bool),
 {
+    let call_entry = Instant::now();
     let _permit = acquire_job_permit(&cancel, Some(deadline))?;
     let start = Instant::now();
+    let queue_ms = start.duration_since(call_entry).as_millis() as u64;
 
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args)
@@ -375,6 +379,8 @@ where
     }
 
     Ok(ExecOutcome {
+        spawned_at: start,
+        queue_ms,
         exit_code: status.code().unwrap_or(-1),
         timed_out: timed_out.load(Ordering::Acquire),
         idle_timed_out: idle_timed_out.load(Ordering::Acquire),

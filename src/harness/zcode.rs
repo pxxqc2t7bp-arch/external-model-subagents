@@ -157,12 +157,14 @@ impl HarnessAdapter for ZCodeAdapter {
         };
         match serde_json::from_str::<Value>(json) {
             Ok(v) => {
+                crate::usage::set_openai_or_generic_usage(&mut state.usage, &v);
                 if let Some(id) = v["sessionId"].as_str().or_else(|| v["session_id"].as_str()) {
                     state.session_id = Some(id.into());
                 }
                 let response = v["response"].as_str().or_else(|| v["result"].as_str());
                 state.is_error |= v["is_error"] == true || !v["error"].is_null();
                 if let Some(text) = super::error_text(&v).or(response) {
+                    if !state.is_error && !text.is_empty() { state.note_output(); }
                     state.last_message = Some(text.into());
                 } else if !v["error"].is_null() {
                     state.last_message = Some(v["error"].to_string());

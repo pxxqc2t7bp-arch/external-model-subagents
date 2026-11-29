@@ -18,7 +18,9 @@
   2. **`project_rules`（`smart` | `on` | `off`）**：独立控制 `AGENTS.md` / `CLAUDE.md` 项目规则，绝不误伤 MCP 与本地 Skills。
   3. **`capabilities`（`code` | `full`）与 `mcps: [...]`**：默认零外部 MCP 秒级启动，支持按名称精准切片挂载 MCP 或开启全量插件能力。
 - **可观测性、指标与时间旅行调试**：
-  - `ext-models-mcp status --metrics`（或 MCP `status` 传入 `include_metrics: true`）实时输出无锁 `AtomicU64` 派单/Swarm 计数、5 档延迟直方图以及 `#[global_allocator]` 堆内存水位。
+  - `dispatch` / `run` 的内联响应头和 `debug <call_id>` 展示 token 数、TTFT、TPOT、TPS 及调用耗时。
+  - `ext-models-mcp status --metrics`（或 MCP `status` 传入 `include_metrics: true`）实时输出无锁 `AtomicU64` 派单/Swarm 计数、5 档延迟直方图以及 `#[global_allocator]` 堆内存水位，并通过 `usage_history` 汇总历史用量与耗时。
+  - `ext-models-mcp stats [-H H] [-m M] [--since 24h|7d|all] [-n N] [--json]` 按执行器和模型汇总调用记录。
   - `ext-models-mcp debug <call_id>` 与 `ext-models-mcp replay <call_id>` 支持查看调用产物并安全重放（自动拦截含已脱敏密钥的调用）。
 
 ## 项目架构
@@ -41,7 +43,7 @@ flowchart TD
 | **1. 入口与协议层** | `src/main.rs`, `src/mcp_server.rs`, `src/protocol.rs`, `src/debug_cli.rs` | 解析 CLI 参数与有界 JSON-RPC 2.0 请求帧（`<= 512 KiB`），严格只暴露 `dispatch` 与 `status` 两个 MCP 工具；通过 `Condvar` 管理可即时唤醒回收的 `5s` 进度心跳线程，并在收到 `notifications/cancelled` 或 `stdin` EOF 时终止全部在途子进程组。 |
 | **2. 编排、Swarm 与路由层** | `src/harness/mod.rs`, `src/harness/catalog.rs`, `src/swarm/*` | 在入口处一次性完成入参校验（`SwarmSpec`、`DispatchEnv`）；执行严格保版本的 `(harness, provider, model)` 路由（拒绝静默降级模型版本）；编排进程内 `panel`（`thread::scope` + 加权共识）、`pipeline`（`128 KiB` 有界单遍模板 + 校验器）与 `debate`（正反方对抗 + 裁判）。 |
 | **3. 正交适配器层** | `src/harness/{codex,claude,trae,zcode,deepseek,kimi,pi,custom,http_client}.rs` | 所有 CLI 与 HTTP SSE 通道统一实现四阶段 `CommandSpec` 流水线：`build_base` → `apply_headless_guard`（剔除钩子、弹窗与自递归 MCP）→ `apply_project_rules`（`smart` \| `on` \| `off`）→ `apply_capabilities`（`code` \| `mcps` \| `full`），并按行有界解析流式输出。 |
-| **4. 沙箱、流控与内存底座** | `src/sandbox.rs`, `src/stream.rs`, `src/alloc_cap.rs`, `src/error.rs`, `src/metrics.rs`, `src/observability.rs` | 强制执行 `#[global_allocator]` 硬堆内存上限（`EXT_MODELS_MAX_HEAP_MB`，常驻按 `4 MiB` 门禁测试）、`JobPermit` 并发信号量、`-SIGTERM -> -SIGKILL` 进程组看门狗（`ChildGuard`）、不触碰原仓库 `.git/index` 的脏工作区感知 `WorktreeSession` 与 `O(1)` 流式 `.patch` 导出、`0o600` + `O_NOFOLLOW` 安全文件写入、扁平 `RichError`（6 种错误类型）及无锁指标统计。 |
+| **4. 沙箱、流控与内存底座** | `src/sandbox.rs`, `src/stream.rs`, `src/alloc_cap.rs`, `src/error.rs`, `src/metrics.rs`, `src/usage.rs`, `src/observability.rs` | 强制执行 `#[global_allocator]` 硬堆内存上限（`EXT_MODELS_MAX_HEAP_MB`，常驻按 `4 MiB` 门禁测试）、`JobPermit` 并发信号量、`-SIGTERM -> -SIGKILL` 进程组看门狗（`ChildGuard`）、不触碰原仓库 `.git/index` 的脏工作区感知 `WorktreeSession` 与 `O(1)` 流式 `.patch` 导出、`0o600` + `O_NOFOLLOW` 安全文件写入、扁平 `RichError`（6 种错误类型）及无锁指标统计。 |
 
 ### 三大核心工程不变量
 - **边界解析一次，内部信任类型**：所有非授信 JSON 参数、CLI 选项和配置文件均在入口边界一次性完成校验与裁剪；内部模块（`swarm/*`、各适配器辅助函数）直接操作强类型 Rust 结构，杜绝层层重复判空与过度防御性代码。
@@ -75,7 +77,7 @@ ext-models-mcp replay c12345_1
 | 配置文件 | 支持字段契约 |
 | :--- | :--- |
 | `harnesses.json` | 每个 CLI 条目必填 `id` 与 `binary`；可选字段为 `strengths`、`args`、`plan_flags`、`write_flags`、`full_flags`、`prompt_via_stdin`、`json_result_field`。参数模板单遍展开 `{cwd}`、`{model}` 与 `{prompt}`。 |
-| `http-harnesses.json` | 每个条目必填 `id`、`endpoint`、`api_key_env` 与 `default_model`；可选字段为 `strengths`、`models`、`extra_headers` 与 `response_format`（别名 `format`，支持 `openai_sse` 或 `anthropic_sse`）。 |
+| `http-harnesses.json` | 每个条目必填 `id`、`endpoint`、`api_key_env` 与 `default_model`；可选字段为 `strengths`、`models`、`extra_headers` 与 `response_format`（别名 `format`，支持 `openai_sse` 或 `anthropic_sse`）。 对于 `openai_sse` 端点，可设置 `"include_usage": true` 请求流式用量数据。 |
 | `models.json` | 顶层按 harness 名称映射为 `{provider名称: [模型ID数组]}`。 |
 
 上述两类 harness 配置文件均支持顶层数组或包含 `harnesses` 数组的对象，并兼容 `$schema` 字段；可通过 `EXT_MODELS_HARNESSES_FILE`、`EXT_MODELS_HTTP_HARNESSES_FILE` 或 `EXT_MODELS_CATALOG_FILE` 指定自定义路径。
@@ -89,6 +91,7 @@ ext-models-mcp replay c12345_1
 | `EXT_MODELS_ARTIFACT_TTL_DAYS` | `7` | 自动清理 `/tmp/ext-models` 过期产物的天数（`0` = 禁用） |
 | `EXT_MODELS_DEFAULT_RULES` | `smart` | 默认 `project_rules` 策略（`smart` \| `on` \| `off`） |
 | `EXT_MODELS_DEFAULT_CAPS` | `code` | 默认 `capabilities` 能力档位（`code` \| `full`） |
+| `EXT_MODELS_USAGE_FILE` | `~/.gemini/config/plugins/external-model-subagents/usage.jsonl` | 用量记录文件，达到 `1 MiB` 时自动压缩。设为 `off` 可禁用。 |
 | `EXT_MODELS_LOG_FILE` | *(未设置)* | 可选的结构化事件日志文件路径（Unix 下强制 `0o600`） |
 | `EXT_MODELS_LOG_LEVEL` | `info` | 日志级别（`error` \| `warn` \| `info` \| `debug`） |
 | `EXT_MODELS_LOG_FORMAT` | `human` | 日志编码格式（`human` \| `json`） |

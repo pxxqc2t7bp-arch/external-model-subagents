@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use ext_models_mcp::debug_cli;
 use ext_models_mcp::harness::{
     build_status_report_with_options, execute_dispatch_with_progress, ProgressState,
@@ -16,6 +18,7 @@ use std::sync::Arc;
 fn observability_metrics_progress_and_debug_replay_work_end_to_end() {
     let dir = std::env::temp_dir().join(format!("ext-dx-{}", next_call_id()));
     fs::create_dir_all(&dir).unwrap();
+    let _usage = support::EnvVar::set("EXT_MODELS_USAGE_FILE", "off");
     let log_file = dir.join("events.jsonl");
 
     let fake_cli = dir.join("dx-agent");
@@ -86,7 +89,7 @@ fn observability_metrics_progress_and_debug_replay_work_end_to_end() {
     assert!(dbg_txt.contains("Status: success"), "{dbg_txt}");
     assert!(dbg_txt.contains("Fix auth token refresh"), "{dbg_txt}");
 
-    std::env::set_var("EXT_MODELS_HARNESSES_FILE", &cfg);
+    let _config = support::EnvVar::set("EXT_MODELS_HARNESSES_FILE", &cfg);
     let progress = Arc::new(ProgressState::default());
     let (rep_err, rep_txt) = execute_dispatch_with_progress(
         &json!({
@@ -112,6 +115,5 @@ fn observability_metrics_progress_and_debug_replay_work_end_to_end() {
     assert!(parsed["metrics"]["dispatch"]["total"].as_u64().unwrap() >= 2);
     assert!(parsed["metrics"]["heap_stats_kb"]["limit"].as_u64().unwrap() >= 4096);
 
-    std::env::remove_var("EXT_MODELS_HARNESSES_FILE");
     let _ = fs::remove_dir_all(&dir);
 }

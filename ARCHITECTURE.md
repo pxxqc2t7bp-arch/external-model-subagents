@@ -27,6 +27,7 @@ flowchart TD
 | `src/stream.rs` | `O(1)` UTF-8 safe `read_bounded_line`, owner-only `0o600` + `O_NOFOLLOW` artifacts, zero-copy `read_handoff`, and once-per-process TTL cleanup (`EXT_MODELS_ARTIFACT_TTL_DAYS`). |
 | `src/swarm/*` | In-process `Panel` (`thread::scope` + weighted `ConsensusEngine`), `Pipeline` (`SwarmContext` single-pass templates + output validators), and `Debate` (`Proposer` vs `Challenger` + `Judge`). |
 | `src/harness/*` | Orthogonal 4-stage `HarnessAdapter` pipeline (`build_base` -> `headless_guard` -> `project_rules` -> `capabilities`), strict version-preserving router, and zero-exposure `curl -K -` streaming `HttpHarnessAdapter`. |
+| `src/usage.rs` | `CallMetrics`, native token usage extraction with a UTF-8-based `~est` fallback, a `1 MiB` auto-compacting `usage.jsonl` ledger, and streaming aggregation for `stats`. |
 | `src/observability.rs`, `src/metrics.rs`, `src/debug_cli.rs` | Opt-in structured event logging, zero-allocation `AtomicU64` counters + 5-bucket latency histogram, and secret-safe `debug` / `trace` / `replay` commands. |
 
 ## Core Invariants

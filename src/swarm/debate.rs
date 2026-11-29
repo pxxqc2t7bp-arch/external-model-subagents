@@ -1,4 +1,6 @@
 use crate::harness::DispatchEnv;
+use crate::usage::UsageAccumulator;
+use std::time::Instant;
 use crate::swarm::agent_to_target;
 use crate::swarm::types::DebateSpec;
 use std::sync::atomic::Ordering;
@@ -10,17 +12,23 @@ pub fn execute_debate(
     env: &DispatchEnv,
     total_max_chars: usize,
 ) -> (bool, String) {
+    let wall_start = Instant::now();
+    let mut usage = UsageAccumulator::default();
     let budget = (total_max_chars / (2 * spec.rounds + 2)).max(800);
     let mut history = String::new();
     let mut report = String::new();
+    let finish = |header: &str, usage: &UsageAccumulator, mut body: String| {
+        let banner = usage.format_banner("swarm_usage", wall_start.elapsed().as_millis() as u64);
+        body.insert_str(0, &format!("{header}\n{banner}"));
+        body
+    };
     // Turn zero is the opening proposal; each round then challenges and responds.
     for turn in 0..=2 * spec.rounds {
         if env.cancel.load(Ordering::Relaxed) {
             crate::observability::event("warn", "swarm_debate_cancelled", || {
                 serde_json::json!({ "phase": "turn", "turn": turn })
             });
-            report.push_str("\n[swarm=debate | cancelled]");
-            return (true, report);
+            return (true, finish("[swarm=debate | cancelled]", &usage, report));
         }
         let round = turn.div_ceil(2);
         let (agent, title, instruction) = if turn == 0 {
@@ -51,6 +59,7 @@ pub fn execute_debate(
             false,
             budget,
         );
+        usage.add(&res.metrics);
         crate::observability::event(
             if res.failed { "warn" } else { "info" },
             "swarm_debate_turn_finished",
@@ -58,7 +67,7 @@ pub fn execute_debate(
         );
         report.push_str(&format!("\n\n### {title}\n{}", res.formatted));
         if res.failed {
-            return (true, report);
+            return (true, finish("[swarm=debate | failed]", &usage, report));
         }
         let end = res.raw_body.char_indices().nth(4000).map_or(res.raw_body.len(), |(i, _)| i);
         history.push_str(&format!("\n\n### {title}\n{}", &res.raw_body[..end]));
@@ -67,8 +76,7 @@ pub fn execute_debate(
         crate::observability::event("warn", "swarm_debate_cancelled", || {
             serde_json::json!({ "phase": "judge" })
         });
-        report.push_str("\n[swarm=debate | cancelled]");
-        return (true, report);
+        return (true, finish("[swarm=debate | cancelled]", &usage, report));
     }
     crate::observability::event("info", "swarm_debate_judge_started", || {
         serde_json::json!({ "rounds": spec.rounds })
@@ -84,6 +92,7 @@ pub fn execute_debate(
     let judge_res = env.run_target(
         &agent_to_target(&spec.judge), &prompt, None, None, false, budget,
     );
+    usage.add(&judge_res.metrics);
     let mut winner = "INVALID";
     let mut confidence = 0.5_f32;
     let mut summary = "";
@@ -116,9 +125,7 @@ pub fn execute_debate(
             "confidence": confidence,
         }),
     );
-    (failed, format!(
-        "[swarm=debate | winner={winner} | rounds={} | confidence={confidence:.2}]\n\n\
-         ### Judge\n{}\n\nSummary: {summary}{report}",
-        spec.rounds, judge_res.formatted
-    ))
+    let header = format!("[swarm=debate | winner={winner} | rounds={} | confidence={confidence:.2}]", spec.rounds);
+    report.insert_str(0, &format!("\n\n### Judge\n{}\n\nSummary: {summary}", judge_res.formatted));
+    (failed, finish(&header, &usage, report))
 }

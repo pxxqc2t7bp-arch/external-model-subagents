@@ -30,6 +30,7 @@ impl KimiAdapter {
                 default_model: "kimi-k2-5".into(),
                 models: Vec::new(),
                 format: HttpFormat::OpenAiSse,
+                include_usage: false,
                 extra_headers: Vec::new(),
             },
         }
@@ -120,6 +121,7 @@ impl HarnessAdapter for KimiAdapter {
         }
         let trimmed = line.trim();
         if !trimmed.starts_with('{') {
+            if !trimmed.is_empty() { state.note_output(); }
             state.raw_tail.push_line(line);
             return;
         }
@@ -130,6 +132,7 @@ impl HarnessAdapter for KimiAdapter {
             return;
         }
         if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            crate::usage::set_openai_or_generic_usage(&mut state.usage, &v);
             if let Some(id) = v["session_id"].as_str() {
                 state.session_id = Some(id.into());
             }
@@ -146,6 +149,7 @@ impl HarnessAdapter for KimiAdapter {
                 .or_else(|| super::message_content(&v))
                 .or_else(|| super::error_text(&v).map(String::from));
             if text.is_some() {
+                if !state.is_error { state.note_output(); }
                 state.last_message = text;
             }
         }

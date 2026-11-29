@@ -13,6 +13,7 @@ pub fn pi_adapter() -> PiAdapter {
         default_model: "inflection_3_pi".into(),
         models: Vec::new(),
         format: HttpFormat::OpenAiSse,
+        include_usage: false,
         extra_headers: Vec::new(),
     }
 }

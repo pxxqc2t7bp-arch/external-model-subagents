@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use ext_models_mcp::alloc_cap::heap_stats_kb;
 use ext_models_mcp::harness::execute_dispatch;
 use ext_models_mcp::stream::next_call_id;
@@ -51,7 +53,8 @@ fn stress_concurrent_panel_swarms_and_zero_heap_leak() {
         .unwrap(),
     )
     .unwrap();
-    std::env::set_var("EXT_MODELS_HARNESSES_FILE", &cfg);
+    let _usage = support::EnvVar::set("EXT_MODELS_USAGE_FILE", "off");
+    let _config = support::EnvVar::set("EXT_MODELS_HARNESSES_FILE", &cfg);
 
     // 1. Concurrent Swarm Panel burst: 8 simultaneous 3-agent panels (24 worker runs).
     let mut handles = Vec::new();
@@ -133,6 +136,5 @@ fn stress_concurrent_panel_swarms_and_zero_heap_leak() {
         assert!(failed && out.contains("status=cancelled"), "{out}");
     }
 
-    std::env::remove_var("EXT_MODELS_HARNESSES_FILE");
     let _ = fs::remove_dir_all(&dir);
 }

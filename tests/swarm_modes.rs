@@ -1,9 +1,10 @@
 #![cfg(unix)]
 
+mod support;
+
 use ext_models_mcp::harness::execute_dispatch;
 use ext_models_mcp::stream::{next_call_id, write_artifact_bytes};
 use serde_json::{json, Value};
-use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
@@ -12,7 +13,8 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 struct Harnesses {
     dir: PathBuf,
-    old_config: Option<OsString>,
+    _config: support::EnvVar,
+    _usage: support::EnvVar,
 }
 
 impl Harnesses {
@@ -26,9 +28,8 @@ impl Harnesses {
         }).collect();
         let config = dir.join("harnesses.json");
         fs::write(&config, json!({"harnesses": harnesses}).to_string()).unwrap();
-        let old_config = std::env::var_os("EXT_MODELS_HARNESSES_FILE");
-        std::env::set_var("EXT_MODELS_HARNESSES_FILE", config);
-        Self { dir, old_config }
+        Self { dir, _config: support::EnvVar::set("EXT_MODELS_HARNESSES_FILE", config),
+            _usage: support::EnvVar::set("EXT_MODELS_USAGE_FILE", "off") }
     }
 
     fn run(&self, swarm: Value) -> (bool, String) {
@@ -39,10 +40,6 @@ impl Harnesses {
 
 impl Drop for Harnesses {
     fn drop(&mut self) {
-        match &self.old_config {
-            Some(value) => std::env::set_var("EXT_MODELS_HARNESSES_FILE", value),
-            None => std::env::remove_var("EXT_MODELS_HARNESSES_FILE"),
-        }
         let _ = fs::remove_dir_all(&self.dir);
     }
 }

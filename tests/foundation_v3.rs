@@ -1,3 +1,6 @@
+#[cfg(unix)]
+mod support;
+
 use ext_models_mcp::error::{record_worker_panic, ErrorKind, RichError};
 use ext_models_mcp::harness::catalog::{resolve_route_rich, HarnessInventory};
 use ext_models_mcp::harness::codex::CodexAdapter;
@@ -259,8 +262,8 @@ fn concurrent_dispatch_session_rwlock_has_zero_deadlocks() {
     )
     .unwrap();
 
-    let previous = std::env::var_os("EXT_MODELS_HARNESSES_FILE");
-    std::env::set_var("EXT_MODELS_HARNESSES_FILE", &cfg);
+    let _usage = support::EnvVar::set("EXT_MODELS_USAGE_FILE", "off");
+    let _config = support::EnvVar::set("EXT_MODELS_HARNESSES_FILE", &cfg);
 
     let mut handles = Vec::new();
     for i in 0..24 {
@@ -281,10 +284,6 @@ fn concurrent_dispatch_session_rwlock_has_zero_deadlocks() {
         }));
     }
     let results: Vec<_> = handles.into_iter().map(|h| h.join()).collect();
-    match previous {
-        Some(value) => std::env::set_var("EXT_MODELS_HARNESSES_FILE", value),
-        None => std::env::remove_var("EXT_MODELS_HARNESSES_FILE"),
-    }
     for result in results { result.unwrap(); }
 
     let _ = fs::remove_dir_all(&base);

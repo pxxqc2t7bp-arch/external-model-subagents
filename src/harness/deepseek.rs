@@ -30,6 +30,7 @@ impl DeepSeekAdapter {
                 default_model: "deepseek-reasoner".into(),
                 models: vec!["deepseek-chat".into()],
                 format: HttpFormat::OpenAiSse,
+                include_usage: false,
                 extra_headers: Vec::new(),
             },
         }
@@ -66,6 +67,14 @@ impl HarnessAdapter for DeepSeekAdapter {
     }
     fn on_stdout_line_bounded(&self, line: &str, truncated: bool, state: &mut ParseState) {
         if self.bin.is_some() {
+            if let Ok(v) = serde_json::from_str(line) {
+                crate::usage::set_openai_or_generic_usage(&mut state.usage, &v);
+                if v.get("usage").is_none() && v.get("stats").is_none() || v.get("choices").is_some() {
+                    state.note_output();
+                }
+            } else if !line.trim().is_empty() {
+                state.note_output();
+            }
             state.raw_tail.push_line(line);
         } else {
             self.http.on_stdout_line_bounded(line, truncated, state);

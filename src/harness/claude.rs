@@ -185,6 +185,10 @@ impl HarnessAdapter for ClaudeAdapter {
             return;
         }
         if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            if matches!(v["type"].as_str(), Some("assistant" | "stream_event" | "result")) {
+                state.note_output();
+                crate::usage::set_anthropic_usage(&mut state.usage, v.get("event").unwrap_or(&v));
+            }
             if let Some(sid) = v.get("session_id").and_then(Value::as_str) {
                 state.session_id = Some(sid.to_string());
             }

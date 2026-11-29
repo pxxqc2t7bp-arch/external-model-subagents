@@ -381,6 +381,7 @@ fn custom_harness_dirty_worktree_patch_and_zero_copy_handoff() {
 
     let run = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_ext-models-mcp"))
+            .env("EXT_MODELS_USAGE_FILE", "off")
             .args(["run", "-H", "fake"]).args(args).current_dir(&repo)
             .env("EXT_MODELS_HARNESSES_FILE", &harnesses_cfg).output().unwrap();
         let stdout = String::from_utf8(output.stdout).unwrap();
@@ -447,6 +448,7 @@ fn custom_harness_dirty_worktree_patch_and_zero_copy_handoff() {
 fn short_timeout_ms_does_not_panic_and_mcp_server_survives() {
     let bin = env!("CARGO_BIN_EXE_ext-models-mcp");
     let mut child = Command::new(bin)
+        .env("EXT_MODELS_USAGE_FILE", "off")
         .arg("mcp")
         .env("EXT_MODELS_MAX_HEAP_MB", "4")
         .env("EXT_MODELS_MAX_JOBS", "4")
@@ -530,6 +532,7 @@ fn codex_review_avoids_flag_conflict_and_rules_off_preserves_execpolicy() {
 
     // 1. Custom prompt + `--review main --rules off`: must pass `review -` (NO `--base`, NO `--ignore-rules`).
     let out1 = Command::new(bin)
+        .env("EXT_MODELS_USAGE_FILE", "off")
         .args([
             "run",
             "-H",
@@ -578,6 +581,7 @@ fn codex_review_avoids_flag_conflict_and_rules_off_preserves_execpolicy() {
 
     // 2. Empty prompt + `--review uncommitted` (with stdin closed via /dev/null): must pass `review --uncommitted` and NO `-`.
     let out2 = Command::new(bin)
+        .env("EXT_MODELS_USAGE_FILE", "off")
         .args([
             "run",
             "-H",
@@ -611,6 +615,7 @@ fn codex_review_avoids_flag_conflict_and_rules_off_preserves_execpolicy() {
 
     // 3. `worktree: true` + `review_base: "uncommitted"` must be rejected explicitly.
     let out3 = Command::new(bin)
+        .env("EXT_MODELS_USAGE_FILE", "off")
         .args([
             "run",
             "-H",
@@ -724,6 +729,7 @@ fn worktree_subdir_canonicalization_commits_binary_unicode_and_export_failure_pr
     let bin = env!("CARGO_BIN_EXE_ext-models-mcp");
     let prev_path = std::env::var("PATH").unwrap_or_default();
     let run_out = Command::new(bin)
+        .env("EXT_MODELS_USAGE_FILE", "off")
         .args([
             "run",
             "-H",
@@ -883,6 +889,7 @@ fn worktree_subdir_canonicalization_commits_binary_unicode_and_export_failure_pr
     .unwrap();
 
     let big_out = Command::new(bin)
+        .env("EXT_MODELS_USAGE_FILE", "off")
         .args([
             "run",
             "-H",
@@ -947,6 +954,7 @@ fn claude_large_75kb_single_line_json_and_truncation_guard() {
 
     let bin = env!("CARGO_BIN_EXE_ext-models-mcp");
     let out = Command::new(bin)
+        .env("EXT_MODELS_USAGE_FILE", "off")
         .args([
             "run",
             "-H",
@@ -1125,6 +1133,7 @@ echo '{"result":"ok"}'
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_ext-models-mcp"))
+            .env("EXT_MODELS_USAGE_FILE", "off")
             .args(args)
             .current_dir(&dir)
             .env("HOME", &dir)

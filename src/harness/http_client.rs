@@ -27,6 +27,7 @@ pub struct HttpHarnessAdapter {
     pub default_model: String,
     pub models: Vec<String>,
     pub format: HttpFormat,
+    pub include_usage: bool,
     pub extra_headers: Vec<(String, String)>,
 }
 
@@ -59,7 +60,7 @@ pub fn load_http_adapters() -> Vec<HttpHarnessAdapter> {
 fn parse_adapter(item: &Value) -> Option<HttpHarnessAdapter> {
     if !item.as_object()?.keys().all(|k| matches!(k.as_str(),
         "$schema" | "id" | "strengths" | "endpoint" | "api_key_env" | "default_model"
-        | "models" | "format" | "response_format" | "extra_headers")) { return None; }
+        | "models" | "format" | "response_format" | "extra_headers" | "include_usage")) { return None; }
     let field = |name: &str| item[name].as_str().map(str::trim).filter(|s| !s.is_empty());
     let id = canonical_harness_id(item["id"].as_str()?);
     let api_key_env = field("api_key_env")?;
@@ -84,6 +85,7 @@ fn parse_adapter(item: &Value) -> Option<HttpHarnessAdapter> {
         for model in list.as_array()? { models.push(model.as_str()?.into()); }
     }
     Some(HttpHarnessAdapter {
+        include_usage: item.get("include_usage").map_or(Some(false), Value::as_bool)?,
         id, strengths: field("strengths").unwrap_or("Custom HTTP harness").into(),
         endpoint: field("endpoint")?.into(), api_key_env: api_key_env.into(),
         default_model: field("default_model")?.into(), models, format, extra_headers,
@@ -125,7 +127,9 @@ impl HttpHarnessAdapter {
                 let mut messages = Vec::with_capacity(2);
                 if let Some(patch) = &req.worker_system_patch { messages.push(json!({"role": "system", "content": patch})); }
                 messages.push(user);
-                (format!("Authorization: Bearer {key}"), json!({"model": model, "messages": messages, "stream": true}))
+                let mut body = json!({"model": model, "messages": messages, "stream": true});
+                if self.include_usage { body["stream_options"] = json!({"include_usage": true}); }
+                (format!("Authorization: Bearer {key}"), body)
             }
             HttpFormat::AnthropicSse => {
                 let mut body = json!({"model": model, "messages": [user], "stream": true, "max_tokens": 4096});
@@ -195,14 +199,17 @@ impl HarnessAdapter for HttpHarnessAdapter {
             return;
         }
         if state.is_error { return; }
+        if state.used_model.is_none() { state.used_model = v["model"].as_str().or(v["message"]["model"].as_str()).map(String::from); }
         let (reasoning, content) = match self.format {
             HttpFormat::OpenAiSse => {
+                crate::usage::set_openai_or_generic_usage(&mut state.usage, &v);
                 let choice = &v["choices"][0];
                 (choice["delta"]["reasoning_content"].as_str(), choice["delta"]["content"].as_str().or_else(|| choice["message"]["content"].as_str()))
             }
-            HttpFormat::AnthropicSse if v["type"] == "content_block_delta" => (None, v["delta"]["text"].as_str()),
-            HttpFormat::AnthropicSse => return,
+            HttpFormat::AnthropicSse if v["type"] == "content_block_delta" => (v["delta"]["thinking"].as_str(), v["delta"]["text"].as_str()),
+            HttpFormat::AnthropicSse => { crate::usage::set_anthropic_usage(&mut state.usage, &v); return; }
         };
+        if reasoning.into_iter().chain(content).any(|s| !s.is_empty()) { state.note_output(); }
         if let Some(text) = reasoning.filter(|s| !s.is_empty()) {
             let message = state.last_message.get_or_insert_with(String::new);
             if state.http_reasoning_end.is_none() && message.len() + REASONING_OPEN.len() + REASONING_CLOSE.len() < REPLY_CAP {

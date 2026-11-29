@@ -151,7 +151,10 @@ pub(super) fn parse_exec_event(v: &Value, state: &mut ParseState) {
                 state.session_id = Some(id.into());
             }
         }
+        Some("turn.completed") => crate::usage::absorb_codex_turn_usage(&mut state.usage, v),
+        Some("item.started" | "item.updated") if v["item"]["type"] != "error" => state.note_output(),
         Some("item.completed") => {
+            if v["item"]["type"] != "error" { state.note_output(); }
             let item = &v["item"];
             match item["type"].as_str() {
                 Some("agent_message") => {

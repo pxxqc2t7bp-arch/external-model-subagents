@@ -6,6 +6,8 @@ use super::consensus::{evaluate_consensus, extract_vote};
 use super::types::{Decision, SwarmAgent, Vote};
 use crate::error::{record_worker_panic, ErrorKind, RichError};
 use crate::harness::DispatchEnv;
+use crate::usage::UsageAccumulator;
+use std::time::Instant;
 
 pub fn execute_panel(
     agents: &[SwarmAgent],
@@ -16,6 +18,8 @@ pub fn execute_panel(
     env: &DispatchEnv,
     total_max_chars: usize,
 ) -> (bool, String) {
+    let wall_start = Instant::now();
+    let mut usage = UsageAccumulator::default();
     let prompt = format!(
         "{task}\nChoose one decision and end your response with a line in this format: SWARM_VOTE: APPROVE|REJECT|NEEDS_CHANGES|ABSTAIN | confidence=0.85 | summary=..."
     );
@@ -33,7 +37,7 @@ pub fn execute_panel(
             per_budget,
         );
         let vote = (!res.failed).then(|| extract_vote(id, &agent.role, agent.weight, &res.raw_body));
-        (vote, res.formatted)
+        (vote, res.formatted, res.metrics)
     };
     let mut all_failed = true;
     let mut votes = Vec::with_capacity(agents.len());
@@ -65,7 +69,10 @@ pub fn execute_panel(
                 None => Ok(run(&id, agent)),
             };
             let (vote, output) = match result {
-                Ok(result) => result,
+                Ok((vote, output, metrics)) => {
+                    usage.add(&metrics);
+                    (vote, output)
+                }
                 Err(err) => (None, err.to_string()),
             };
             crate::observability::event(
@@ -108,8 +115,9 @@ pub fn execute_panel(
             "threshold": threshold,
         })
     });
+    let banner = usage.format_banner("swarm_usage", wall_start.elapsed().as_millis() as u64);
     let mut report = format!(
-        "[swarm=panel | decision={} | reached={} | approval_ratio={:.2} | confidence={:.2}]\n\n### Votes",
+        "[swarm=panel | decision={} | reached={} | approval_ratio={:.2} | confidence={:.2}]\n{banner}\n\n### Votes",
         result.decision.as_str(), result.reached, result.approval_ratio, result.confidence,
     );
     for vote in result.votes {

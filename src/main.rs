@@ -4,7 +4,7 @@
 //! - `ext-models-mcp run ...`       : Direct headless CLI runner (ideal for async background jobs)
 
 use ext_models_mcp::alloc_cap;
-use ext_models_mcp::debug_cli;
+use ext_models_mcp::{debug_cli, usage};
 use ext_models_mcp::harness::{build_status_report_with_options, execute_dispatch};
 use ext_models_mcp::mcp_server::serve_stdio;
 use serde_json::{json, Map, Value};
@@ -24,6 +24,7 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         None | Some("mcp") => serve_stdio(),
         Some("status") => cmd_status(&args[1..]),
+        Some("stats") => cmd_stats(&args[1..]),
         Some("run") => cmd_run(&args[1..]),
         Some(cmd @ ("debug" | "trace" | "replay")) => cmd_debug_or_replay(cmd, &args[1..]),
         Some("-h") | Some("--help") | Some("help") => {
@@ -70,6 +71,39 @@ fn cmd_status(args: &[String]) -> i32 {
         i += 1;
     }
     println!("{}", build_status_report_with_options(&cwd, probe, metrics));
+    0
+}
+
+const STATS_HELP: &str = "ext-models-mcp stats [-H H] [-m M] [--since 24h|7d|all] [-n N] [--json]";
+
+fn cmd_stats(args: &[String]) -> i32 {
+    let mut query = usage::UsageQuery { harness: None, model: None, since_ms: None, last: 10 };
+    let mut json = false;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(flag) = args.next() {
+        let mut value = || args.next().filter(|v| !v.is_empty() && !v.starts_with('-'))
+            .ok_or_else(|| format!("Missing value for {flag}"));
+        let result = match flag {
+            "-H" | "--harness" => value().map(|v| query.harness = Some(v.to_owned())),
+            "-m" | "--model" => value().map(|v| query.model = Some(v.to_owned())),
+            "--since" => value().and_then(usage::parse_since).map(|v| query.since_ms = v),
+            "-n" | "--last" => value().and_then(|v| v.parse().map_err(|_| format!("Invalid count: {v}")))
+                .map(|n| query.last = n),
+            "--json" => { json = true; continue; }
+            "-h" | "--help" => { println!("{STATS_HELP}"); return 0; }
+            _ => Err(format!("Unknown stats option: {flag}")),
+        };
+        if let Err(error) = result {
+            eprintln!("{error}");
+            return 2;
+        }
+    }
+    let summary = usage::summarize(&query);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&usage::summary_json(&summary)).expect("JSON value"));
+    } else {
+        println!("{}", usage::render_table(&summary));
+    }
     0
 }
 
@@ -210,6 +244,7 @@ fn print_help() {
          USAGE:\n  \
            ext-models-mcp [mcp]                                  Start stdio MCP server\n  \
            ext-models-mcp status [--probe] [--metrics] [--cwd D] Inspect harnesses, models, metrics & heap\n  \
+           {STATS_HELP}\n  \
            ext-models-mcp run [OPTIONS] [PROMPT|-]               Run a task directly (reads stdin if '-')\n  \
            ext-models-mcp debug|trace|replay <call_id>           Inspect or replay a previous dispatch\n\n\
          RUN OPTIONS:\n  \

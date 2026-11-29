@@ -12,6 +12,25 @@ static ROUTING: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 // Pairs of started/failed counters for panel, pipeline, debate, respectively.
 static SWARM: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
+static TOKENS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+static STREAMING: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+pub fn record_usage(m: &crate::usage::CallMetrics) {
+    let u = &m.usage;
+    for (counter, n) in TOKENS.iter().zip([u.input_tokens, u.output_tokens, u.total_tokens,
+        u.cached_tokens, u.reasoning_tokens, u64::from(!m.estimated), u64::from(m.estimated)]) {
+        counter.fetch_add(n, Relaxed);
+    }
+    if let Some(ms) = m.ttft_ms {
+        STREAMING[0].fetch_add(1, Relaxed);
+        STREAMING[1].fetch_add(ms, Relaxed);
+    }
+    if m.tpot_ms.is_some() {
+        STREAMING[2].fetch_add(u.output_tokens - 1, Relaxed);
+        STREAMING[3].fetch_add(m.decode_ms, Relaxed);
+    }
+}
+
 /// Start the uptime clock once; never reset counters.
 pub fn init() {
     START.get_or_init(Instant::now);
@@ -79,6 +98,8 @@ pub fn snapshot() -> Value {
     let uptime = START.get_or_init(Instant::now).elapsed().as_secs();
     let dispatch = counts(&DISPATCH);
     let latency = counts(&LATENCY);
+    let [input, output, total, cached, reasoning, native_calls, est_calls] = counts(&TOKENS);
+    let [ttft_count, ttft_sum_ms, decode_out_tokens, decode_sum_ms] = counts(&STREAMING);
     let routing = counts(&ROUTING);
     let swarm = counts(&SWARM);
     let (current, peak, limit) = crate::alloc_cap::heap_stats_kb();
@@ -93,6 +114,13 @@ pub fn snapshot() -> Value {
                 "lt_60s": latency[3], "gte_60s": latency[4]
             }
         },
+        "tokens": {"in":input,"out":output,"total":total,"cached":cached,"reasoning":reasoning,
+            "native_calls":native_calls,"est_calls":est_calls},
+        "streaming": {"ttft_count":ttft_count,"ttft_sum_ms":ttft_sum_ms,
+            "decode_out_tokens":decode_out_tokens,"decode_sum_ms":decode_sum_ms,
+            "avg_ttft_ms":(ttft_count > 0).then(|| ttft_sum_ms as f64 / ttft_count as f64),
+            "avg_tpot_ms":(decode_out_tokens > 0).then(|| decode_sum_ms as f64 / decode_out_tokens as f64),
+            "avg_tps":(decode_sum_ms > 0).then(|| decode_out_tokens as f64 * 1000.0 / decode_sum_ms as f64)},
         "routing": { "automatic": routing[0], "pass_through": routing[1] },
         "swarm": {
             "panel": { "count": swarm[0], "fail": swarm[1] },

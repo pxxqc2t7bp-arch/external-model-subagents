@@ -162,6 +162,10 @@ fn message_content(frame: &Value) -> Option<String> {
 }
 
 pub struct ParseState {
+    pub first_output_at: Option<Instant>,
+    pub last_output_at: Option<Instant>,
+    pub output_events: u32,
+    pub usage: crate::usage::RawUsage,
     pub session_id: Option<String>,
     pub used_model: Option<String>,
     pub last_message: Option<String>,
@@ -177,6 +181,13 @@ impl Default for ParseState {
 }
 
 impl ParseState {
+    pub fn note_output(&mut self) {
+        let now = Instant::now();
+        self.first_output_at.get_or_insert(now);
+        self.last_output_at = Some(now);
+        self.output_events += 1;
+    }
+
     pub fn new() -> Self {
         Self {
             session_id: None,
@@ -184,6 +195,10 @@ impl ParseState {
             last_message: None,
             is_error: false,
             raw_tail: TailBuffer::new(32 * 1024),
+            first_output_at: None,
+            last_output_at: None,
+            output_events: 0,
+            usage: Default::default(),
             http_reasoning_end: None,
         }
     }
@@ -578,6 +593,8 @@ fn dispatch_inner(
         return (res.failed, res.formatted);
     }
 
+    let wall_start = Instant::now();
+    let mut usage = crate::usage::UsageAccumulator::default();
     // Multi-target parallel execution on compact 256 KiB-stack worker threads.
     let mut handles = Vec::with_capacity(targets.len());
     for t in targets {
@@ -597,7 +614,7 @@ fn dispatch_inner(
                     keep_session,
                     per_target_budget,
                 );
-                (res.failed, res.formatted)
+                (res.failed, res.formatted, res.metrics)
             });
         if let Ok(h) = handle {
             handles.push(h);
@@ -608,7 +625,8 @@ fn dispatch_inner(
     let mut blocks = Vec::with_capacity(handles.len());
     for (idx, h) in handles.into_iter().enumerate() {
         match h.join() {
-            Ok((is_err, txt)) => {
+            Ok((is_err, txt, metrics)) => {
+                usage.add(&metrics);
                 if !is_err {
                     all_failed = false;
                 }
@@ -620,7 +638,8 @@ fn dispatch_inner(
             }
         }
     }
-    (all_failed, blocks.join("\n\n---\n\n"))
+    let banner = usage.format_banner("targets_usage", wall_start.elapsed().as_millis() as u64);
+    (all_failed, format!("{banner}\n\n{}", blocks.join("\n\n---\n\n")))
 }
 
 #[derive(Clone)]
@@ -643,6 +662,7 @@ pub struct DispatchEnv {
 }
 
 pub struct TargetRunResult {
+    pub metrics: crate::usage::CallMetrics,
     pub call_id: String,
     pub failed: bool,
     pub raw_body: String,
@@ -691,6 +711,7 @@ impl DispatchEnv {
                 metadata["error"] = json!(msg);
                 crate::debug_cli::save_meta(&call_id, metadata, None);
                 return TargetRunResult {
+                    metrics: Default::default(),
                     call_id,
                     failed: true,
                     raw_body: msg.clone(),
@@ -710,6 +731,7 @@ impl DispatchEnv {
         let Some(adapter) = self.adapters.iter().find(|a| a.id() == route.harness) else {
             let msg = format!("unknown harness '{}'", route.harness);
             return TargetRunResult {
+                metrics: Default::default(),
                 call_id,
                 failed: true,
                 raw_body: msg.clone(),
@@ -726,6 +748,7 @@ impl DispatchEnv {
                 (worktree snapshots dirty state into a baseline commit; run read-only uncommitted review without worktree)"
                 .to_string();
             return TargetRunResult {
+                metrics: Default::default(),
                 call_id,
                 failed: true,
                 raw_body: msg.clone(),
@@ -746,6 +769,7 @@ impl DispatchEnv {
                 Err(e) => {
                     let msg = format!("Failed to create isolated git worktree: {e}");
                     return TargetRunResult {
+                        metrics: Default::default(),
                         call_id,
                         failed: true,
                         raw_body: msg.clone(),
@@ -777,6 +801,7 @@ impl DispatchEnv {
                     ws.abort();
                 }
                 return TargetRunResult {
+                    metrics: Default::default(),
                     call_id,
                     failed: true,
                     raw_body: e.clone(),
@@ -826,6 +851,7 @@ impl DispatchEnv {
                     ws.abort();
                 }
                 return TargetRunResult {
+                    metrics: Default::default(),
                     call_id,
                     failed: true,
                     raw_body: e.clone(),
@@ -838,7 +864,7 @@ impl DispatchEnv {
         let empty_inv = HarnessInventory::default();
         let inv = self.inventories.get(&route.harness).unwrap_or(&empty_inv);
         if let Err(e) = adapter.apply_capabilities(&self.capabilities, inv, &req, &mut spec) {
-            return TargetRunResult { call_id, failed: true, raw_body: e.clone(), formatted: e };
+            return TargetRunResult { metrics: Default::default(), call_id, failed: true, raw_body: e.clone(), formatted: e };
         }
         if self.worktree {
             spec.env_remove.extend(["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"].map(String::from));
@@ -866,6 +892,7 @@ impl DispatchEnv {
                     }
                 }
                 return TargetRunResult {
+                    metrics: Default::default(),
                     call_id,
                     failed: true,
                     raw_body: e.clone(),
@@ -927,6 +954,15 @@ impl DispatchEnv {
             }
         }
 
+        let metrics = crate::usage::CallMetrics::finalize(
+            state.usage, outcome.duration_ms, outcome.queue_ms, outcome.spawned_at,
+            state.first_output_at, state.last_output_at, state.output_events,
+            spec.stdin_data.as_deref().unwrap_or(&req.effective_prompt), &raw_reply,
+        );
+        crate::metrics::record_usage(&metrics);
+        let (timing, usage) = metrics.to_meta_json();
+        metadata["timing"] = timing;
+        metadata["usage"] = usage;
         let no_stdout = raw_reply.trim().is_empty();
         let mut full_body = if failed && no_stdout {
             format!("(no stdout; stderr: {})", outcome.stderr_tail)
@@ -955,7 +991,8 @@ impl DispatchEnv {
         if let Some(ref p) = route.provider {
             meta.push(format!("provider={p}"));
         }
-        if let Some(m) = state.used_model.or(route.model) {
+        let model = state.used_model.as_deref().or(route.model.as_deref());
+        if let Some(m) = model {
             metadata["model"] = json!(m);
             meta.push(format!("model={m}"));
         }
@@ -963,6 +1000,7 @@ impl DispatchEnv {
             meta.push(format!("session_id={sid}"));
         }
         meta.push(format!("{}ms", outcome.duration_ms));
+        meta.extend(metrics.inline_fields());
         let status_label = if outcome.cancelled {
             meta.push("status=cancelled".into());
             "cancelled"
@@ -978,6 +1016,10 @@ impl DispatchEnv {
         } else {
             "success"
         };
+        if let Err(e) = crate::usage::record_call(&call_id, &route.harness, route.provider.as_deref(), model, status_label, &metrics) {
+            metadata["usage_ledger_error"] = json!(e.to_string());
+            crate::observability::event("warn", "usage_ledger_error", || json!({"call_id":call_id,"error":e.to_string()}));
+        }
         if let Some(ref p) = saved_path {
             meta.push(format!("artifact={}", p.display()));
             metadata["artifact"] = json!(p);
@@ -1029,6 +1071,7 @@ impl DispatchEnv {
         }
 
         TargetRunResult {
+            metrics,
             call_id,
             failed,
             raw_body: full_body,
@@ -1107,6 +1150,7 @@ pub fn build_status_report_with_options(
     });
     if include_metrics {
         report["metrics"] = crate::metrics::snapshot();
+        report["metrics"]["usage_history"] = crate::usage::summary_json(&crate::usage::summarize(&crate::usage::UsageQuery::for_status()));
     }
     serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".into())
 }

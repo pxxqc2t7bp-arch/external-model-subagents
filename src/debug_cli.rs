@@ -128,10 +128,36 @@ pub fn run(command: &str, call_id: &str) -> (bool, String) {
 
         let status = meta.get("status").and_then(Value::as_str).unwrap_or("unknown");
         let dur = meta.get("duration_ms").and_then(Value::as_u64).unwrap_or(0);
-        let mut report = format!(
-            "Call ID: {call_id}\nStatus: {status}\nDuration: {dur}ms\nMetadata:\n{}\n",
-            serde_json::to_string_pretty(&meta).map_err(|e| failure(e.to_string()))?
-        );
+        let mut report = format!("Call ID: {call_id}\nStatus: {status}\nDuration: {dur}ms\n");
+        let timing = meta.get("timing").unwrap_or(&Value::Null);
+        let usage = meta.get("usage").unwrap_or(&Value::Null);
+        if timing.is_object() || usage.is_object() {
+            let metric = |v: &Value, unit: &str| match v {
+                Value::Number(n) if n.is_f64() => format!("{:.1}{unit}", n.as_f64().unwrap()),
+                Value::Number(n) => format!("{n}{unit}"),
+                _ => "-".into(),
+            };
+            report.push_str(&format!("Timing: total={} | queue={} | ttft={} | tpot={} | tps={}",
+                metric(&timing["duration_ms"], "ms"), metric(&timing["queue_ms"], "ms"),
+                metric(&timing["ttft_ms"], "ms"), metric(&timing["tpot_ms"], "ms"), metric(&timing["tps"], " tok/s")));
+            if let Some(api) = timing["api_duration_ms"].as_u64() {
+                report.push_str(&format!(" | api={api}ms"));
+            }
+            let source = match usage["estimated"].as_bool() {
+                Some(true) => "estimated",
+                Some(false) => "native",
+                None => "-",
+            };
+            report.push_str(&format!("\nTokens: in={} | out={} | total={} | cached={} | reasoning={} ({source})",
+                metric(&usage["input_tokens"], ""), metric(&usage["output_tokens"], ""),
+                metric(&usage["total_tokens"], ""), metric(&usage["cached_tokens"], ""), metric(&usage["reasoning_tokens"], "")));
+            if let Some(cost) = usage["cost_usd"].as_f64() {
+                report.push_str(&format!(" | cost=${cost:.6}"));
+            }
+            report.push('\n');
+        }
+        report.push_str(&format!("Metadata:\n{}\n",
+            serde_json::to_string_pretty(&meta).map_err(|e| failure(e.to_string()))?));
 
         if let Some(path) = meta.get("artifact").and_then(Value::as_str) {
             report.push_str("\nOutput artifact (up to 32 KiB):\n");

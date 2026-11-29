@@ -227,20 +227,26 @@ impl HarnessAdapter for CustomCliAdapter {
     }
 
     fn on_stdout_line(&self, line: &str, state: &mut ParseState) {
-        if let Some(ref field) = self.json_result_field {
+        {
             let trimmed = line.trim();
             if trimmed.starts_with('{') {
                 if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+                    crate::usage::set_openai_or_generic_usage(&mut state.usage, &v);
                     if let Some(sid) = v.get("session_id").and_then(Value::as_str) {
                         state.session_id = Some(sid.to_string());
                     }
-                    if let Some(txt) = v.get(field).and_then(Value::as_str) {
+                    if let Some(txt) = self.json_result_field.as_ref().and_then(|f| v.get(f)).and_then(Value::as_str) {
+                        if !txt.is_empty() { state.note_output(); }
                         state.last_message = Some(txt.to_string());
+                        return;
+                    }
+                    if self.json_result_field.is_some() && (v.get("usage").is_some() || v.get("stats").is_some()) {
                         return;
                     }
                 }
             }
         }
+        if !line.trim().is_empty() { state.note_output(); }
         state.raw_tail.push_line(line);
     }
 }

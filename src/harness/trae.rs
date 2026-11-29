@@ -144,6 +144,11 @@ impl HarnessAdapter for TraeAdapter {
             state.session_id = Some(sid.to_string());
         }
         let ty = v.get("type").and_then(Value::as_str).unwrap_or("");
+        if matches!(ty, "assistant" | "result") {
+            state.note_output();
+            crate::usage::set_openai_or_generic_usage(&mut state.usage, &v);
+            crate::usage::set_anthropic_usage(&mut state.usage, &v);
+        }
         if ty == "system" {
             if let Some(m) = v.get("model").and_then(Value::as_str) {
                 state.used_model = Some(m.to_string());

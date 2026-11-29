@@ -8,6 +8,8 @@ use super::context::SwarmContext;
 use super::types::{SwarmStage, ValidationRule};
 use crate::error::{ErrorKind, RichError};
 use crate::harness::DispatchEnv;
+use crate::usage::UsageAccumulator;
+use std::time::Instant;
 
 pub fn execute_pipeline(
     stages: &[SwarmStage],
@@ -16,9 +18,11 @@ pub fn execute_pipeline(
     env: &DispatchEnv,
     total_max_chars: usize,
 ) -> (bool, String) {
+    let wall_start = Instant::now();
+    let mut usage = UsageAccumulator::default();
     let ctx = SwarmContext::new();
     let per_budget = (total_max_chars / stages.len()).max(800);
-    let mut report = String::from("[swarm=pipeline]");
+    let mut report = String::new();
     let mut prev_output = String::new();
     let mut all_failed = true;
     for (i, stage) in stages.iter().enumerate() {
@@ -29,7 +33,8 @@ pub fn execute_pipeline(
             });
             let err = RichError::new(ErrorKind::ExecutionFailed, "Pipeline cancelled");
             report.push_str(&err.to_string());
-            return (true, report);
+            all_failed = true;
+            break;
         }
         crate::observability::event("info", "swarm_pipeline_stage_started", || {
             serde_json::json!({ "stage": i + 1, "continue_on_error": stage.continue_on_error })
@@ -47,6 +52,7 @@ pub fn execute_pipeline(
             false,
             per_budget,
         );
+        usage.add(&res.metrics);
         report.push_str(&res.formatted);
         let failure = if res.failed {
             Some(RichError::new(
@@ -72,7 +78,8 @@ pub fn execute_pipeline(
         if let Some(err) = failure {
             if !stage.continue_on_error {
                 report.push_str(&format!("\n\nError: {err}"));
-                return (true, report);
+                all_failed = true;
+                break;
             }
             report.push_str(&format!("\n\nWarning: {err}; continuing pipeline"));
         } else {
@@ -82,6 +89,8 @@ pub fn execute_pipeline(
         }
         prev_output = res.raw_body;
     }
+    let banner = usage.format_banner("swarm_usage", wall_start.elapsed().as_millis() as u64);
+    report.insert_str(0, &format!("[swarm=pipeline]\n{banner}"));
     (all_failed, report)
 }
 

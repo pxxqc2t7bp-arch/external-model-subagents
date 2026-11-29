@@ -27,4 +27,5 @@ Use the `external-model-subagents_hub` MCP server (`dispatch` and `status`) to c
 
 ## 4. Zero-Copy Handoff & Diagnostics
 - Chain workers at **0 Master token copy cost** via `handoff_from: "c..."`.
+- Inspect token counts, TTFT, TPOT, TPS, and call timing with `ext-models-mcp stats` or `status(include_metrics: true)`.
 - Inspect or replay runs from CLI via `ext-models-mcp debug <call_id>` and `ext-models-mcp replay <call_id>`.
