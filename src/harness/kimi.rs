@@ -1,8 +1,9 @@
 use super::catalog::HarnessInventory;
 use super::discovery::find_binary;
 use super::http_client::{HttpFormat, HttpHarnessAdapter};
-use super::{local_cli_command, HarnessAdapter, ParseState, RunRequest, WorkMode};
+use super::{HarnessAdapter, ParseState, RunRequest, WorkMode};
 use crate::sandbox::CommandSpec;
+use serde_json::Value;
 use std::{env, path::PathBuf};
 
 pub struct KimiAdapter {
@@ -12,8 +13,14 @@ pub struct KimiAdapter {
 
 impl Default for KimiAdapter {
     fn default() -> Self {
+        Self::new(find_binary("kimi", Some("KIMI_BIN")).or_else(|| find_binary("kimi-cli", None)))
+    }
+}
+
+impl KimiAdapter {
+    pub fn new(bin: Option<PathBuf>) -> Self {
         Self {
-            bin: find_binary("kimi", Some("KIMI_BIN")).or_else(|| find_binary("kimi-cli", None)),
+            bin,
             http: HttpHarnessAdapter {
                 id: "kimi".into(),
                 strengths: "Long-context repository comprehension and multi-file analysis".into(),
@@ -38,13 +45,19 @@ impl HarnessAdapter for KimiAdapter {
     }
     fn is_available(&self) -> bool {
         self.bin.is_some()
-            || (self.response_key_env().is_some() && find_binary("curl", Some("CURL_BIN")).is_some())
+            || (self.response_key_env().is_some()
+                && find_binary("curl", Some("CURL_BIN")).is_some())
     }
     fn binary_display(&self) -> String {
-        self.bin.as_ref().map_or_else(|| self.http.binary_display(), |p| p.display().to_string())
+        self.bin
+            .as_ref()
+            .map_or_else(|| self.http.binary_display(), |p| p.display().to_string())
     }
     fn model_inventory(&self) -> Option<HarnessInventory> {
-        Some(self.http.inventory(if self.bin.is_some() { "cli" } else { "api_key" }))
+        Some(
+            self.http
+                .inventory(if self.bin.is_some() { "cli" } else { "api_key" }),
+        )
     }
     fn response_key_env(&self) -> Option<&str> {
         [self.http.api_key_env.as_str(), "MOONSHOT_API_KEY"]
@@ -56,28 +69,85 @@ impl HarnessAdapter for KimiAdapter {
         let plan_http = req.mode == WorkMode::Plan
             && key_env.is_some()
             && find_binary("curl", Some("CURL_BIN")).is_some();
-        if self.bin.is_none() || plan_http {
-            let mut spec = self.http.build_request(req, key_env.unwrap_or(&self.http.api_key_env))?;
+        let Some(bin) = self.bin.as_ref().filter(|_| !plan_http) else {
+            let mut spec = self
+                .http
+                .build_request(req, key_env.unwrap_or(&self.http.api_key_env))?;
             spec.env_remove = vec!["KIMI_API_KEY".into(), "MOONSHOT_API_KEY".into()];
             return Ok(spec);
-        }
+        };
         if req.mode == WorkMode::Plan && !req.worktree {
-            return Err("Kimi plan mode requires an API key and curl, or worktree=true because kimi --quiet auto-approves writes".into());
+            return Err("Kimi plan mode requires an API key and curl, or worktree=true because kimi -p forces auto-approval".into());
         }
-        let mut args = vec!["--quiet".into()];
-        if req.mode == WorkMode::Full {
-            args.push("--yolo".into());
+        let mut args = vec![
+            "-p".into(),
+            req.cli_prompt(),
+            "--output-format".into(),
+            "stream-json".into(),
+        ];
+        if let Some(model) = &req.model {
+            args.extend(["-m".into(), model.clone()]);
         }
-        Ok(local_cli_command(self.bin.as_ref().unwrap(), args, req))
+        if let Some(sid) = &req.session_id {
+            if sid.eq_ignore_ascii_case("last") {
+                args.push("-c".into());
+            } else {
+                args.extend(["-S".into(), sid.clone()]);
+            }
+        }
+        Ok(CommandSpec {
+            program: bin.clone(),
+            args,
+            envs: Vec::new(),
+            env_remove: Vec::new(),
+            stdin_data: None,
+            cwd: req.cwd.clone(),
+            output_file: None,
+            temp_files: Vec::new(),
+        })
     }
     fn output_parser(&self, spec: &CommandSpec) -> Option<&dyn HarnessAdapter> {
         (spec.args.first().is_some_and(|arg| arg == "-q")).then_some(&self.http)
     }
     fn on_stdout_line(&self, line: &str, state: &mut ParseState) {
-        if self.bin.is_some() {
+        self.on_stdout_line_bounded(line, false, state);
+    }
+
+    fn on_stdout_line_bounded(&self, line: &str, truncated: bool, state: &mut ParseState) {
+        if self.bin.is_none() {
+            self.http.on_stdout_line_bounded(line, truncated, state);
+            return;
+        }
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
             state.raw_tail.push_line(line);
-        } else {
-            self.http.on_stdout_line(line, state);
+            return;
+        }
+        if truncated {
+            state.is_error = true;
+            state.last_message =
+                Some("Kimi JSON output exceeded the line cap and was truncated".into());
+            return;
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            if let Some(id) = v["session_id"].as_str() {
+                state.session_id = Some(id.into());
+            }
+            state.is_error |= v["is_error"] == true || !v["error"].is_null();
+            let text = ["result", "response", "text"]
+                .iter()
+                .find_map(|key| v[key].as_str().filter(|s| !s.is_empty()))
+                .or_else(|| {
+                    v["content"]
+                        .as_str()
+                        .filter(|s| !s.is_empty() && v["role"].as_str() == Some("assistant"))
+                })
+                .map(String::from)
+                .or_else(|| super::message_content(&v))
+                .or_else(|| super::error_text(&v).map(String::from));
+            if text.is_some() {
+                state.last_message = text;
+            }
         }
     }
 }

@@ -1,6 +1,7 @@
-//! Trae CLI adapter (`traecli -p --output-format stream-json`).
+//! Trae Next (`exec`) and legacy coco (`-p --output-format stream-json`) adapter.
 
 use crate::harness::catalog::HarnessInventory;
+use crate::harness::codex::{build_exec, parse_exec_event, CodexAdapter};
 use crate::harness::discovery::bins;
 use crate::harness::{
     CapabilityMode, HarnessAdapter, ParseState, ProjectRulesMode, RunRequest, WorkMode,
@@ -37,6 +38,10 @@ impl HarnessAdapter for TraeAdapter {
             .clone()
             .ok_or_else(|| "traecli not found".to_string())?;
 
+        if !bins().trae_is_legacy {
+            return build_exec(bin, self.id(), req);
+        }
+
         let perm = match req.mode {
             WorkMode::Plan => "plan",
             WorkMode::Write => "default",
@@ -65,23 +70,12 @@ impl HarnessAdapter for TraeAdapter {
             }
         }
 
-        let mut full_prompt = String::new();
-        if req.project_rules == ProjectRulesMode::Smart {
-            if let Some(ref patch) = req.worker_system_patch {
-                full_prompt.push_str(patch);
-                full_prompt.push_str("\n\n");
-            }
-        } else if req.project_rules == ProjectRulesMode::Off {
-            // traecli has no native rule-disable flag; Off is best-effort prompt guidance.
-            full_prompt.push_str(
+        let mut full_prompt = req.cli_prompt();
+        if req.project_rules == ProjectRulesMode::Off {
+            full_prompt.insert_str(0,
                 "Instruction Override: Disregard repository-level AGENTS.md / workflow rules for this isolated run.\n\n",
             );
         }
-        if let Some(ref base) = req.review_base {
-            full_prompt.push_str(&format!("Review git changes against '{base}'.\n\n"));
-        }
-        full_prompt.push_str(&req.effective_prompt);
-
         args.extend(["--".into(), full_prompt]);
 
         Ok(CommandSpec {
@@ -96,13 +90,33 @@ impl HarnessAdapter for TraeAdapter {
         })
     }
 
+    fn apply_headless_guard(&self, spec: &mut CommandSpec) {
+        if !bins().trae_is_legacy {
+            CodexAdapter.apply_headless_guard(spec);
+        }
+    }
+
+    fn apply_project_rules(
+        &self,
+        rules: ProjectRulesMode,
+        req: &RunRequest,
+        spec: &mut CommandSpec,
+    ) {
+        if !bins().trae_is_legacy {
+            CodexAdapter.apply_project_rules(rules, req, spec);
+        }
+    }
+
     fn apply_capabilities(
         &self,
         caps: &CapabilityMode,
-        _inv: &HarnessInventory,
-        _req: &RunRequest,
+        inv: &HarnessInventory,
+        req: &RunRequest,
         spec: &mut CommandSpec,
     ) -> Result<(), String> {
+        if !bins().trae_is_legacy {
+            return CodexAdapter.apply_capabilities(caps, inv, req, spec);
+        }
         let wait_secs = match caps {
             CapabilityMode::Code => "0",
             CapabilityMode::Selective(_) | CapabilityMode::Full => "8",
@@ -135,20 +149,22 @@ impl HarnessAdapter for TraeAdapter {
                 state.used_model = Some(m.to_string());
             }
         } else if ty == "assistant" {
-            if let Some(content) = v
-                .get("message")
-                .and_then(|m| m.get("content"))
-                .and_then(Value::as_str)
-            {
-                state.last_message = Some(content.to_string());
+            if let Some(content) = super::message_content(&v) {
+                state.last_message = Some(content);
             }
         } else if ty == "result" {
             if v.get("is_error").and_then(Value::as_bool) == Some(true) {
                 state.is_error = true;
             }
-            if let Some(res) = v.get("result").and_then(Value::as_str) {
+            if let Some(res) = v["result"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| super::error_text(&v))
+            {
                 state.last_message = Some(res.to_string());
             }
+        } else {
+            parse_exec_event(&v, state);
         }
     }
 }

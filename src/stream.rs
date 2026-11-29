@@ -327,16 +327,24 @@ impl TailBuffer {
     }
 
     pub fn push_line(&mut self, line: &str) {
+        // Reserve room for earlier diagnostics when a single line is very large.
+        let limit = if self.data.is_empty() { self.cap } else { self.cap / 2 };
+        self.append_line(line, limit);
+    }
+
+    /// Keep a contiguous suffix for JSON objects spanning several lines.
+    pub(crate) fn push_contiguous_line(&mut self, line: &str) {
+        self.append_line(line, self.cap);
+    }
+
+    fn append_line(&mut self, line: &str, limit: usize) {
         if crate::alloc_cap::is_near_soft_limit() && self.data.len() > 1024 {
             self.shrink_to(1024);
         }
-        let line_cap = if self.data.is_empty() {
-            self.cap
-        } else {
+        if !self.data.is_empty() {
             self.data.push('\n');
-            self.cap / 2
-        };
-        self.data.push_str(&line[floor_char_boundary_from_end(line, line_cap)..]);
+        }
+        self.data.push_str(&line[floor_char_boundary_from_end(line, limit)..]);
         self.shrink_to(self.cap);
     }
 

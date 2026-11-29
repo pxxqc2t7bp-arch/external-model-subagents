@@ -194,7 +194,9 @@ impl HarnessAdapter for ClaudeAdapter {
             if v.get("is_error").and_then(Value::as_bool) == Some(true) {
                 state.is_error = true;
             }
-            if let Some(res) = v.get("result").and_then(Value::as_str) {
+            if let Some(res) = v["result"].as_str().filter(|s| !s.is_empty())
+                .or_else(|| super::error_text(&v))
+            {
                 state.last_message = Some(res.to_string());
                 return;
             }

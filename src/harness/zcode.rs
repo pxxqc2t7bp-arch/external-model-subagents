@@ -53,21 +53,9 @@ impl HarnessAdapter for ZCodeAdapter {
             WorkMode::Full => "yolo",
         };
 
-        let mut prompt = String::new();
-        if req.project_rules == ProjectRulesMode::Smart {
-            if let Some(ref patch) = req.worker_system_patch {
-                prompt.push_str(patch);
-                prompt.push_str("\n\n");
-            }
-        }
-        if let Some(ref base) = req.review_base {
-            prompt.push_str(&format!("Review git changes against '{base}'.\n\n"));
-        }
-        prompt.push_str(&req.effective_prompt);
-
         args.extend([
             "-p".into(),
-            prompt,
+            req.cli_prompt(),
             "--mode".into(),
             mode.into(),
             "--cwd".into(),
@@ -76,12 +64,6 @@ impl HarnessAdapter for ZCodeAdapter {
             "--json".into(),
         ]);
 
-        if let Some(ref m) = req.model {
-            args.extend(["--model".into(), m.clone()]);
-        }
-        if !req.keep_session && req.session_id.is_none() {
-            args.push("--ephemeral".into());
-        }
         if let Some(ref sid) = req.session_id {
             if sid.eq_ignore_ascii_case("last") {
                 args.push("-c".into());
@@ -128,7 +110,7 @@ impl HarnessAdapter for ZCodeAdapter {
 
     fn apply_headless_guard(&self, spec: &mut CommandSpec) {
         spec.args.extend([
-            "--no-browser-state".into(),
+            "--no-browser".into(),
             "--workflow-mode".into(),
             "disabled".into(),
             "--agent-always-background".into(),
@@ -163,25 +145,37 @@ impl HarnessAdapter for ZCodeAdapter {
 
     fn on_stdout_line(&self, line: &str, state: &mut ParseState) {
         let trimmed = line.trim();
-        if trimmed.starts_with('{') {
-            if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-                if let Some(sid) = v
-                    .get("sessionId")
-                    .or_else(|| v.get("session_id"))
-                    .and_then(Value::as_str)
-                {
-                    state.session_id = Some(sid.to_string());
+        state.raw_tail.push_contiguous_line(line.trim_end());
+        let json = if trimmed.starts_with('{') && trimmed.ends_with('}') {
+            trimmed
+        } else if trimmed == "}" {
+            // Preserve indentation so nested objects cannot hide the outer opening brace.
+            let tail = state.raw_tail.as_str();
+            tail.rfind("\n{\n").map_or(tail, |i| &tail[i + 1..])
+        } else {
+            return;
+        };
+        match serde_json::from_str::<Value>(json) {
+            Ok(v) => {
+                if let Some(id) = v["sessionId"].as_str().or_else(|| v["session_id"].as_str()) {
+                    state.session_id = Some(id.into());
                 }
-                if let Some(resp) = v
-                    .get("response")
-                    .or_else(|| v.get("result"))
-                    .and_then(Value::as_str)
-                {
-                    state.last_message = Some(resp.to_string());
-                    return;
+                let response = v["response"].as_str().or_else(|| v["result"].as_str());
+                state.is_error |= v["is_error"] == true || !v["error"].is_null();
+                if let Some(text) = super::error_text(&v).or(response) {
+                    state.last_message = Some(text.into());
+                } else if !v["error"].is_null() {
+                    state.last_message = Some(v["error"].to_string());
                 }
             }
+            // A nested closing brace arrives before the outer frame is complete.
+            Err(e) if line.starts_with('}') => {
+                state.is_error = true;
+                state.last_message = Some(format!(
+                    "Incomplete ZCode JSON in the bounded output buffer: {e}"
+                ));
+            }
+            Err(_) => {}
         }
-        state.raw_tail.push_line(trimmed);
     }
 }

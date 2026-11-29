@@ -70,7 +70,7 @@ ext-models-mcp replay c12345_1
 
 ## Harness configuration and trust
 
-With `capabilities="full"`, the worker can invoke configured MCP servers and plugins with their own credentials and permissions. Those tools can read, change, or transmit data outside a Git worktree. Enable full access only for trusted user and project configurations. Codex and Claude filter the hub's recursive and computer-use MCP names. On Trae, `project_rules="off"` supplies best-effort prompt guidance because `traecli` lacks a native rule-disable flag.
+With `capabilities="full"`, the worker can invoke configured MCP servers and plugins with their own credentials and permissions. Those tools can read, change, or transmit data outside a Git worktree. Enable full access only for trusted user and project configurations. Codex, Claude, and Trae Next filter the hub's recursive and computer-use MCP names. Trae Next uses `project_doc_max_bytes=0` for `project_rules="off"`. Legacy Trae (`coco`) supplies prompt guidance for this setting.
 
 | File | Supported fields |
 | --- | --- |

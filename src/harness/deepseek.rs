@@ -12,9 +12,15 @@ pub struct DeepSeekAdapter {
 
 impl Default for DeepSeekAdapter {
     fn default() -> Self {
+        Self::new(find_binary("deepseek", Some("DEEPSEEK_BIN"))
+            .or_else(|| find_binary("deepseek-cli", None)))
+    }
+}
+
+impl DeepSeekAdapter {
+    pub fn new(bin: Option<PathBuf>) -> Self {
         Self {
-            bin: find_binary("deepseek", Some("DEEPSEEK_BIN"))
-                .or_else(|| find_binary("deepseek-cli", None)),
+            bin,
             http: HttpHarnessAdapter {
                 id: "deepseek".into(),
                 strengths: "DeepSeek reasoning, math, and algorithm synthesis".into(),

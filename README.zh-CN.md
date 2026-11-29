@@ -70,7 +70,7 @@ ext-models-mcp replay c12345_1
 
 ## 安全边界与扩展配置说明
 
-当显式开启 `capabilities="full"` 时，子代理可调用用户已配置的外部 MCP 服务与插件（携带各自的凭据与外部副作用权限，可能读写 Git worktree 之外的资源），因此仅应在受信任的配置与任务下启用；默认 `capabilities="code"` 不挂载任何外部 MCP。`codex` 与 `claude` 会自动屏蔽本中枢自身的递归 MCP 与桌面控制类 MCP；在 `trae` 上由于 `traecli` 暂无原生禁用规则文件的 CLI 开关，`project_rules="off"` 采用 best-effort 提示级覆盖。
+当显式开启 `capabilities="full"` 时，子代理可调用用户已配置的外部 MCP 服务与插件（携带各自的凭据与外部副作用权限，可能读写 Git worktree 之外的资源），因此仅应在受信任的配置与任务下启用；默认 `capabilities="code"` 不挂载任何外部 MCP。`codex`、`claude` 和 Trae Next 会自动屏蔽本中枢自身的递归 MCP 与桌面控制类 MCP。Trae Next 通过 `project_doc_max_bytes=0` 实现 `project_rules="off"`，旧版 Trae（`coco`）则通过提示词传达该设置。
 
 | 配置文件 | 支持字段契约 |
 | :--- | :--- |

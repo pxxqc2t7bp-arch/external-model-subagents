@@ -6,14 +6,13 @@
 //! - Zero secret leakage: never reads or emits API keys, tokens, or private URLs.
 
 use crate::error::{ErrorKind, RichError};
-use crate::harness::discovery::{bins, home_dir};
-use crate::stream::{artifact_dir, read_config, write_artifact};
+use crate::harness::discovery::{bins, home_dir, probe_output};
+use crate::stream::{artifact_dir, read_config, write_artifact_bytes};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 #[derive(Clone, Debug, Default)]
@@ -205,6 +204,18 @@ pub fn resolve_route_rich(
                 ),
             )
             .with_suggestion(hint));
+        }
+
+        if h == "trae" && inv.providers.values().any(|models| !models.is_empty()) {
+            let mut hint = String::new();
+            if let Some((eh, ep, em)) = find_exact_across_all(&query_model, inventories, available_harnesses) {
+                hint.push_str(&format!("Exact match available on harness='{eh}', provider='{ep}', model='{em}' (or omit harness to auto-route). "));
+            }
+            hint.push_str("Available on trae: ");
+            hint.push_str(&inv.providers.values().flatten().map(String::as_str).collect::<Vec<_>>().join(", "));
+            return Err(RichError::new(ErrorKind::RoutingMismatch,
+                format!("model '{query_model}' is not available in 'trae' catalog"))
+                .with_suggestion(hint));
         }
 
         // Pass through verbatim for uncached enterprise gateways (LiteLLM / OneAPI / new releases).
@@ -731,17 +742,28 @@ fn scan_trae(probe_cli: bool) -> HarnessInventory {
         ..Default::default()
     };
     let home = home_dir();
-    let mut dirs = vec![home.join(".trae"), home.join(".trae-cn")];
-    if let Some(extra) = env::var_os("TRAE_CONFIG_DIR") {
-        dirs.insert(0, PathBuf::from(extra));
-    }
+    let mut dirs = vec![home.join(".trae-cn"), home.join(".trae")];
+    dirs.extend(["TRAE_CONFIG_DIR", "TRAE_HOME"].iter().filter_map(env::var_os).map(PathBuf::from));
+    let mut catalog_json = None;
     for d in dirs {
+        if let Ok(toml) = read_config(&d.join("traecli.toml")) {
+            let previous_model = inv.default_model.take();
+            let mut path = None;
+            parse_codex_toml(&toml, &mut inv, &mut path);
+            if let Some(path) = path {
+                catalog_json = Some(d.join(path));
+            }
+            if inv.default_model.as_deref().is_none_or(|m| m == "default") {
+                inv.default_model = previous_model;
+            }
+        }
         if let Ok(raw) = fs::read_to_string(d.join("mcp.json")) {
             if let Ok(v) = serde_json::from_str::<Value>(&raw) {
                 if let Some(obj) = v.get("mcpServers").and_then(Value::as_object) {
                     for k in obj.keys() {
-                        if !is_poison_mcp(k) && !inv.mcps.contains(k) {
-                            inv.mcps.push(k.clone());
+                        let names = if is_poison_mcp(k) { &mut inv.blocked_mcps } else { &mut inv.mcps };
+                        if !names.contains(k) {
+                            names.push(k.clone());
                         }
                     }
                 }
@@ -769,33 +791,31 @@ fn scan_trae(probe_cli: bool) -> HarnessInventory {
         .and_then(|t| SystemTime::now().duration_since(t).ok())
         .is_some_and(|age| age < Duration::from_secs(3600));
 
-    if cache_fresh {
+    if cache_fresh || !probe_cli {
         if let Some(ref p) = cache_file {
             collect_json_model_slugs(p, &mut models);
         }
-    } else if probe_cli {
-        if let Some(ref trae_bin) = bins().trae {
-            if let Ok(out) = Command::new(trae_bin)
-                .args(["models", "--json"])
-                .stdin(Stdio::null())
-                .output()
-            {
-                if out.status.success() {
-                    let txt = String::from_utf8_lossy(&out.stdout);
-                    let _ = write_artifact("trae-models-cache.json", &txt);
-                    if let Some(ref p) = cache_file {
-                        collect_json_model_slugs(p, &mut models);
+    }
+    if probe_cli && models.is_empty() {
+        if let Some(raw) = bins().trae.as_ref().and_then(|bin| probe_output(bin, &["models", "--json"], 256 * 1024)) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                extract_model_ids_recursive(&val, &mut models, 0);
+                if !models.is_empty() {
+                    if let Err(e) = write_artifact_bytes("trae-models-cache.json", raw.as_bytes()) {
+                        eprintln!("{e}");
                     }
                 }
             }
         }
-    } else if let Some(ref p) = cache_file {
-        collect_json_model_slugs(p, &mut models);
     }
-
-    inv.default_model = models.iter().find(|m| m.contains("Code")).cloned().or_else(|| models.iter().next().cloned());
-    inv.providers
-        .insert("trae".into(), models.into_iter().collect());
+    if let Some(path) = catalog_json {
+        collect_json_model_slugs(&path, &mut models);
+    }
+    if inv.default_model.is_none() {
+        inv.default_model = models.iter().find(|m| m.contains("Code")).or_else(|| models.first()).cloned();
+    }
+    let provider = inv.default_provider.as_deref().unwrap_or("trae");
+    inv.providers.insert(provider.into(), models.into_iter().collect());
     inv
 }
 
@@ -886,7 +906,7 @@ fn extract_model_ids_recursive(v: &Value, out: &mut BTreeSet<String>, depth: usi
         Value::Object(obj) => {
             // Heuristic: objects representing a model entry have slug / modelId / id alongside display or context fields,
             // or live directly inside a `models` array.
-            for key in ["slug", "modelId"] {
+            for key in ["slug", "modelId", "config_name"] {
                 if let Some(s) = obj.get(key).and_then(Value::as_str) {
                     if looks_like_model_id(s) {
                         out.insert(s.to_string());
@@ -896,6 +916,12 @@ fn extract_model_ids_recursive(v: &Value, out: &mut BTreeSet<String>, depth: usi
             if depth >= 1 {
                 for key in ["id", "model", "name"] {
                     if let Some(s) = obj.get(key).and_then(Value::as_str) {
+                        // When the display name differs only in case, send the CLI its config ID.
+                        if key == "name" && obj.get("config_name").and_then(Value::as_str)
+                            .is_some_and(|id| id.eq_ignore_ascii_case(s))
+                        {
+                            continue;
+                        }
                         if looks_like_model_id(s)
                             && (obj.contains_key("contextWindow")
                                 || obj.contains_key("maxTokens")

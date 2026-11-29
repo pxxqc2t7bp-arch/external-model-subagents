@@ -124,6 +124,43 @@ pub struct RunRequest {
     pub max_chars: usize,
 }
 
+impl RunRequest {
+    fn smart_patch(&self) -> Option<&str> {
+        self.worker_system_patch
+            .as_deref()
+            .filter(|_| self.project_rules == ProjectRulesMode::Smart)
+    }
+
+    fn cli_prompt(&self) -> String {
+        let mut prompt = String::new();
+        if let Some(patch) = self.smart_patch() {
+            prompt.push_str(patch);
+            prompt.push_str("\n\n");
+        }
+        if let Some(base) = &self.review_base {
+            prompt.push_str(&format!("Review git changes against '{base}'.\n\n"));
+        }
+        prompt.push_str(&self.effective_prompt);
+        prompt
+    }
+}
+
+fn error_text(frame: &Value) -> Option<&str> {
+    let error = frame.get("error")?;
+    error.as_str()
+        .or_else(|| error["message"].as_str())
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn message_content(frame: &Value) -> Option<String> {
+    let content = &frame["message"]["content"];
+    if let Some(text) = content.as_str() {
+        return Some(text.into());
+    }
+    let text: String = content.as_array()?.iter().filter_map(|block| block["text"].as_str()).collect();
+    (!text.is_empty()).then_some(text)
+}
+
 pub struct ParseState {
     pub session_id: Option<String>,
     pub used_model: Option<String>,

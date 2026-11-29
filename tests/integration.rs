@@ -992,6 +992,28 @@ fn claude_large_75kb_single_line_json_and_truncation_guard() {
 }
 
 #[test]
+fn zcode_pretty_frame_retains_long_lines_and_reports_buffer_overflow() {
+    use ext_models_mcp::harness::{zcode::ZCodeAdapter, ParseState};
+
+    for bytes in [24 * 1024, 40 * 1024] {
+        let mut state = ParseState::new();
+        ZCodeAdapter.on_stdout_line("{}", &mut state);
+        ZCodeAdapter.on_stdout_line("{", &mut state);
+        let reply = "x".repeat(bytes);
+        ZCodeAdapter.on_stdout_line(&format!("  \"response\": \"{reply}\""), &mut state);
+        ZCodeAdapter.on_stdout_line("}", &mut state);
+        if bytes == 24 * 1024 {
+            assert!(!state.is_error);
+            assert_eq!(state.last_message.as_deref(), Some(reply.as_str()));
+        } else {
+            assert!(state.is_error);
+            assert!(state.last_message.unwrap().contains("bounded output buffer"));
+        }
+        assert!(state.raw_tail.as_str().len() <= 32 * 1024);
+    }
+}
+
+#[test]
 fn oversized_line_keeps_previous_diagnostics() {
     let mut tail = TailBuffer::new(257);
     tail.push_line("first diagnostic");

@@ -1,16 +1,20 @@
 //! Cross-platform (macOS + Linux) binary discovery for external CLI harnesses without
 //! hardcoded user paths or version numbers.
 
+use crate::sandbox::{run_supervised_bounded, CommandSpec};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
 pub struct DiscoveredBins {
     pub codex: Option<PathBuf>,
     pub claude: Option<PathBuf>,
     pub trae: Option<PathBuf>,
+    pub trae_is_legacy: bool,
     pub zcode_script: Option<PathBuf>,
     pub zcode_standalone: Option<PathBuf>,
     pub node: Option<PathBuf>,
@@ -34,7 +38,11 @@ pub fn find_binary(name: &str, env_override: Option<&str>) -> Option<PathBuf> {
     find_binary_in(name, override_bin.as_deref(), &candidate_bin_dirs())
 }
 
-pub fn find_binary_in(name: &str, override_bin: Option<&Path>, dirs: &[PathBuf]) -> Option<PathBuf> {
+pub fn find_binary_in(
+    name: &str,
+    override_bin: Option<&Path>,
+    dirs: &[PathBuf],
+) -> Option<PathBuf> {
     if let Some(path) = override_bin.filter(|p| is_executable(p)) {
         return std::path::absolute(path).ok();
     }
@@ -63,9 +71,17 @@ fn scan_all() -> DiscoveredBins {
     let codex_raw = find_binary("codex", Some("CODEX_BIN"));
     let codex = codex_raw.map(|p| unwrap_native_codex(&p).unwrap_or(p));
     let claude = find_binary("claude", Some("CLAUDE_BIN"));
-    let trae = find_binary("traecli", Some("TRAE_BIN"))
-        .or_else(|| find_binary("trae", None))
-        .or_else(|| find_binary("trae-agent", None));
+    let dirs = candidate_bin_dirs();
+    let trae_override = env::var_os("TRAE_BIN").map(PathBuf::from);
+    let trae = find_binary_in("traecli", trae_override.as_deref(), &dirs).or_else(|| {
+        ["traex", "trae-cli", "trae", "trae-agent"]
+            .iter()
+            .find_map(|name| find_binary_in(name, None, &dirs))
+    });
+    let trae_is_legacy = trae
+        .as_ref()
+        .and_then(|bin| probe_output(bin, &["--version"], 4096))
+        .is_some_and(|version| version.to_ascii_lowercase().contains("coco"));
     let node = find_binary("node", Some("NODE_BIN"));
 
     let zcode_standalone = find_binary("zcode", Some("ZCODE_BIN"));
@@ -81,9 +97,57 @@ fn scan_all() -> DiscoveredBins {
         codex,
         claude,
         trae,
+        trae_is_legacy,
         zcode_script,
         zcode_standalone,
         node,
+    }
+}
+
+/// Bound both the line reader and the total output retained from a discovery probe.
+pub(super) fn probe_output(bin: &Path, args: &[&str], cap: usize) -> Option<String> {
+    let spec = CommandSpec {
+        program: bin.into(),
+        args: args.iter().map(|s| s.to_string()).collect(),
+        cwd: ".".into(),
+        envs: Vec::new(),
+        env_remove: Vec::new(),
+        stdin_data: None,
+        output_file: None,
+        temp_files: Vec::new(),
+    };
+    let mut output = String::new();
+    let mut oversized = false;
+    let result = run_supervised_bounded(
+        &spec,
+        Instant::now() + Duration::from_secs(30),
+        Duration::from_secs(10),
+        cap,
+        Arc::new(AtomicBool::new(false)),
+        |line, truncated| {
+            oversized |= truncated || output.len() + line.len() + 1 > cap;
+            if !oversized {
+                output.push_str(line);
+                output.push('\n');
+            }
+        },
+    );
+    match result {
+        Ok(run) if run.exit_code == 0 && !run.timed_out && !run.idle_timed_out && !oversized => {
+            Some(output)
+        }
+        Ok(run) => {
+            eprintln!(
+                "{} {args:?} probe failed (exit {}, oversized={oversized})",
+                bin.display(),
+                run.exit_code
+            );
+            None
+        }
+        Err(err) => {
+            eprintln!("{} {args:?} probe failed: {err}", bin.display());
+            None
+        }
     }
 }
 
@@ -128,7 +192,11 @@ fn candidate_bin_dirs() -> Vec<PathBuf> {
     dirs.push(home.join(".cargo/bin"));
 
     // Scan versioned Node manager directories sorted newest-first.
-    collect_versioned_bins(&home.join(".local/share/mise/installs/node"), "bin", &mut dirs);
+    collect_versioned_bins(
+        &home.join(".local/share/mise/installs/node"),
+        "bin",
+        &mut dirs,
+    );
     collect_versioned_bins(&home.join(".nvm/versions/node"), "bin", &mut dirs);
     collect_versioned_bins(
         &home.join(".local/share/fnm/node-versions"),
