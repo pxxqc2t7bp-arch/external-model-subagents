@@ -106,7 +106,7 @@ pub fn tools_schema() -> Value {
                     "provider": { "type": "string", "description": "Optional provider override (e.g. 'openai' subscription vs 'litellm' gateway)." },
                     "model": { "type": "string", "description": "Model ID or shorthand (e.g. '5.4codex', 'sonnet-4.6', 'opus')." },
                     "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"] },
-                    "mode": { "type": "string", "enum": ["plan", "write", "full"], "description": "Default 'plan' (read-only)." },
+                    "mode": { "type": "string", "enum": ["plan", "write", "full"], "description": "Default 'plan' (read-only); use 'full' when shell/SSH or outside-cwd access is required." },
                     "project_rules": { "type": "string", "enum": ["smart", "on", "off"], "description": "AGENTS.md/CLAUDE.md handling (default 'smart')." },
                     "capabilities": { "type": "string", "enum": ["code", "full"], "description": "'code' (default: built-in+skills, 0 MCP) or 'full' (all plugins/MCPs)." },
                     "mcps": { "type": "array", "items": { "type": "string" }, "description": "Selective MCP server names to mount." },
@@ -126,6 +126,7 @@ pub fn tools_schema() -> Value {
                         "description": "Structured multi-agent collaboration: {type: 'panel'|'pipeline'|'debate', agents/stages/proposer+challenger+judge, consensus_threshold, rounds}."
                     },
                     "timeout_ms": { "type": "integer", "description": "Total timeout ms (default 300000)." },
+                    "idle_timeout_ms": { "type": "integer", "description": "Idle watchdog timeout ms without output (default 180000)." },
                     "max_chars": { "type": "integer", "description": "Inline output char budget (default 8000)." }
                 }
             }

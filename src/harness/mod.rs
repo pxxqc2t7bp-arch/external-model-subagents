@@ -964,7 +964,12 @@ impl DispatchEnv {
         metadata["timing"] = timing;
         metadata["usage"] = usage;
         let no_stdout = raw_reply.trim().is_empty();
-        let mut full_body = if failed && no_stdout {
+        let mut full_body = if outcome.idle_timed_out && no_stdout {
+            format!(
+                "(idle_timeout after {}ms with no stdout; stderr may only contain startup warnings; increase idle_timeout_ms for slow reasoning models)",
+                self.idle_timeout_ms
+            )
+        } else if failed && no_stdout {
             format!("(no stdout; stderr: {})", outcome.stderr_tail)
         } else {
             raw_reply

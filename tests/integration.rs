@@ -1154,3 +1154,160 @@ echo '{"result":"ok"}'
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn claude_stream_event_and_partial_messages_flag() {
+    let claude = ClaudeAdapter;
+    let mut state = ext_models_mcp::harness::ParseState::new();
+    claude.on_stdout_line(
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"text":"hi"}}}"#,
+        &mut state,
+    );
+    claude.on_stdout_line(
+        r#"{"type":"result","result":"final ok","session_id":"s1"}"#,
+        &mut state,
+    );
+    assert!(state.output_events >= 2);
+    assert_eq!(state.last_message.as_deref(), Some("final ok"));
+    assert!(!state.is_error);
+
+    if claude.is_available() {
+        let request = RunRequest {
+            call_id: next_call_id(),
+            prompt: "hi".into(),
+            effective_prompt: "hi".into(),
+            worker_system_patch: None,
+            cwd: PathBuf::from("."),
+            mode: WorkMode::Plan,
+            project_rules: ProjectRulesMode::Smart,
+            capabilities: CapabilityMode::Full,
+            provider: None,
+            model: None,
+            effort: None,
+            session_id: None,
+            keep_session: false,
+            review_base: None,
+            worktree: false,
+            timeout_ms: 30_000,
+            idle_timeout_ms: 15_000,
+            max_chars: 4000,
+        };
+        let spec = claude.build_base(&request).unwrap();
+        assert!(spec.args.contains(&"--include-partial-messages".to_string()));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_code_caps_disables_cloud_apps() {
+    let request = RunRequest {
+        call_id: next_call_id(),
+        prompt: "hi".into(),
+        effective_prompt: "hi".into(),
+        worker_system_patch: None,
+        cwd: PathBuf::from("."),
+        mode: WorkMode::Plan,
+        project_rules: ProjectRulesMode::Smart,
+        capabilities: CapabilityMode::Code,
+        provider: None,
+        model: None,
+        effort: None,
+        session_id: None,
+        keep_session: false,
+        review_base: None,
+        worktree: false,
+        timeout_ms: 30_000,
+        idle_timeout_ms: 15_000,
+        max_chars: 4000,
+    };
+    let mut spec = CommandSpec {
+        program: PathBuf::from("codex"),
+        args: vec!["exec".into(), "-".into()],
+        envs: Vec::new(),
+        env_remove: Vec::new(),
+        stdin_data: None,
+        cwd: PathBuf::from("."),
+        output_file: None,
+        temp_files: Vec::new(),
+    };
+
+    CodexAdapter
+        .apply_capabilities(
+            &CapabilityMode::Code,
+            &HarnessInventory::default(),
+            &request,
+            &mut spec,
+        )
+        .unwrap();
+
+    assert!(spec.args.windows(2).any(|window| window == ["--disable", "apps"]));
+    assert!(spec.args.contains(&"mcp_servers={}".to_string()));
+    assert!(spec.args.contains(&"plugins={}".to_string()));
+}
+
+#[test]
+fn auto_route_gpt62astra_refuses_claude_downgrade_with_codex_hint() {
+    let mut inventories = BTreeMap::new();
+    let mut codex = HarnessInventory::default();
+    codex
+        .providers
+        .insert("ferry".into(), vec!["gpt-6.2-sol".into()]);
+    inventories.insert("codex".into(), codex);
+    let mut claude = HarnessInventory::default();
+    claude
+        .providers
+        .insert("gateway".into(), vec!["claude-gpt-6-astra".into()]);
+    inventories.insert("claude".into(), claude);
+    let available = ["codex", "claude"].into_iter().map(String::from).collect();
+
+    let result = ext_models_mcp::harness::catalog::resolve_route_rich(
+        None,
+        None,
+        Some("gpt6.2astra"),
+        false,
+        &inventories,
+        &available,
+    );
+    let Err(error) = result else {
+        panic!("must reject routing to a lower-version Claude model");
+    };
+    assert_eq!(
+        error.kind,
+        ext_models_mcp::error::ErrorKind::RoutingMismatch
+    );
+    let message = error.to_string();
+    assert!(message.contains("claude:claude-gpt-6-astra"));
+    assert!(message.contains("harness='codex'"));
+}
+
+#[test]
+fn idle_timeout_flag_and_schema_exposed() {
+    let schema = ext_models_mcp::protocol::tools_schema();
+    let dispatch = schema
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "dispatch")
+        .unwrap();
+    assert!(dispatch["inputSchema"]["properties"]
+        .as_object()
+        .unwrap()
+        .contains_key("idle_timeout_ms"));
+
+    let bin = env!("CARGO_BIN_EXE_ext-models-mcp");
+    let help = Command::new(bin).arg("--help").output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8(help.stdout)
+        .unwrap()
+        .contains("--idle-timeout-ms"));
+
+    let invalid = Command::new(bin)
+        .args(["run", "--idle-timeout-ms", "bad"])
+        .output()
+        .unwrap();
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(String::from_utf8(invalid.stderr)
+        .unwrap()
+        .contains("--idle-timeout-ms"));
+}

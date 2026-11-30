@@ -132,6 +132,7 @@ fn cmd_run(args: &[String]) -> i32 {
             "--session" | "--resume" => "session_id",
             "--swarm" => "swarm",
             "--timeout-ms" => "timeout_ms",
+            "--idle-timeout-ms" => "idle_timeout_ms",
             "--max-chars" => "max_chars",
             "--keep-session" | "--worktree" | "-w" => {
                 let key = if flag == "--keep-session" { "keep_session" } else { "worktree" };
@@ -169,7 +170,7 @@ fn cmd_run(args: &[String]) -> i32 {
         match key {
             "mcps" => mcps.push(json!(value)),
             "context_files" => context_files.push(json!(value)),
-            "timeout_ms" | "max_chars" => {
+            "timeout_ms" | "idle_timeout_ms" | "max_chars" => {
                 let Ok(n) = value.parse::<u64>() else {
                     eprintln!("{flag} requires an unsigned integer, got '{value}'");
                     return 2;
@@ -254,6 +255,7 @@ fn print_help() {
            --effort <low|medium|high|xhigh|max>\n  \
            --file <path>             Attach a context file (repeatable)\n  \
            --timeout-ms <ms>         Total timeout in milliseconds\n  \
+           --idle-timeout-ms <ms>    Idle watchdog timeout without output\n  \
            --max-chars <n>           Inline output character budget\n  \
            -C, --cwd <dir>           Target project directory\n  \
            --mode <plan|write|full>  Permission mode (default: plan)\n  \

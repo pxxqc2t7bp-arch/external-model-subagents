@@ -51,6 +51,7 @@ impl HarnessAdapter for ClaudeAdapter {
             "--output-format".into(),
             "stream-json".into(),
             "--verbose".into(),
+            "--include-partial-messages".into(),
             "--permission-mode".into(),
             perm.into(),
         ];

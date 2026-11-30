@@ -93,7 +93,10 @@ impl HarnessAdapter for CodexAdapter {
         }
         match caps {
             CapabilityMode::Code => {
-                flags.extend(["-c", "mcp_servers={}", "-c", "plugins={}"].map(String::from));
+                flags.extend(
+                    ["--disable", "apps", "-c", "mcp_servers={}", "-c", "plugins={}"]
+                        .map(String::from),
+                );
             }
             CapabilityMode::Selective(allowed) => {
                 for name in &inv.mcps {

@@ -17,6 +17,8 @@ Use the `external-model-subagents_hub` MCP server (`dispatch` and `status`) to c
 
 ## 2. Prevent Misrouting & Anti-Bloat Prompting
 - Call `status` (with `include_metrics: true` when diagnosing health) once per session before routing unfamiliar models or gateways.
+- **Strict model fidelity**: Never silently swap a user-requested model to a different version or channel (e.g. never replace `gpt6.2astra` with `claude-gpt-6-astra`); for uncached gateway models, pass through via the native harness + provider or register them in `models.json`.
+- **Mode & timeout discipline**: Use `mode: "full"` on Claude when Bash/SSH or outside-cwd access is needed (`mode: "write"` is `acceptEdits` only); on `status=idle_timeout`, increase `idle_timeout_ms` rather than blindly cycling `--caps`/`--cwd`/`--mode`.
 - **Anti-over-defensive prompting**: Send **goal + target files + hard constraints (LOC budget, validate once at boundaries, no speculative shims) + verification command**.
 - **Single-proxy gateway note**: If two models share a single-stream local proxy (e.g. `127.0.0.1:8790`), serialize calls via `pipeline` or sequential `handoff_from` rather than simultaneous heavy streams.
 

@@ -268,14 +268,39 @@ pub fn resolve_route_rich(
         });
     }
 
+    let near_misses: Vec<String> = available_harnesses
+        .iter()
+        .filter_map(|h| {
+            inventories.get(h).and_then(|inv| {
+                find_version_mismatch_hint(&query_model, prov_opt.as_deref(), inv)
+                    .map(|near| format!("{h}:{near}"))
+            })
+        })
+        .collect();
+    let mut suggestion = if near_misses.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Refusing silent version downgrade to [{}]. ",
+            near_misses.join(", ")
+        )
+    };
+    if query_model.to_ascii_lowercase().contains("gpt")
+        && available_harnesses.iter().any(|h| h == "codex")
+    {
+        suggestion.push_str("For uncached GPT gateway models, pass harness='codex' (with provider if needed) or register them in models.json. ");
+    } else {
+        suggestion.push_str(&format!(
+            "Specify `harness` explicitly (available: {:?}) to pass '{query_model}' through to a gateway",
+            available_harnesses
+        ));
+    }
+
     Err(RichError::new(
         ErrorKind::RoutingMismatch,
         format!("could not auto-route model '{query_model}' across local catalogs"),
     )
-    .with_suggestion(format!(
-        "Specify `harness` explicitly (available: {:?}) to pass '{query_model}' through to a gateway",
-        available_harnesses
-    )))
+    .with_suggestion(suggestion))
 }
 
 pub fn canonical_harness_id(raw: &str) -> String {
