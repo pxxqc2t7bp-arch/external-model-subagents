@@ -211,6 +211,7 @@ impl HarnessAdapter for HttpHarnessAdapter {
         };
         if reasoning.into_iter().chain(content).any(|s| !s.is_empty()) { state.note_output(); }
         if let Some(text) = reasoning.filter(|s| !s.is_empty()) {
+            if !state.http_reasoning_seen { state.http_reasoning_seen = true; state.observe(crate::turn::UiEvent::Progress("Reasoning")); }
             let message = state.last_message.get_or_insert_with(String::new);
             if state.http_reasoning_end.is_none() && message.len() + REASONING_OPEN.len() + REASONING_CLOSE.len() < REPLY_CAP {
                 message.insert_str(0, concat!("<reasoning>\n", "\n</reasoning>\n\n"));
@@ -224,6 +225,7 @@ impl HarnessAdapter for HttpHarnessAdapter {
             }
         }
         if let Some(text) = content.filter(|s| !s.is_empty()) {
+            state.observe(crate::turn::UiEvent::ReplyDelta(text));
             let message = state.last_message.get_or_insert_with(String::new);
             message.push_str(&text[..text.floor_char_boundary(REPLY_CAP - message.len())]);
         }

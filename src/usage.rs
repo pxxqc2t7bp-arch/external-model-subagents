@@ -131,7 +131,7 @@ fn ledger_path() -> Option<PathBuf> {
         None => Some(crate::harness::discovery::home_dir().join(".gemini/config/plugins/external-model-subagents/usage.jsonl")),
     }
 }
-fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).expect("system clock before epoch").as_millis() as u64 }
+pub(crate) fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).expect("system clock before epoch").as_millis() as u64 }
 static LEDGER: Mutex<()> = Mutex::new(());
 
 pub fn record_call(call_id: &str, harness: &str, provider: Option<&str>, model: Option<&str>, status: &str, m: &CallMetrics) -> io::Result<()> {

@@ -1,4 +1,4 @@
-use std::sync::atomic::Ordering;
+use crate::sandbox::is_cancelled;
 use std::thread;
 
 use super::agent_to_target;
@@ -17,19 +17,19 @@ pub fn execute_panel(
     handoff_from: Option<&str>,
     env: &DispatchEnv,
     total_max_chars: usize,
-) -> (bool, String) {
+) -> (bool, String, String) {
     let wall_start = Instant::now();
     let mut usage = UsageAccumulator::default();
     let prompt = format!(
         "{task}\nChoose one decision and end your response with a line in this format: SWARM_VOTE: APPROVE|REJECT|NEEDS_CHANGES|ABSTAIN | confidence=0.85 | summary=..."
     );
     let per_budget = (total_max_chars / agents.len()).max(800);
-    let run = |id: &str, agent: &SwarmAgent| {
+    let run = |index:usize,id: &str, agent: &SwarmAgent| {
         crate::observability::event("info", "swarm_panel_agent_started", || {
             serde_json::json!({ "agent_id": id, "parallel": parallel })
         });
         let res = env.run_target(
-            &agent_to_target(agent),
+            (index,&agent.role,&agent_to_target(agent)),
             &format!("You are {}.\n\n{prompt}", agent.role),
             handoff_from,
             None,
@@ -52,21 +52,21 @@ pub fn execute_panel(
                     let worker_id = id.clone();
                     thread::Builder::new()
                         .stack_size(256 * 1024)
-                        .spawn_scoped(scope, move || run(&worker_id, agent))
+                        .spawn_scoped(scope, move || run(i,&worker_id, agent))
                 });
-                (id, agent, worker)
+                (i,id, agent, worker)
             })
             .collect();
-        for (id, agent, worker) in nodes {
+        for (i,id, agent, worker) in nodes {
             let result = match worker {
                 Some(Ok(worker)) => worker
                     .join()
                     .map_err(|payload| record_worker_panic(&id, payload.as_ref())),
                 Some(Err(err)) => Err(RichError::new(ErrorKind::ExecutionFailed, err.to_string())),
-                None if env.cancel.load(Ordering::Acquire) => {
+                None if is_cancelled(&env.cancel) => {
                     Err(RichError::new(ErrorKind::ExecutionFailed, "Panel agent cancelled"))
                 }
-                None => Ok(run(&id, agent)),
+                None => Ok(run(i,&id, agent)),
             };
             let (vote, output) = match result {
                 Ok((vote, output, metrics)) => {
@@ -127,5 +127,5 @@ pub fn execute_panel(
         ));
     }
     report.push_str(&outputs);
-    (all_failed, report)
+    (all_failed, report, format!("{} · reached={} · approval {:.0}% · confidence {:.0}%", result.decision.as_str(), result.reached, result.approval_ratio*100.0, result.confidence*100.0))
 }

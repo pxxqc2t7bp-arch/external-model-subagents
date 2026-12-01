@@ -13,6 +13,7 @@ pub mod pi;
 pub mod trae;
 pub mod zcode;
 
+use crate::turn::{SlotTracker, Turn, UiEvent};
 use crate::alloc_cap::heap_stats_kb;
 use crate::error::{record_worker_panic, ErrorKind, RichError};
 use crate::harness::catalog::{
@@ -27,6 +28,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread;
@@ -100,6 +102,7 @@ pub struct DispatchTarget {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub prompt_override: Option<String>,
+    pub(crate) validations: Vec<crate::swarm::types::ValidationRule>,
 }
 
 #[derive(Clone, Debug)]
@@ -162,6 +165,8 @@ fn message_content(frame: &Value) -> Option<String> {
 }
 
 pub struct ParseState {
+    pub tracker: Option<SlotTracker>,
+    projection_error: Option<RichError>,
     pub first_output_at: Option<Instant>,
     pub last_output_at: Option<Instant>,
     pub output_events: u32,
@@ -171,6 +176,7 @@ pub struct ParseState {
     pub last_message: Option<String>,
     pub is_error: bool,
     pub raw_tail: TailBuffer,
+    http_reasoning_seen: bool,
     http_reasoning_end: Option<usize>,
 }
 
@@ -181,9 +187,17 @@ impl Default for ParseState {
 }
 
 impl ParseState {
+    pub fn observe(&mut self, event: UiEvent<'_>) {
+        if let Some(tracker) = &mut self.tracker {
+            if let Err(err) = tracker.observe(event) { self.projection_error = Some(err); }
+        }
+    }
     pub fn note_output(&mut self) {
         let now = Instant::now();
-        self.first_output_at.get_or_insert(now);
+        if self.first_output_at.is_none() {
+            if let Some(slot) = &mut self.tracker { slot.mark_first_output(); }
+            self.first_output_at = Some(now);
+        }
         self.last_output_at = Some(now);
         self.output_events += 1;
     }
@@ -199,7 +213,7 @@ impl ParseState {
             last_output_at: None,
             output_events: 0,
             usage: Default::default(),
-            http_reasoning_end: None,
+            http_reasoning_seen: false, http_reasoning_end: None, tracker: None, projection_error: None,
         }
     }
 }
@@ -258,29 +272,33 @@ pub trait HarnessAdapter: Send + Sync {
 }
 
 static LAST_SESSIONS: OnceLock<RwLock<HashMap<(String, PathBuf), String>>> = OnceLock::new();
-type InvCacheEntry = Option<(Instant, PathBuf, Arc<BTreeMap<String, HarnessInventory>>)>;
+type Inventory = BTreeMap<String, HarnessInventory>;
+type InvCacheEntry = Option<(Instant, PathBuf, Arc<OnceLock<Arc<Inventory>>>)>;
 static INV_CACHE: OnceLock<Mutex<InvCacheEntry>> = OnceLock::new();
 
 fn session_table() -> &'static RwLock<HashMap<(String, PathBuf), String>> {
     LAST_SESSIONS.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-/// Serializes and caches `scan_inventories` briefly (5s) so concurrent `tools/call` bursts
-/// never parse catalog JSON files simultaneously on multiple threads under tight heap caps.
+/// Cache inventories briefly; run discovery outside the lock.
 fn cached_inventories(
     cwd: &Path,
     adapters: &[Box<dyn HarnessAdapter>],
 ) -> Arc<BTreeMap<String, HarnessInventory>> {
-    let lock = INV_CACHE.get_or_init(|| Mutex::new(None));
-    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((ts, ref cached_cwd, ref arc_map)) = *guard {
-        if cached_cwd == cwd && ts.elapsed() < Duration::from_secs(5) {
-            return Arc::clone(arc_map);
+    let cell = {
+        let mut guard = INV_CACHE
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if guard
+            .as_ref()
+            .is_none_or(|(at, path, _)| path != cwd || at.elapsed() >= Duration::from_secs(5))
+        {
+            *guard = Some((Instant::now(), cwd.to_owned(), Arc::new(OnceLock::new())));
         }
-    }
-    let fresh = Arc::new(scan_registered_inventories(cwd, false, adapters));
-    *guard = Some((Instant::now(), cwd.to_path_buf(), Arc::clone(&fresh)));
-    fresh
+        Arc::clone(&guard.as_ref().expect("inventory cache entry").2)
+    };
+    Arc::clone(cell.get_or_init(|| Arc::new(scan_registered_inventories(cwd, false, adapters))))
 }
 
 pub fn registry() -> Vec<Box<dyn HarnessAdapter>> {
@@ -501,6 +519,7 @@ fn dispatch_inner(
     if !args["swarm"].is_null() && !args["swarm"].is_object() {
         return invalid("swarm must be an object");
     }
+    if !args["targets"].is_null() && !args["targets"].is_array() { return invalid("targets must be an array"); }
     if let Some(targets) = args["targets"].as_array() {
         if targets.iter().any(|target| !target.is_object()) {
             return invalid("targets elements must be objects");
@@ -513,7 +532,7 @@ fn dispatch_inner(
         .get("keep_session")
         .and_then(Value::as_bool)
         .unwrap_or(session_req.is_some());
-    let worktree = args.get("worktree").and_then(Value::as_bool).unwrap_or(false);
+    let mut worktree = args.get("worktree").and_then(Value::as_bool).unwrap_or(false);
     let timeout_ms = args
         .get("timeout_ms")
         .and_then(Value::as_u64)
@@ -532,7 +551,41 @@ fn dispatch_inner(
         .unwrap_or(DEFAULT_MAX_CHARS)
         .clamp(800, 40_000);
 
+    let swarm = match SwarmSpec::from_args(args) { Ok(spec) => spec, Err(err) => return (true,err.to_string()) };
+    let targets = parse_targets(args);
+    if targets.len() > 4 {
+        return (true, "at most 4 parallel `targets` are supported per dispatch.".into());
+    }
+    if (targets.len() > 1 || matches!(swarm, Some(SwarmSpec::Panel { parallel: true, .. })))
+        && matches!(mode, WorkMode::Write | WorkMode::Full)
+        && !worktree
+    {
+        let probe = Command::new("git")
+            .args(["rev-parse", "--is-inside-work-tree"])
+            .current_dir(&cwd)
+            .output();
+        let output = match probe {
+            Ok(output) => output,
+            Err(err) => return (true, RichError::new(ErrorKind::WorktreeFailure, format!("failed to start git: {err}")).to_string()),
+        };
+        if !output.status.success() || output.stdout.trim_ascii() != b"true" {
+            return invalid(
+                "parallel write/full mode requires a git repository for worktree isolation",
+            );
+        }
+        worktree = true;
+    }
+
+    let kind = match &swarm {
+        Some(SwarmSpec::Panel { .. }) => "panel", Some(SwarmSpec::Pipeline { .. }) => "pipeline", Some(SwarmSpec::Debate(_)) => "debate",
+        None if args["targets"].is_array() => "targets", None => "single",
+    };
     let adapters = Arc::new(registry());
+    let secrets = crate::debug_cli::collect_secret_values(adapters.iter().filter_map(|adapter| adapter.response_key_env()));
+    let turn = match Turn::start(&cwd,kind,match mode {WorkMode::Plan=>"plan",WorkMode::Write=>"write",WorkMode::Full=>"full"},raw_prompt,&context_files,&secrets) {
+        Ok(turn) => turn, Err(err) => return (true,err.to_string()),
+    };
+    eprintln!("turn={}",turn.id);
     let available: BTreeSet<String> = adapters
         .iter()
         .filter(|a| a.is_available())
@@ -541,7 +594,9 @@ fn dispatch_inner(
     let inventories = cached_inventories(&cwd, &adapters);
 
     let env = DispatchEnv {
-        cwd: cwd.clone(),
+        turn_id: turn.id.clone().into(),
+        secrets: secrets.into(),
+        cwd,
         mode,
         project_rules,
         capabilities,
@@ -558,32 +613,33 @@ fn dispatch_inner(
         timed_out,
     };
 
-    match SwarmSpec::from_args(args) {
-        Ok(Some(swarm_spec)) => {
-            return crate::swarm::execute_swarm(
-                swarm_spec,
-                raw_prompt,
-                handoff_from,
-                &env,
-                total_max_chars,
-            );
-        }
-        Err(e) => return (true, e.to_string()),
-        Ok(None) => {}
+    let (failed, mut text, verdict) = if let Some(spec) = swarm {
+        let (failed,text,verdict) = crate::swarm::execute_swarm(spec,raw_prompt,handoff_from,&env,total_max_chars);
+        (failed,text,Some(verdict))
+    } else {
+        let (failed,text) = run_targets(targets, raw_prompt,handoff_from,session_req,keep_session,total_max_chars,&env);
+        (failed,text,None)
+    };
+    if text.starts_with("[id=") {
+        let after_id = text.find(" | ").expect("call header");
+        text.insert_str(after_id,&format!(" | turn={}",turn.id));
+    } else {
+        let header_end = text.find('\n').unwrap_or(text.len());
+        text.insert_str(header_end,&format!(" [turn={}]",turn.id));
     }
+    let verdict = verdict.as_deref().map(|text| crate::debug_cli::redact_str(text, &env.secrets));
+    if let Err(err) = turn.finish(failed,crate::sandbox::is_cancelled(&env.cancel),verdict.as_deref()) { return (true,format!("{text}\n{err}")); }
+    (failed,text)
+}
 
-    let targets = parse_targets(args);
-    if targets.len() > 4 {
-        return (true, "at most 4 parallel `targets` are supported per dispatch.".into());
-    }
-
+fn run_targets(targets:Vec<DispatchTarget>,raw_prompt:&str,handoff_from:Option<&str>,session_req:Option<String>,keep_session:bool,total_max_chars:usize,env:&DispatchEnv) -> (bool,String) {
     if let Some(progress) = &env.progress {
         progress.set_stage("routing", targets.len() as u64);
     }
     let per_target_budget = (total_max_chars / targets.len().max(1)).max(800);
     if targets.len() == 1 {
         let res = env.run_target(
-            &targets[0],
+            (0,"worker",&targets[0]),
             raw_prompt,
             handoff_from,
             session_req,
@@ -597,7 +653,7 @@ fn dispatch_inner(
     let mut usage = crate::usage::UsageAccumulator::default();
     // Multi-target parallel execution on compact 256 KiB-stack worker threads.
     let mut handles = Vec::with_capacity(targets.len());
-    for t in targets {
+    for (index,t) in targets.into_iter().enumerate() {
         let env_c = env.clone();
         let prompt_base = raw_prompt.to_string();
         let hf_c = handoff_from.map(String::from);
@@ -607,7 +663,7 @@ fn dispatch_inner(
             .stack_size(256 * 1024)
             .spawn(move || {
                 let res = env_c.run_target(
-                    &t,
+                    (index,"worker",&t),
                     &prompt_base,
                     hf_c.as_deref(),
                     None,
@@ -616,15 +672,13 @@ fn dispatch_inner(
                 );
                 (res.failed, res.formatted, res.metrics)
             });
-        if let Ok(h) = handle {
-            handles.push(h);
-        }
+        handles.push(handle);
     }
 
     let mut all_failed = true;
     let mut blocks = Vec::with_capacity(handles.len());
     for (idx, h) in handles.into_iter().enumerate() {
-        match h.join() {
+        match h.map_err(|err|err.to_string()).and_then(|handle|handle.join().map_err(|payload|record_worker_panic(&format!("target_{}",idx+1),payload.as_ref()).to_string())) {
             Ok((is_err, txt, metrics)) => {
                 usage.add(&metrics);
                 if !is_err {
@@ -632,8 +686,7 @@ fn dispatch_inner(
                 }
                 blocks.push(format!("### Target #{}\n{}", idx + 1, txt));
             }
-            Err(payload) => {
-                let err = record_worker_panic(&format!("target_{}", idx + 1), payload.as_ref());
+            Err(err) => {
                 blocks.push(format!("### Target #{}\n{err}", idx + 1));
             }
         }
@@ -644,6 +697,8 @@ fn dispatch_inner(
 
 #[derive(Clone)]
 pub struct DispatchEnv {
+    turn_id: Arc<str>,
+    secrets: Arc<[String]>,
     pub cwd: PathBuf,
     pub mode: WorkMode,
     pub project_rules: ProjectRulesMode,
@@ -672,7 +727,7 @@ pub struct TargetRunResult {
 impl DispatchEnv {
     pub fn run_target(
         &self,
-        target: &DispatchTarget,
+        (index, role, target): (usize,&str,&DispatchTarget),
         base_prompt: &str,
         handoff_from: Option<&str>,
         session_req: Option<String>,
@@ -680,6 +735,11 @@ impl DispatchEnv {
         budget_chars: usize,
     ) -> TargetRunResult {
         let call_id = next_call_id();
+        let tracker = match SlotTracker::start(&self.turn_id,index,role,&call_id,Arc::clone(&self.secrets)) {
+            Ok(slot) => slot, Err(err) => { let msg = err.to_string(); return TargetRunResult {call_id,metrics:Default::default(),failed:true,raw_body:msg.clone(),formatted:msg}; }
+        };
+        let mut state = ParseState { tracker:Some(tracker), ..ParseState::new() };
+        let mut result = (|| {
         let mut metadata = json!({
             "call_id": call_id, "harness": target.harness, "provider": target.provider,
             "model": target.model, "cwd": self.cwd,
@@ -739,6 +799,10 @@ impl DispatchEnv {
             };
         };
 
+        let tracker = state.tracker.as_mut().expect("dispatch tracker");
+        tracker.data["harness"] = json!(route.harness); tracker.data["provider"] = json!(route.provider);
+        tracker.set_model(route.model.as_deref());
+        state.observe(UiEvent::Phase("Starting worker"));
         if self.worktree
             && self.review_base.as_deref().is_some_and(|b| {
                 b.eq_ignore_ascii_case("uncommitted") || b.eq_ignore_ascii_case("working")
@@ -871,7 +935,6 @@ impl DispatchEnv {
         }
 
         let parser = adapter.output_parser(&spec).unwrap_or(adapter.as_ref());
-        let mut state = ParseState::new();
         let mut outcome = match run_supervised_bounded(
             &spec,
             deadline,
@@ -914,6 +977,7 @@ impl DispatchEnv {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
+        if let Some(text) = &file_msg { state.observe(UiEvent::ReplyReplace(text)); }
         let mut raw_reply = file_msg
             .or_else(|| state.last_message.take())
             .unwrap_or_else(|| state.raw_tail.as_str().to_string());
@@ -946,6 +1010,12 @@ impl DispatchEnv {
             || outcome.exit_code != 0
             || export_failed;
 
+        let validation_error = if failed { None } else {
+            target.validations.iter().find_map(|rule| crate::swarm::pipeline::validate(rule, &raw_reply))
+        };
+        let failed = failed || validation_error.is_some();
+        if let Some(err) = &validation_error { state.observe(UiEvent::Error(&err.to_string())); }
+
         if keep_session && !failed {
             if let Some(ref sid) = state.session_id {
                 if let Ok(mut tbl) = session_table().write() {
@@ -955,7 +1025,7 @@ impl DispatchEnv {
         }
 
         let metrics = crate::usage::CallMetrics::finalize(
-            state.usage, outcome.duration_ms, outcome.queue_ms, outcome.spawned_at,
+            std::mem::take(&mut state.usage), outcome.duration_ms, outcome.queue_ms, outcome.spawned_at,
             state.first_output_at, state.last_output_at, state.output_events,
             spec.stdin_data.as_deref().unwrap_or(&req.effective_prompt), &raw_reply,
         );
@@ -1001,7 +1071,7 @@ impl DispatchEnv {
             metadata["model"] = json!(m);
             meta.push(format!("model={m}"));
         }
-        if let Some(sid) = state.session_id {
+        if let Some(sid) = &state.session_id {
             meta.push(format!("session_id={sid}"));
         }
         meta.push(format!("{}ms", outcome.duration_ms));
@@ -1040,6 +1110,9 @@ impl DispatchEnv {
         }
         out.push('\n');
         out.push_str(&budgeted_body);
+        if let Some(err) = validation_error {
+            out.push_str(&format!("\n{err}"));
+        }
 
         if let Some(wt) = wt_summary {
             if wt.skipped_untracked > 0 {
@@ -1070,6 +1143,12 @@ impl DispatchEnv {
             out.push_str(&format!("\n\n[workspace git status]\n{st}"));
         }
 
+        let slot = &mut state.tracker.as_mut().expect("dispatch tracker").data;
+        slot["state"] = if failed { status_label } else { "completed" }.into();
+        slot["artifact_path"] = metadata["artifact"].clone(); slot["patch_path"] = metadata["patch"].clone();
+        slot["ttft_ms"] = json!(metrics.ttft_ms); slot["tokens_in"] = json!(metrics.usage.input_tokens); slot["tokens_out"] = json!(metrics.usage.output_tokens);
+        slot["tokens_estimated"] = metrics.estimated.into();
+        state.tracker.as_mut().expect("dispatch tracker").set_model(model);
         crate::debug_cli::save_meta(&call_id, metadata, adapter.response_key_env());
         if let Some(progress) = &self.progress {
             progress.inc_completed();
@@ -1082,6 +1161,14 @@ impl DispatchEnv {
             raw_body: full_body,
             formatted: out,
         }
+        })();
+        let tracker = state.tracker.as_mut().expect("dispatch tracker");
+        if tracker.data["state"] == "running" {
+            tracker.data["state"] = if crate::sandbox::is_cancelled(&self.cancel) { "cancelled" } else if result.raw_body.starts_with("[status=timeout]") { "timeout" } else { "failed" }.into();
+            if let Err(err) = tracker.observe(UiEvent::Error(&result.raw_body)) { state.projection_error = Some(err); }
+        } else if let Err(err) = tracker.flush() { state.projection_error = Some(err); }
+        if let Some(err) = state.projection_error { result.failed = true; result.formatted.push_str(&format!("\n{err}")); }
+        result
     }
 }
 
@@ -1091,6 +1178,7 @@ fn parse_targets(args: &Value) -> Vec<DispatchTarget> {
             return arr
                 .iter()
                 .map(|t| DispatchTarget {
+                    validations: Vec::new(),
                     harness: t.get("harness").and_then(Value::as_str).map(canonical_harness_id),
                     provider: t.get("provider").and_then(Value::as_str).map(String::from),
                     model: t.get("model").and_then(Value::as_str).map(String::from),
@@ -1101,6 +1189,7 @@ fn parse_targets(args: &Value) -> Vec<DispatchTarget> {
         }
     }
     vec![DispatchTarget {
+        validations: Vec::new(),
         harness: args
             .get("harness")
             .and_then(Value::as_str)

@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-Ultra-lightweight native **pure-`std` Rust MCP Server & CLI Hub** (`~800 KB` binary, `~2 MB` idle RSS, `0.0%` idle CPU) for orchestrating external AI coding CLIs (**OpenAI Codex**, **Claude Code**, **Trae**, **ZCode**, **DeepSeek**, **Kimi**, plus custom CLIs) and zero-exposure **HTTP SSE harnesses** (**Pi**, **OpenRouter**, custom gateways) from Antigravity.
+Ultra-lightweight native **pure-`std` Rust MCP Server & CLI Hub** (`< 1 MB` binary, `~2 MB` idle RSS, `0.0%` idle CPU) for orchestrating external AI coding CLIs (**OpenAI Codex**, **Claude Code**, **Trae**, **ZCode**, **DeepSeek**, **Kimi**, plus custom CLIs) and zero-exposure **HTTP SSE harnesses** (**Pi**, **OpenRouter**, custom gateways) from Antigravity.
 
 ## Key Capabilities in v3.0
 
@@ -55,6 +55,12 @@ flowchart TD
 ```bash
 ./scripts/install.sh
 ```
+
+## Live Subagents panel
+
+For short jobs call `dispatch` normally. For a long job, start `ext-models-mcp run` with `run_command(WaitMsBeforeAsync=500)` and read the `turn=t…` line from stderr. Immediately call `status({view:"turn", turn_id:"t…"})` to open **Subagents** on the right. The orchestrator does not schedule a polling timer; the visible panel refreshes running turns itself.
+
+Use `--targets <json|file>` for parallel workers or `--swarm <json|file>` for a panel, pipeline or debate. **+ → Subagents** opens the latest conversation. `status({view:"turns", cwd:"/path/to/project"})` lists the eight most recent turns for that workspace. Use the `c…` call ID, not the `t…` turn ID, for artifacts and handoff.
 
 ## Quick Examples
 

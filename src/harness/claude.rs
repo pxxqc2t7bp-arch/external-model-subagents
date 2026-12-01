@@ -186,6 +186,14 @@ impl HarnessAdapter for ClaudeAdapter {
             return;
         }
         if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            use crate::turn::UiEvent::*;
+            match v["type"].as_str() {
+                Some("stream_event") => {
+                    if let Some(text) = v["event"]["delta"]["text"].as_str() { state.observe(ReplyDelta(text)); }
+                }
+                Some("assistant") => if let Some(text) = super::message_content(&v) { state.observe(ReplyReplace(&text)); },
+                _ => {}
+            }
             if matches!(v["type"].as_str(), Some("assistant" | "stream_event" | "result")) {
                 state.note_output();
                 crate::usage::set_anthropic_usage(&mut state.usage, v.get("event").unwrap_or(&v));
@@ -202,6 +210,7 @@ impl HarnessAdapter for ClaudeAdapter {
             if let Some(res) = v["result"].as_str().filter(|s| !s.is_empty())
                 .or_else(|| super::error_text(&v))
             {
+                state.observe(if state.is_error { Error(res) } else { ReplyReplace(res) });
                 state.last_message = Some(res.to_string());
                 return;
             }

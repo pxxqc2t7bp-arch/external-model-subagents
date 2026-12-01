@@ -155,6 +155,7 @@ impl HarnessAdapter for TraeAdapter {
             }
         } else if ty == "assistant" {
             if let Some(content) = super::message_content(&v) {
+                state.observe(crate::turn::UiEvent::ReplyReplace(&content));
                 state.last_message = Some(content);
             }
         } else if ty == "result" {
@@ -166,6 +167,7 @@ impl HarnessAdapter for TraeAdapter {
                 .filter(|s| !s.is_empty())
                 .or_else(|| super::error_text(&v))
             {
+                state.observe(if state.is_error { crate::turn::UiEvent::Error(res) } else { crate::turn::UiEvent::ReplyReplace(res) });
                 state.last_message = Some(res.to_string());
             }
         } else {

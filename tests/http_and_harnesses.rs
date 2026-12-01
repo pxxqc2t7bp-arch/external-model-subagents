@@ -68,6 +68,7 @@ impl Fixture {
             cmd.env("EXT_MODELS_MAX_HEAP_MB", cap);
         }
         for key in [
+            "CODEX_BIN",
             "TRAE_BIN",
             "ZCODE_BIN",
             "CLAUDE_BIN",
@@ -128,6 +129,305 @@ fn has_args(argv: &[String], expected: &[&str]) -> bool {
     argv.windows(expected.len()).any(|w| w == expected)
 }
 
+struct Rpc {
+    child: std::process::Child,
+    output: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl Rpc {
+    fn new(fixture: &Fixture) -> Self {
+        use std::process::Stdio;
+        let mut child = fixture
+            .cli(&["mcp"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = std::io::BufReader::new(child.stdout.take().unwrap());
+        Self { child, output }
+    }
+
+    fn send(&mut self, id: u64, method: &str, params: Value) {
+        use std::io::Write;
+        writeln!(
+            self.child.stdin.as_mut().unwrap(),
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        )
+        .unwrap();
+    }
+
+    fn receive(&mut self, id: u64) -> Value {
+        use std::io::BufRead;
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        let message: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(message["id"], id, "{message}");
+        message
+    }
+
+    fn status(&mut self, args: Value) -> Value {
+        self.send(2, "tools/call", json!({"name":"status","arguments":args}));
+        let mut msg = self.receive(2);
+        assert_eq!(msg["result"]["isError"], false, "{msg}");
+        msg["result"].take()
+    }
+}
+
+impl Drop for Rpc {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn native_panel_resource_and_unique_tool_entrypoint() {
+    let fixture = Fixture::new();
+    let mut rpc = Rpc::new(&fixture);
+    let uri = "ui://ext-models/subagents.html";
+    let mime = "text/html;profile=mcp-app";
+    rpc.send(1, "initialize", json!({}));
+    assert_eq!(
+        rpc.receive(1)["result"]["capabilities"],
+        json!({"tools":{},"resources":{}})
+    );
+    rpc.send(1, "tools/list", json!({}));
+    let tools = rpc.receive(1)["result"]["tools"].take();
+    assert_eq!(tools.as_array().unwrap().len(), 2);
+    assert_eq!(tools[0]["name"], "dispatch");
+    assert!(tools[0].get("_meta").is_none());
+    assert_eq!(tools[1]["name"], "status");
+    assert_eq!(
+        tools[1]["_meta"],
+        json!({"ui":{"resourceUri":uri,"visibility":["model","app"]},"com.google.antigravity/ui":{"entrypoints":[{"type":"aux_pane","title":"Subagents"}]}})
+    );
+    rpc.send(1, "resources/list", json!({}));
+    assert_eq!(
+        rpc.receive(1)["result"],
+        json!({"resources":[{"uri":uri,"name":"Subagents","description":"Native conversation-style view for external model subagents and swarms","mimeType":mime,"_meta":{"ui":{"prefersBorder":false}}}]})
+    );
+    rpc.send(1, "resources/read", json!({"uri":uri}));
+    let contents = rpc.receive(1)["result"]["contents"].take();
+    assert_eq!(contents[0]["uri"], uri);
+    assert_eq!(contents[0]["mimeType"], mime);
+    assert_eq!(contents[0]["text"], include_str!("../ui/subagents.html"));
+    for args in [json!({}), json!({"uri":"other"})] {
+        rpc.send(1, "resources/read", args);
+        assert_eq!(
+            rpc.receive(1)["error"],
+            json!({"code":-32602,"message":"Unknown resource URI"})
+        );
+    }
+    assert!(rpc.status(json!({}))["structuredContent"]["latest_turn"].is_null());
+}
+
+fn wait_for(path: &Path) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !path.exists() {
+        assert!(
+            std::time::Instant::now() < until,
+            "{} not created",
+            path.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn dead_owner_is_reconciled_without_mutating_snapshots() {
+    let fixture = Fixture::new();
+    let mut worker = Command::new("sleep").arg("60").spawn().unwrap();
+    let pid = worker.id();
+    let mut rpc = Rpc::new(&fixture);
+    rpc.status(json!({"view":"turns"}));
+    let cwd = fixture.dir.canonicalize().unwrap();
+    for index in 0..10 {
+        let root = json!({"turn_id":format!("t{index}"),"rev":5,"cwd":cwd,"state":"running","pid":pid,"started_ms":index,"duration_ms":10,"kind":"single","prompt":"task"});
+        fixture.write(&format!("ext-models/t{index}.turn.json"), &root.to_string());
+    }
+    let raw = json!({"slot":0,"state":"running","pid":pid,"started_ms":9,"rev":7}).to_string();
+    fixture.write("ext-models/t9-s0.json", &raw);
+    let live = rpc.status(json!({"turn_id":"t9"}))["structuredContent"].take();
+    assert_eq!(live["turn"]["state"], "running");
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+    let reconciled = rpc.status(json!({"turn_id":"t9","since_rev":live["rev"]}))["structuredContent"].take();
+    assert_eq!(reconciled["changed"], true);
+    assert_eq!(reconciled["turn"]["state"], "interrupted");
+    let data = rpc.status(json!({"view":"turns","cwd":"."}))["structuredContent"].take();
+    assert_eq!(data["turns"].as_array().unwrap().len(), 8);
+    assert_eq!(data["turns"][7]["turn_id"], "t2");
+    assert_eq!(data["latest_turn"]["state"], "interrupted");
+    assert_eq!(data["latest_turn"]["slots"][0]["state"], "interrupted");
+    assert_eq!(data["rev"], reconciled["rev"]);
+    assert_ne!(live["rev"], reconciled["rev"]);
+    assert_eq!(fixture.read("ext-models/t9-s0.json"), raw);
+}
+
+#[test]
+fn busy_dispatch_allows_live_status_in_same_server() {
+    let fixture = Fixture::new();
+    fixture.script(
+        "ZCODE_BIN",
+        "touch ready; while [ ! -f release ]; do sleep 0.05; done; echo '{\"response\":\"done\"}'",
+    );
+    let mut rpc = Rpc::new(&fixture);
+    rpc.send(1,"tools/call",json!({"name":"dispatch","arguments":{"harness":"zcode","prompt":"live status","timeout_ms":10000}}));
+    wait_for(&fixture.dir.join("ready"));
+    let list = rpc.status(json!({"view":"turns","cwd":"."}));
+    let id = &list["structuredContent"]["turns"][0]["turn_id"];
+    let live =
+        rpc.status(json!({"view":"turn","turn_id":id,"probe_models":true,"include_metrics":true}));
+    assert_eq!(
+        live["structuredContent"]["turn"]["slots"][0]["state"],
+        "running"
+    );
+    fixture.write("release", "");
+    assert_eq!(rpc.receive(1)["result"]["isError"], false);
+    let default = rpc.status(json!({}));
+    assert_eq!(
+        default["structuredContent"]["latest_turn"]["state"],
+        "completed"
+    );
+    assert!(serde_json::from_str::<Value>(default["content"][0]["text"].as_str().unwrap()).is_ok());
+}
+
+#[test]
+fn cli_turn_projects_bounded_steps_and_supports_revision_cursor() {
+    let fixture = Fixture::new();
+    fixture.script("CODEX_BIN", RECORD);
+    let mut frames = String::new();
+    for index in 0..36 {
+        for phase in ["item.started", "item.completed"] {
+            frames.push_str(&json!({"type":phase,"item":{"type":"command_execution","id":format!("cmd_{index}"),"command":format!("/bin/zsh -lc 'echo\n   secret-key-fixture {index}'"),"exit_code":0}}).to_string());
+            frames.push('\n');
+        }
+    }
+    frames.push_str(&json!({"type":"item.completed","item":{"type":"agent_message","text":format!("secret-key-fixture {}","界".repeat(6000))}}).to_string());
+    fixture.write("response", &frames);
+    fixture.write("attached", "NEVER INCLUDE FILE BODY");
+    fixture.write("targets.json", r#"[{"harness":"codex"}]"#);
+    let output = fixture
+        .cli(&[
+            "run",
+            "--targets",
+            "targets.json",
+            "--file",
+            "attached",
+            "inspect secret-key-fixture",
+        ])
+        .env("TEST_API_KEY", "secret-key-fixture")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let id = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("turn="))
+        .unwrap();
+    let mut rpc = Rpc::new(&fixture);
+    let result = rpc.status(json!({"view":"turn","turn_id":id}));
+    let data = &result["structuredContent"];
+    let turn = &data["turn"];
+    let slot = &turn["slots"][0];
+    assert_eq!(turn["prompt"], "inspect [redacted]");
+    assert_eq!(turn["files"], json!(["attached"]));
+    assert_eq!(turn["kind"], "targets");
+    assert!(!result.to_string().contains("secret-key-fixture"));
+    assert_eq!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    assert_eq!(slot["steps_total"], 37);
+    assert_eq!(slot["steps"].as_array().unwrap().len(), 32);
+    assert_eq!(slot["steps"][0]["id"], "cmd_4");
+    assert_eq!(slot["steps"][0]["exit_code"], 0);
+    assert_eq!(slot["current"], "echo [redacted] 35");
+    assert_eq!(slot["reply_truncated"], true);
+    assert!(slot["reply_md"].as_str().unwrap().len() <= 16384);
+    let rev = &data["rev"];
+    let unchanged = rpc.status(json!({"turn_id":id,"since_rev":rev}));
+    assert_eq!(
+        unchanged["structuredContent"],
+        json!({"kind":"turn","changed":false,"turn_id":id,"rev":rev})
+    );
+    assert_eq!(
+        unchanged["content"][0]["text"],
+        format!("turn={id} unchanged (rev={rev})")
+    );
+}
+
+#[test]
+fn cli_sigterm_cleans_detached_pipes_and_publishes_cancelled() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let fixture = Fixture::new();
+    fixture.script("ZCODE_BIN", "sh -c 'trap \"\" TERM; echo $$ > sleeper.tmp; mv sleeper.tmp sleeper; exec sleep 45' </dev/null >/dev/null 2>&1 &\nwait");
+    let mut child = fixture
+        .cli(&["run", "-H", "zcode", "cancel me"])
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stderr.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let id = line.trim().strip_prefix("turn=").unwrap();
+    wait_for(&fixture.dir.join("sleeper"));
+    let sleeper = fixture.read("sleeper").trim().parse::<u32>().unwrap();
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+    let mut rpc = Rpc::new(&fixture);
+    let turn = rpc.status(json!({"turn_id":id}))["structuredContent"]["turn"].take();
+    assert_eq!(turn["state"], "cancelled");
+    assert_eq!(turn["slots"][0]["state"], "cancelled");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while ext_models_mcp::turn::pid_alive(sleeper) {
+        assert!(
+            std::time::Instant::now() < until,
+            "grandchild still running"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn claude_stream_final_replaces_partial_and_custom_raw_is_not_a_reply() {
+    let fixture = Fixture::new();
+    fixture.script("CLAUDE_BIN", RECORD);
+    fixture.write(
+        "response",
+        r#"{"type":"stream_event","event":{"delta":{"text":"Hello"}}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Hello!"}]}}
+{"type":"result","result":"Hello!"}"#,
+    );
+    fixture.run("claude", &["hello"], true);
+    let mut rpc = Rpc::new(&fixture);
+    let latest = |rpc: &mut Rpc| {
+        rpc.status(json!({"view":"turns"}))["structuredContent"]["latest_turn"]["slots"][0].take()
+    };
+    assert_eq!(latest(&mut rpc)["reply_md"], "Hello!");
+    fixture.write("cli.json", &json!({"harnesses":[{"id":"unstructured","binary":fixture.dir.join("CLAUDE_BIN"),"args":[]}]}).to_string());
+    fixture.write("response", "raw diagnostic; not assistant speech");
+    checked(
+        fixture
+            .cli(&["run", "-H", "unstructured", "raw"])
+            .env("EXT_MODELS_HARNESSES_FILE", fixture.dir.join("cli.json")),
+        true,
+    );
+    assert_eq!(latest(&mut rpc)["reply_md"], "");
+}
+
 #[test]
 fn custom_http_anthropic_sse_and_http_error_status_and_redaction() {
     let f = Fixture::new();
@@ -155,12 +455,20 @@ fn custom_http_anthropic_sse_and_http_error_status_and_redaction() {
         r#"event: content_block_delta
 data: {"type":"content_block_delta","delta":{"text":"Hello "}}
 
+data: {"type":"content_block_delta","delta":{"thinking":"private reasoning"}}
+data: {"type":"content_block_delta","delta":{"thinking":"continued"}}
+
 event: content_block_delta
 data: {"type":"content_block_delta","delta":{"text":"Anthropic"}}
 
 __HTTP_STATUS__:200"#,
     );
     assert!(run(&["-m", "claude-custom-1", "hi"], true).ends_with("Hello Anthropic\n"));
+    let mut rpc = Rpc::new(&f);
+    let slot = rpc.status(json!({"view":"turns"}))["structuredContent"]["latest_turn"]["slots"][0].take();
+    assert_eq!(slot["reply_md"],"Hello Anthropic");
+    assert_eq!(slot["steps"].as_array().unwrap().iter().filter(|step|step["label"] == "Reasoning").count(),1);
+    assert!(!slot.to_string().contains("private reasoning"));
     f.write(
         "response",
         "data: {\"error\":{\"message\":\"bad key sk-anth-leak-123\"}}\n\n__HTTP_STATUS__:401",
@@ -484,7 +792,7 @@ fn zcode_uses_supported_flags_and_parses_pretty_and_compact_json() {
     f.script("ZCODE_BIN", RECORD);
     f.write("response", "booting\n{\n  \"sessionId\": \"zc-session\",\n  \"response\": \"PONG\",\n  \"stats\": {\n    \"tokens\": 2\n  }\n}");
     for (mode, mapped) in [("plan", "plan"), ("write", "edit"), ("full", "yolo")] {
-        let out = f.run("zcode", &["--mode", mode, "-m", "manual", "ping"], true);
+        let out = f.run("zcode", &["--mode", mode, "ping"], true);
         assert!(
             out.ends_with("PONG\n") && out.contains("session_id=zc-session"),
             "{out}"
@@ -495,6 +803,8 @@ fn zcode_uses_supported_flags_and_parses_pretty_and_compact_json() {
             .iter()
             .any(|a| matches!(a.as_str(), "--model" | "--ephemeral" | "--no-browser-state")));
     }
+    let out = f.run("zcode", &["-m", "manual", "ping"], false);
+    assert!(out.contains("zcode headless mode (-p) does not support overriding --model"));
     for frame in [r#"{"is_error":true,"result":"zcode failed","session_id":"z-err"}"#,
                   "{\n  \"error\": {\n    \"message\": \"zcode failed\"\n  },\n  \"session_id\": \"z-err\"\n}"] {
         f.write("response", frame);

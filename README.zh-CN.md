@@ -2,7 +2,7 @@
 
 [English](./README.md) | 简体中文
 
-超轻量级原生**纯 `std` Rust MCP Server 与 CLI 调度中枢**（`~800 KB` Release 二进制、`~2 MB` 空闲 RSS、`0.0%` 空闲 CPU），用于在 Antigravity 中统一编排外部 AI 编程 CLI（**OpenAI Codex**、**Claude Code**、**Trae**、**ZCode**、**DeepSeek**、**Kimi** 及自定义 CLI）与零密钥暴露的 **HTTP SSE 模型通道**（**Pi**、**OpenRouter**、自定义网关）。
+超轻量级原生**纯 `std` Rust MCP Server 与 CLI 调度中枢**（`< 1 MB` Release 二进制、`~2 MB` 空闲 RSS、`0.0%` 空闲 CPU），用于在 Antigravity 中统一编排外部 AI 编程 CLI（**OpenAI Codex**、**Claude Code**、**Trae**、**ZCode**、**DeepSeek**、**Kimi** 及自定义 CLI）与零密钥暴露的 **HTTP SSE 模型通道**（**Pi**、**OpenRouter**、自定义网关）。
 
 ## v3.0 核心能力
 
@@ -55,6 +55,12 @@ flowchart TD
 ```bash
 ./scripts/install.sh
 ```
+
+## 原生 Subagents 对话面板
+
+短任务直接调 `dispatch`。长任务用 `run_command(WaitMsBeforeAsync=500)` 启动 `ext-models-mcp run`，从 stderr 取首行 `turn=t…`，随即调用 `status({view:"turn", turn_id:"t…"})` 打开右侧 **Subagents**。主代理无需设定时器轮询；面板可见时会自行刷新运行中的会话。
+
+并行目标用 `--targets <json|file>`，评审团、流水线或辩论用 `--swarm <json|file>`。通过 **+ → Subagents** 可重开最新会话，`status({view:"turns", cwd:"/项目路径"})` 可查看该工作区最近八次会话。`t…` 标识整次会话，`c…` 用于单个 worker 的产物和交接。
 
 ## 快速示例
 

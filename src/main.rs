@@ -25,7 +25,10 @@ fn main() {
         None | Some("mcp") => serve_stdio(),
         Some("status") => cmd_status(&args[1..]),
         Some("stats") => cmd_stats(&args[1..]),
-        Some("run") => cmd_run(&args[1..]),
+        Some("run") => {
+            let code = cmd_run(&args[1..]);
+            ext_models_mcp::sandbox::cli_signal_received().map_or(code,|signo|128+signo)
+        }
         Some(cmd @ ("debug" | "trace" | "replay")) => cmd_debug_or_replay(cmd, &args[1..]),
         Some("-h") | Some("--help") | Some("help") => {
             print_help();
@@ -107,6 +110,17 @@ fn cmd_stats(args: &[String]) -> i32 {
     0
 }
 
+fn json_argument(value: &str) -> Result<Value, String> {
+    let file;
+    let raw = if value.trim_start().starts_with(['{', '[']) {
+        value
+    } else {
+        file = read_config(Path::new(value)).map_err(|err| format!("{value}: {err}"))?;
+        &file
+    };
+    serde_json::from_str(raw).map_err(|err| err.to_string())
+}
+
 fn cmd_run(args: &[String]) -> i32 {
     let mut obj = Map::new();
     let mut mcps: Vec<Value> = Vec::new();
@@ -131,6 +145,7 @@ fn cmd_run(args: &[String]) -> i32 {
             "--review" => "review_base",
             "--session" | "--resume" => "session_id",
             "--swarm" => "swarm",
+            "--targets" => "targets",
             "--timeout-ms" => "timeout_ms",
             "--idle-timeout-ms" => "idle_timeout_ms",
             "--max-chars" => "max_chars",
@@ -177,30 +192,10 @@ fn cmd_run(args: &[String]) -> i32 {
                 };
                 obj.insert(key.into(), json!(n));
             }
-            "swarm" => {
-                let content;
-                let raw = if value.trim_start().starts_with('{') {
-                    value
-                } else {
-                    content = match read_config(Path::new(value)) {
-                        Ok(text) => text,
-                        Err(e) => {
-                            eprintln!("Failed to read --swarm file '{value}': {e}");
-                            return 2;
-                        }
-                    };
-                    &content
-                };
-                match serde_json::from_str(raw) {
-                    Ok(v) => {
-                        obj.insert(key.into(), v);
-                    }
-                    Err(e) => {
-                        eprintln!("Invalid --swarm JSON: {e}");
-                        return 2;
-                    }
-                }
-            }
+            "swarm" | "targets" => match json_argument(value) {
+                Ok(parsed) => { obj.insert(key.into(), parsed); }
+                Err(err) => { eprintln!("Invalid {flag} JSON: {err}"); return 2; }
+            },
             _ => {
                 obj.insert(key.into(), json!(value));
             }
@@ -230,6 +225,7 @@ fn cmd_run(args: &[String]) -> i32 {
     obj.insert("prompt".into(), json!(prompt));
 
     let cancel = Arc::new(AtomicBool::new(false));
+    if let Err(err) = ext_models_mcp::sandbox::install_cli_signal_handlers() { eprintln!("signal handlers: {err}"); return 1; }
     let (is_err, out) = execute_dispatch(&Value::Object(obj), cancel);
     println!("{out}");
     if is_err {
@@ -263,6 +259,7 @@ fn print_help() {
            --caps <code|full>        External capability profile (default: code)\n  \
            --mcp <name>              Mount specific MCP server (repeatable)\n  \
            -w, --worktree            Execute inside isolated dirty-aware git worktree\n  \
+           --targets <json|file>     Execute parallel targets\n  \
            --swarm <json|file>       Execute structured Swarm ('panel'|'pipeline'|'debate')\n  \
            --review <base|uncommitted>\n  \
            --handoff <call_id>       Zero-copy pipe previous call artifact\n  \

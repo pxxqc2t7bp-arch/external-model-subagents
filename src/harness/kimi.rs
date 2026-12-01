@@ -146,11 +146,15 @@ impl HarnessAdapter for KimiAdapter {
                         .filter(|s| !s.is_empty() && v["role"].as_str() == Some("assistant"))
                 })
                 .map(String::from)
-                .or_else(|| super::message_content(&v))
-                .or_else(|| super::error_text(&v).map(String::from));
-            if text.is_some() {
-                if !state.is_error { state.note_output(); }
-                state.last_message = text;
+                .or_else(|| super::message_content(&v));
+            if let Some(text) = text {
+                if !state.is_error && [v["role"].as_str(), v["message"]["role"].as_str()].into_iter().flatten().all(|role| role == "assistant") {
+                    state.note_output();
+                    state.observe(crate::turn::UiEvent::ReplyReplace(&text));
+                }
+                state.last_message = Some(text);
+            } else if let Some(error) = super::error_text(&v) {
+                state.last_message = Some(error.into());
             }
         }
     }

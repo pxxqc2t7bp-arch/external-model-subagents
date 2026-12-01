@@ -1,7 +1,7 @@
 # External Model Subagents v3.0 — Architecture Guide
 
 ## Design Philosophy
-`ext-models-mcp` is a single pure-`std` Rust binary (`< 700 KB` stripped release, `~2 MB` idle RSS, `0.0%` idle CPU) acting as a Master–Worker MCP Hub for external AI coding CLIs and declarative HTTP model endpoints.
+`ext-models-mcp` is a single pure-`std` Rust binary (`< 1 MB` stripped release, `~2 MB` idle RSS, `0.0%` idle CPU) acting as a Master–Worker MCP Hub for external AI coding CLIs and declarative HTTP model endpoints.
 
 ```mermaid
 flowchart TD
@@ -15,6 +15,12 @@ flowchart TD
     Adapters --> Sandbox["sandbox.rs (Process-Group Supervisor + Git Worktree)"]
     Sandbox --> Stream["stream.rs (64 KiB Bounded Reader + Zero-Copy Artifacts)"]
 ```
+
+## Conversation snapshots
+
+Short jobs use `dispatch`. Long jobs start `ext-models-mcp run` via `run_command(WaitMsBeforeAsync=500)`; stderr announces `turn=<id>` before workers start. One `status({view:"turn", turn_id:"<id>"})` opens the right-hand **Subagents** pane without any orchestrator polling timer. The embedded MCP App is a resource on `status`, not a third tool.
+
+`src/turn.rs` publishes a root and one file per slot by same-directory rename under the private, TTL-managed artifact directory. Adapters project structured events into 32 retained steps and a 16 KiB reply. Revision cursors let the panel skip unchanged responses. CLI and MCP must share an OS user and temporary directory. Turn views bypass model discovery, the usage ledger and worker permits; default `status` retains its inventory text. On Unix a stopped CLI cancels its process group; readers reconcile abandoned snapshots without modifying them.
 
 ## Module Map
 

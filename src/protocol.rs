@@ -92,6 +92,9 @@ pub fn id_to_key(id: &Value) -> String {
 }
 
 /// Ultra-compact MCP tool definitions (`dispatch` + `status`) minimizing schema context tokens.
+pub const UI_URI: &str = "ui://ext-models/subagents.html";
+pub const UI_MIME: &str = "text/html;profile=mcp-app";
+
 pub fn tools_schema() -> Value {
     json!([
         {
@@ -133,11 +136,15 @@ pub fn tools_schema() -> Value {
         },
         {
             "name": "status",
+            "_meta": {"ui":{"resourceUri":UI_URI,"visibility":["model","app"]},"com.google.antigravity/ui":{"entrypoints":[{"type":"aux_pane","title":"Subagents"}]}},
             "description": "Inspect installed harnesses, providers (subscription vs gateway), available models, MCPs/plugins, and Rust hub heap usage.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "cwd": { "type": "string", "description": "Optional workspace path to include project-scoped MCPs." },
+                    "view":{"type":"string","enum":["turns","turn"],"description":"Optional UI view selector ('turns' list or single 'turn' detail)."},
+                    "turn_id":{"type":"string","description":"Turn ID ('t...') to inspect live or completed subagent conversation."},
+                    "since_rev":{"type":"integer","description":"Optional revision cursor; returns changed=false when unchanged."},
                     "probe_models": { "type": "boolean", "description": "Refresh uncached dynamic CLI model lists (e.g. Trae)." },
                     "include_metrics": { "type": "boolean", "description": "Include process-local dispatch, swarm, routing and latency metrics, plus token and TTFT/TPOT/TPS usage history." }
                 }

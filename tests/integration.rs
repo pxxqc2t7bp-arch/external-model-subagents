@@ -29,7 +29,7 @@ use std::sync::Arc;
 #[cfg(unix)]
 use std::thread;
 #[cfg(unix)]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[test]
 fn heap_allocator_tracks_live_and_peak_bytes() {
@@ -135,10 +135,10 @@ fn provider_isolated_and_version_preserving_routing() {
         .map(String::from)
         .collect();
 
-    // 1. Asking for "opus-4-6" without harness must route to zcode, NEVER gateway-only claude!
-    let r_opus = resolve_route(None, None, Some("opus-4-6"), false, &invs, &avail).unwrap();
-    assert_eq!(r_opus.harness, "zcode");
-    assert_eq!(r_opus.model.as_deref(), Some("claude-opus-4-6"));
+    for harness in [None, Some("auto")] {
+        let err = resolve_route(harness, None, Some("opus-4-6"), false, &invs, &avail).unwrap_err();
+        assert!(err.contains("could not auto-route"), "{err}");
+    }
 
     // 2. Shorthand "5.4codex" normalizes accurately per chosen harness!
     let r_c_codex =
@@ -304,6 +304,36 @@ fn cancellation_reaps_entire_process_group_and_drains_stderr() {
         "grandchild process {gpid} must be reaped with process group"
     );
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+#[test]
+fn inherited_stdout_from_grandchild_does_not_block_completion() {
+    let spec = CommandSpec {
+        program: PathBuf::from("/bin/sh"),
+        args: vec!["-c".into(), "echo hello; (sleep 30) &".into()],
+        envs: Vec::new(),
+        env_remove: Vec::new(),
+        stdin_data: None,
+        cwd: std::env::temp_dir(),
+        output_file: None,
+        temp_files: Vec::new(),
+    };
+    let mut lines = Vec::new();
+    let started = Instant::now();
+    let outcome = run_supervised(
+        &spec,
+        Duration::from_millis(5_000),
+        Duration::from_millis(3_000),
+        Arc::new(AtomicBool::new(false)),
+        |line, _| lines.push(line.to_string()),
+    )
+    .unwrap();
+
+    assert!(started.elapsed() < Duration::from_millis(2_500));
+    assert_eq!(lines, ["hello"]);
+    assert_eq!(outcome.exit_code, 0);
+    assert!(!outcome.timed_out && !outcome.idle_timed_out);
 }
 
 #[cfg(unix)]
@@ -1070,6 +1100,28 @@ fn dispatch_rejects_invalid_policy_and_target_fields() {
         let (failed, out) = execute_dispatch(&args, Arc::new(AtomicBool::new(false)));
         assert!(failed && out.contains("[invalid_input]") && out.contains(message), "{out}");
     }
+}
+
+#[test]
+fn multi_target_write_requires_git_worktree_isolation() {
+    let cwd = std::env::temp_dir().join(next_call_id());
+    fs::create_dir_all(&cwd).unwrap();
+    let (failed, out) = execute_dispatch(
+        &json!({
+            "cwd": cwd,
+            "prompt": "test",
+            "mode": "write",
+            "targets": [{"harness": "codex"}, {"harness": "claude"}]
+        }),
+        Arc::new(AtomicBool::new(false)),
+    );
+    fs::remove_dir_all(&cwd).unwrap();
+
+    assert!(failed);
+    assert!(
+        out.contains("requires a git repository for worktree isolation"),
+        "{out}"
+    );
 }
 
 #[test]

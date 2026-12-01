@@ -121,7 +121,7 @@ pub fn resolve_route_rich(
                 let known_prov = inventories.values().any(|inv| inv.providers.contains_key(lhs))
                     || lhs.eq_ignore_ascii_case("openai");
                 let direct_match = available_harnesses.iter()
-                    .filter(|h| norm_harness.as_ref().is_none_or(|target| target == *h))
+                    .filter(|h| norm_harness.as_ref().map_or(h.as_str() != "zcode", |target| target == *h))
                     .filter_map(|h| inventories.get(h))
                     .flat_map(|inv| inv.providers.values().flatten())
                     .any(|model| model.eq_ignore_ascii_case(raw_m));
@@ -230,6 +230,7 @@ pub fn resolve_route_rich(
     // Case 3: `harness` omitted / "auto" -> search across all ready harnesses.
     let mut candidates: Vec<(String, String, String, i32)> = Vec::new();
     for h in available_harnesses {
+        if h == "zcode" { continue; }
         if let Some(inv) = inventories.get(h) {
             if let Some((mp, mm)) = match_in_inventory(inv, prov_opt.as_deref(), &query_model) {
                 let mut score = score_candidate(h, &mm, &query_model, is_review);
@@ -270,6 +271,7 @@ pub fn resolve_route_rich(
 
     let near_misses: Vec<String> = available_harnesses
         .iter()
+        .filter(|h| h.as_str() != "zcode")
         .filter_map(|h| {
             inventories.get(h).and_then(|inv| {
                 find_version_mismatch_hint(&query_model, prov_opt.as_deref(), inv)

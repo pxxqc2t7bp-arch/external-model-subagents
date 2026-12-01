@@ -7,6 +7,10 @@ description: Orchestrate external CLI & HTTP harnesses (Codex, Claude Code, Trae
 
 Use the `external-model-subagents_hub` MCP server (`dispatch` and `status`) to command external coding harnesses and multi-model swarms while keeping your own context clean.
 
+## Open a native conversation
+
+Use `dispatch` for short tasks. For long tasks use `run_command(WaitMsBeforeAsync=500)` to start `ext-models-mcp run` (optionally `--targets` or `--swarm`, inline JSON or file). As soon as stderr prints `turn=<id>`, call `status({view:"turn", turn_id:"<id>"})` once to open the right-hand **Subagents** pane. Do not create an orchestrator polling timer. The pane owns its refresh cursor; **+ → Subagents** restores the latest turn. Use `call_id` for handoff, `turn_id` for the conversation.
+
 ## 1. Choosing Execution Mode
 - **Direct single run**: `harness: "codex" | "claude" | "trae" | "zcode" | "deepseek" | "kimi" | "pi"`, optional `mode: "write", worktree: true` (emits a clean `git apply`-ready `.patch`).
 - **Parallel `targets`**: Up to 4 independent targets `[{harness, provider, model, effort, prompt}]`.

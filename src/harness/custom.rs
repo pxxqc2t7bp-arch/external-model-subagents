@@ -237,6 +237,7 @@ impl HarnessAdapter for CustomCliAdapter {
                     }
                     if let Some(txt) = self.json_result_field.as_ref().and_then(|f| v.get(f)).and_then(Value::as_str) {
                         if !txt.is_empty() { state.note_output(); }
+                        state.observe(crate::turn::UiEvent::ReplyReplace(txt));
                         state.last_message = Some(txt.to_string());
                         return;
                     }

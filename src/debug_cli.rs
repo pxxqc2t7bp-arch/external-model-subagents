@@ -4,6 +4,7 @@ use crate::error::{ErrorKind, RichError};
 use crate::harness::execute_dispatch;
 use crate::stream::{artifact_dir, read_file_capped, write_artifact_bytes};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::io::{ErrorKind as IoErrorKind, Read};
 use std::path::Path;
 use std::sync::{atomic::AtomicBool, Arc};
@@ -14,23 +15,33 @@ fn failure(message: impl Into<String>) -> RichError {
     )
 }
 
-fn redact_secret(value: &mut Value, secret: &str) -> bool {
+pub fn redact_str<'a>(text: &'a str, secrets: &[String]) -> Cow<'a, str> {
+    let mut output = Cow::Borrowed(text);
+    for secret in secrets {
+        if output.contains(secret) { output = Cow::Owned(output.replace(secret, "[redacted]")); }
+    }
+    output
+}
+
+fn redact_secret(value: &mut Value, secrets: &[String]) -> bool {
     match value {
-        Value::String(text) if text.contains(secret) => {
-            *text = text.replace(secret, "[redacted]");
-            true
+        Value::String(text) => {
+            if let Cow::Owned(cleaned) = redact_str(text, secrets) {
+                *text = cleaned;
+                true
+            } else { false }
         }
         Value::Array(items) => {
             let mut hit = false;
             for v in items {
-                hit |= redact_secret(v, secret);
+                hit |= redact_secret(v, secrets);
             }
             hit
         }
         Value::Object(fields) => {
             let mut hit = false;
             for v in fields.values_mut() {
-                hit |= redact_secret(v, secret);
+                hit |= redact_secret(v, secrets);
             }
             hit
         }
@@ -38,22 +49,28 @@ fn redact_secret(value: &mut Value, secret: &str) -> bool {
     }
 }
 
-/// Persist call metadata to `<call_id>-meta.json`, redacting only actual secret env values (`>= 8` bytes).
-pub fn save_meta(call_id: &str, mut meta: Value, key_env: Option<&str>) {
-    let mut redacted = false;
+pub fn collect_secret_values<'a>(extra_env: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut secrets: Vec<_> = extra_env.into_iter().filter_map(|name| std::env::var(name).ok())
+        .filter(|key| !key.is_empty()).collect();
     for (name, value) in std::env::vars_os() {
         let name_str = name.to_string_lossy();
         let upper = name_str.to_ascii_uppercase();
-        let is_secret_var = key_env == Some(name_str.as_ref())
-            || ["API_KEY", "_TOKEN", "_SECRET", "PASSWORD"]
+        let is_secret_var = ["API_KEY", "_TOKEN", "_SECRET", "PASSWORD"]
                 .iter()
                 .any(|&tag| upper.contains(tag));
         if is_secret_var {
             if let Some(secret) = value.to_str().filter(|s| s.len() >= 8) {
-                redacted |= redact_secret(&mut meta, secret);
+                secrets.push(secret.to_owned());
             }
         }
     }
+    secrets.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    secrets.dedup();
+    secrets
+}
+
+pub fn save_meta(call_id: &str, mut meta: Value, key_env: Option<&str>) {
+    let redacted = redact_secret(&mut meta, &collect_secret_values(key_env));
     meta["redacted"] = Value::Bool(redacted);
     match serde_json::to_vec(&meta)
         .map_err(|e| e.to_string())

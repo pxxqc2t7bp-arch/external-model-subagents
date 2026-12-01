@@ -5,11 +5,11 @@ use crate::error::record_worker_panic;
 use crate::harness::{
     build_status_report_with_options, execute_dispatch_with_progress, ProgressState,
 };
-use crate::protocol::{id_to_key, tools_schema, ActiveRequests, RpcWriter};
+use crate::protocol::{id_to_key, tools_schema, ActiveRequests, RpcWriter, UI_URI, UI_MIME};
 use crate::stream::read_bounded_line;
 use serde_json::{json, Value};
 use std::io::{self, BufReader};
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -69,7 +69,7 @@ fn handle_message(mut msg: Value, writer: &RpcWriter, active: &ActiveRequests) {
                     id,
                     json!({
                         "protocolVersion": proto,
-                        "capabilities": { "tools": {} },
+                        "capabilities": { "tools": {}, "resources": {} },
                         "serverInfo": {
                             "name": "ext-models-mcp",
                             "version": env!("CARGO_PKG_VERSION")
@@ -87,6 +87,15 @@ fn handle_message(mut msg: Value, writer: &RpcWriter, active: &ActiveRequests) {
         "ping" => {
             if let Some(id) = id_opt {
                 writer.send_result(id, json!({}));
+            }
+        }
+        "resources/list" => {
+            if let Some(id) = id_opt { writer.send_result(id,json!({"resources":[{"uri":UI_URI,"name":"Subagents","description":"Native conversation-style view for external model subagents and swarms","mimeType":UI_MIME,"_meta":{"ui":{"prefersBorder":false}}}]})); }
+        }
+        "resources/read" => {
+            if let Some(id) = id_opt {
+                if msg["params"]["uri"] == UI_URI { writer.send_result(id,json!({"contents":[{"uri":UI_URI,"mimeType":UI_MIME,"text":include_str!("../ui/subagents.html")}]})); }
+                else { writer.send_error(id,-32602,"Unknown resource URI"); }
             }
         }
         "tools/list" => {
@@ -119,34 +128,6 @@ fn spawn_tool_call(id: Value, mut params: Value, writer: &RpcWriter, active: &Ac
         .get("_meta")
         .and_then(|m| m.get("progressToken"))
         .cloned();
-
-    if tool_name == "status" {
-        let probe = args
-            .get("probe_models")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let include_metrics = args
-            .get("include_metrics")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let cwd = args
-            .get("cwd")
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
-        if !probe {
-            let text = build_status_report_with_options(&cwd, false, include_metrics);
-            writer.send_result(
-                id,
-                json!({
-                    "content": [{ "type": "text", "text": text }],
-                    "isError": false
-                }),
-            );
-            return;
-        }
-    }
 
     let req_key = id_to_key(&id);
     let req_key_err = req_key.clone();
@@ -185,23 +166,31 @@ fn spawn_tool_call(id: Value, mut params: Value, writer: &RpcWriter, active: &Ac
                     })
             });
 
+            let mut structured = None;
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 match tool_name.as_str() {
                     "dispatch" => {
                         execute_dispatch_with_progress(&args, cancel_flag, Some(progress_state))
                     }
                     "status" => {
+                        let cwd = match Path::new(args["cwd"].as_str().unwrap_or(".")).canonicalize() {
+                            Ok(path) => path,
+                            Err(err) => return (true, format!("invalid status cwd: {err}")),
+                        };
+                        let explicit = args.get("view").is_some() || args.get("turn_id").is_some();
+                        match crate::turn::status(&args, &cwd) {
+                            Ok((data, text)) => {
+                                structured = Some(data);
+                                if explicit { return (false, text); }
+                            }
+                            Err(err) if explicit || args.get("since_rev").is_some() => return (true, err.to_string()),
+                            Err(err) => eprintln!("{err}"),
+                        }
                         let include_metrics = args
                             .get("include_metrics")
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
-                        let cwd = args
-                            .get("cwd")
-                            .and_then(Value::as_str)
-                            .map(PathBuf::from)
-                            .or_else(|| std::env::current_dir().ok())
-                            .unwrap_or_else(|| PathBuf::from("."));
-                        (false, build_status_report_with_options(&cwd, true, include_metrics))
+                        (false, build_status_report_with_options(&cwd, args["probe_models"] == true, include_metrics))
                     }
                     other => (true, format!("Unknown tool: {other}")),
                 }
@@ -220,13 +209,9 @@ fn spawn_tool_call(id: Value, mut params: Value, writer: &RpcWriter, active: &Ac
             }
             match outcome {
                 Ok((is_err, text)) => {
-                    writer_c.send_result(
-                        id_worker,
-                        json!({
-                            "content": [{ "type": "text", "text": text }],
-                            "isError": is_err
-                        }),
-                    );
+                    let mut result = json!({"content":[{"type":"text","text":text}],"isError":is_err});
+                    if let Some(data) = structured { result["structuredContent"] = data; }
+                    writer_c.send_result(id_worker, result);
                 }
                 Err(payload) => {
                     let err = record_worker_panic(&req_key, payload.as_ref());

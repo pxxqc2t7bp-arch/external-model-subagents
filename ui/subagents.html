@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Subagents</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: var(--color-background-primary, light-dark(#f7f7f8, #181a1b));
+  --bg2: var(--color-background-secondary, light-dark(#eceef0, #232629));
+  --fg: var(--color-text-primary, light-dark(#1d1f21, #e8eaed));
+  --fg2: var(--color-text-secondary, light-dark(#525b63, #9ea5ad));
+  --fg3: var(--color-text-tertiary, light-dark(#59636b, #8b929a));
+  --bd: var(--color-border-primary, light-dark(rgba(0,0,0,.09), rgba(255,255,255,.09)));
+  --ok: var(--color-text-success, light-dark(#4d853a, #7aae66));
+  --warn: var(--color-text-warning, light-dark(#9a7b16, #cab43e));
+  --err: var(--color-text-danger, light-dark(#c63737, #e06c6c));
+  --font: var(--font-sans, "Google Sans Flex", system-ui, -apple-system, sans-serif);
+  --mono: var(--font-mono, "Google Sans Code", ui-monospace, Menlo, monospace);
+  --fill: color-mix(in srgb, var(--fg) 6%, transparent);
+  --hover: color-mix(in srgb, var(--fg) 10%, transparent);
+}
+:root[data-theme="light"] { color-scheme: light; }
+* { box-sizing: border-box; scrollbar-width: thin; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 14px/1.55 var(--font); -webkit-font-smoothing: antialiased; }
+button, select { font: 12px/1.3 var(--font); color: var(--fg2); cursor: pointer; }
+.hidden { display: none !important; }
+.app, .col, .bubble-wrap, .steps { display: flex; flex-direction: column; }
+.app { height: 100%; }
+.row { display: flex; align-items: center; }
+.hdr { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--bd); padding: 8px 16px 0; }
+.hdr-row { gap: 8px; padding-bottom: 8px; min-height: 32px; }
+.turn-sel, .pill-btn, .copy-btn { border: 1px solid var(--bd); background: var(--fill); border-radius: 6px; }
+.turn-sel { max-width: 56%; min-width: 110px; padding: 4px 8px; color: var(--fg); }
+.meta, .verdict, .ftr { font-size: 12px; color: var(--fg2); }
+.meta { margin-left: auto; gap: 7px; white-space: nowrap; overflow: hidden; }
+.dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--fg3); }
+.dot.running, .dot.completed { background: var(--ok); }
+.dot.running { animation: pulse 1.6s ease-in-out infinite; }
+.dot.failed { background: var(--err); }
+.dot.partial, .dot.timeout, .dot.idle_timeout, .dot.interrupted, .dot.cancelled { background: var(--warn); }
+@keyframes pulse { 50% { opacity: .35; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+.tabs { gap: 4px; overflow-x: auto; }
+.tab { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 0; border-bottom: 2px solid transparent; background: none; white-space: nowrap; }
+.tab:hover, .tab[aria-selected="true"] { color: var(--fg); }
+.tab[aria-selected="true"] { border-bottom-color: var(--fg); font-weight: 500; }
+.verdict { margin: 0 0 8px; padding: 6px 10px; border-radius: 6px; background: var(--fill); }
+.err-bar { margin: 8px 16px 0; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--bd); background: var(--fill); font-size: 12px; color: var(--err); gap: 8px; }
+.err-msg { flex: 1; word-break: break-word; }
+.main { flex: 1; overflow-y: auto; padding: 18px 16px 24px; }
+.col { max-width: 740px; margin: 0 auto; gap: 14px; }
+.bubble-wrap { align-items: flex-end; gap: 6px; }
+.bubble, .code-box pre { background: var(--bg2); border: 1px solid var(--bd); }
+.bubble { max-width: 84%; padding: 10px 15px; border-radius: 18px; font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+.bubble.clamped { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.link-btn { border: 0; background: none; padding: 2px 4px; }
+.link-btn:hover { color: var(--fg); text-decoration: underline; }
+.chips { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.chip, .badge { font: 11px/1.2 var(--mono); background: var(--fill); flex: none; }
+.chip { color: var(--fg2); border: 1px solid var(--bd); border-radius: 99px; padding: 2px 8px; }
+details.trace > summary { list-style: none; display: flex; align-items: center; gap: 7px; cursor: pointer; color: var(--fg2); font-size: 13px; user-select: none; }
+details.trace > summary::-webkit-details-marker { display: none; }
+details.trace > summary:hover { color: var(--fg); }
+.chev { transition: transform .15s; font-size: 11px; color: var(--fg3); }
+details.trace[open] > summary .chev { transform: rotate(90deg); }
+.spin { width: 12px; height: 12px; border: 1.5px solid var(--bd); border-top-color: var(--fg2); border-radius: 50%; animation: spin .8s linear infinite; flex: none; }
+.cur { color: var(--fg3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.steps { list-style: none; margin: 8px 0 4px 5px; padding: 2px 0 2px 14px; border-left: 1px solid var(--bd); gap: 6px; }
+.step { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; color: var(--fg2); line-height: 1.45; }
+.step-ic { width: 14px; text-align: center; flex: none; color: var(--fg3); }
+.step-lbl { word-break: break-word; flex: 1; }
+.step-lbl.code { font: 12px/1.45 var(--mono); color: var(--fg); }
+.step.error .step-lbl { color: var(--err); }
+.badge { padding: 1px 6px; border-radius: 4px; }
+.badge.ok { color: var(--ok); }
+.badge.bad { color: var(--err); }
+.md { line-height: 1.62; word-break: break-word; }
+.md p, .md ul, .md ol { margin: 0 0 10px; }
+.md p:last-child { margin-bottom: 0; }
+.md h1, .md h2, .md h3 { margin: 14px 0 8px; font-weight: 600; line-height: 1.35; }
+.md h1 { font-size: 17px; } .md h2 { font-size: 15.5px; } .md h3 { font-size: 14px; }
+.md ul, .md ol { padding-left: 20px; }
+.md li { margin: 3px 0; }
+.md blockquote { margin: 8px 0; padding: 4px 12px; border-left: 2px solid var(--bd); color: var(--fg2); }
+.md code { font: 12.5px/1.4 var(--mono); background: var(--fill); padding: 1px 5px; border-radius: 4px; }
+.code-box { position: relative; margin: 8px 0; }
+.code-box pre { margin: 0; padding: 10px 12px; border-radius: 8px; overflow-x: auto; font: 12px/1.55 var(--mono); }
+.code-box pre code { background: none; padding: 0; font: inherit; }
+.copy-btn { position: absolute; top: 6px; right: 6px; background: var(--bg); padding: 2px 7px; font-size: 11px; opacity: .8; }
+.copy-btn:hover { opacity: 1; color: var(--fg); }
+.waiting { color: var(--fg3); font-size: 13px; }
+.path-hint { font: 11.5px/1.4 var(--mono); color: var(--fg2); background: var(--fill); border: 1px solid var(--bd); border-radius: 6px; padding: 4px 8px; user-select: all; word-break: break-all; }
+.ftr { border-top: 1px solid var(--bd); padding: 8px 16px; gap: 10px; }
+.ftr-actions { gap: 8px; margin-left: auto; }
+.pill-btn { padding: 3px 9px; }
+.pill-btn:hover { background: var(--hover); color: var(--fg); }
+.empty { margin: auto; text-align: center; color: var(--fg2); padding: 32px 16px; max-width: 340px; font-size: 13px; }
+.empty h3 { margin: 0 0 6px; font-size: 14px; font-weight: 500; color: var(--fg); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header id="hdr" class="hdr hidden">
+    <div class="row hdr-row">
+      <select id="turn-sel" class="turn-sel" aria-label="Switch subagent turn"></select>
+      <div class="row meta"><span id="hdr-meta"></span><span id="hdr-dot" class="dot"></span><span id="hdr-state"></span></div>
+    </div>
+    <div id="verdict" class="verdict hidden"></div>
+    <nav id="tabs" class="row tabs hidden" role="tablist"></nav>
+  </header>
+  <div id="err-bar" class="row err-bar hidden" role="alert"><span id="err-msg" class="err-msg"></span><button id="btn-retry" type="button" class="pill-btn">重试</button></div>
+  <main class="main">
+    <div id="empty" class="empty"><h3>暂无运行中的子代理</h3><div>发起外部子代理任务后，这里将以原生对话形式展示提问、执行轨迹与回复。</div></div>
+    <div id="view" class="col hidden">
+      <div class="bubble-wrap"><div id="prompt" class="bubble"></div><button id="prompt-toggle" type="button" class="link-btn hidden">展开</button><div id="files" class="chips hidden"></div></div>
+      <details id="trace" class="trace">
+        <summary><span id="trace-spin" class="spin hidden"></span><span id="trace-label">Worked for 0s</span><span class="chev">›</span><span id="trace-count"></span><span id="trace-cur" class="cur"></span></summary>
+        <ul id="steps" class="steps"></ul>
+      </details>
+      <div id="reply" class="md"></div>
+      <div id="waiting" class="waiting hidden">Waiting for response…</div>
+      <div id="path-hint" class="path-hint hidden"></div>
+    </div>
+  </main>
+  <footer id="ftr" class="row ftr hidden">
+    <span id="ftr-dot" class="dot"></span><span id="ftr-text"></span>
+    <div class="row ftr-actions"><button id="btn-art" type="button" class="pill-btn hidden">打开完整产物</button><button id="btn-patch" type="button" class="pill-btn hidden">查看 Patch</button></div>
+  </footer>
+</div>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const show = (id, on) => $(id).classList.toggle('hidden', !on);
+  const setText = (id, text) => { $(id).textContent = text; };
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+
+  const state = {
+    nextRpcId: 1, pending: new Map(), turns: [], turn: null, slotId: null,
+    rev: null, revTurnId: null, cwd: null,
+    pollTimer: null, tickTimer: null, emptyPolls: 0, fetchSeq: 0,
+    stepKey: '', stepNodes: new Map(), tabNodes: new Map(), tabSig: '',
+    replyKey: null, promptExpanded: false, artifactPath: null, patchPath: null,
+    lastError: null, retryAction: null,
+  };
+
+  const ICONS = { progress: '💭', command: '⌘', edit: '✎', search: '🔎', phase: '⇄', error: '✕' };
+  const post = (msg) => window.parent.postMessage(msg, '*');
+  const rpc = (method, params, timeoutMs = 15000) => new Promise((resolve, reject) => {
+    const id = ++state.nextRpcId;
+    const timer = setTimeout(() => { if (state.pending.delete(id)) reject(new Error(`${method} timed out`)); }, timeoutMs);
+    state.pending.set(id, { resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); } });
+    post({ jsonrpc: '2.0', id, method, params });
+  });
+
+  const fmtDuration = (ms) => {
+    const s = Math.max(0, Math.floor((ms ?? 0) / 1000));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60), r = s % 60;
+    return r ? `${m}m ${r}s` : `${m}m`;
+  };
+  const fmtTokens = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+  const fmtState = (s) => (s === 'completed' ? 'Done' : s ? s[0].toUpperCase() + s.slice(1).replace('_', ' ') : '');
+  const activeSlot = () => {
+    const slots = state.turn?.slots || [];
+    if (!slots.length) return null;
+    return (state.slotId != null && slots.find((s) => s.slot === state.slotId)) || slots[0];
+  };
+
+  function toFileUri(path) {
+    if (/^[A-Za-z]:[\\/]/.test(path)) {
+      const rest = path.slice(2).replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
+      return `file:///${path.slice(0, 2)}${rest.startsWith('/') ? rest : '/' + rest}`;
+    }
+    if (path.startsWith('\\\\')) {
+      const segs = path.slice(2).split('\\').filter(Boolean);
+      return `file://${segs.shift() || ''}/${segs.map(encodeURIComponent).join('/')}`;
+    }
+    return `file://${path.split('/').map(encodeURIComponent).join('/')}`;
+  }
+
+  function applyHostContext(ctx) {
+    if (!ctx) return;
+    if (ctx.theme) document.documentElement.dataset.theme = ctx.theme;
+    for (const [k, v] of Object.entries(ctx.styles?.variables || {})) {
+      if (typeof v === 'string') document.documentElement.style.setProperty(k, v);
+    }
+  }
+
+  function setError(message, retryFn) {
+    state.lastError = message || null;
+    state.retryAction = retryFn || null;
+    show('err-bar', Boolean(state.lastError));
+    setText('err-msg', state.lastError || '');
+    show('btn-retry', Boolean(state.retryAction));
+    if (state.lastError) { stopPoll(); stopTick(); }
+  }
+
+  function appendInline(parent, text) {
+    const re = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+    let cursor = 0, match;
+    while ((match = re.exec(text)) !== null) {
+      if (match.index > cursor) parent.append(text.slice(cursor, match.index));
+      const tok = match[0];
+      parent.append(tok[0] === '`' ? el('code', '', tok.slice(1, -1)) : el('strong', '', tok.slice(2, -2)));
+      cursor = re.lastIndex;
+    }
+    if (cursor < text.length) parent.append(text.slice(cursor));
+  }
+
+  const isBlockStart = (ln) =>
+    ln.startsWith('```') || /^(#{1,3})\s+.+$/.test(ln) || ln.startsWith('> ') || /^([-*]|\d+\.)\s+/.test(ln);
+
+  function renderMarkdown(container, md) {
+    container.textContent = '';
+    if (!md) return;
+    const lines = md.replace(/\r\n/g, '\n').split('\n');
+    for (let i = 0; i < lines.length; ) {
+      const line = lines[i];
+      if (line.startsWith('```')) {
+        const buf = [];
+        for (i++; i < lines.length && !lines[i].startsWith('```'); i++) buf.push(lines[i]);
+        if (i < lines.length) i++;
+        const raw = buf.join('\n'), box = el('div', 'code-box'), pre = el('pre');
+        pre.append(el('code', '', raw));
+        const btn = el('button', 'copy-btn', 'Copy');
+        btn.type = 'button';
+        btn.onclick = () => navigator.clipboard?.writeText(raw).then(() => { btn.textContent = 'Copied'; setTimeout(() => { btn.textContent = 'Copy'; }, 1200); }).catch(() => {});
+        box.append(pre, btn);
+        container.append(box);
+        continue;
+      }
+      if (!line.trim()) { i++; continue; }
+      const heading = line.match(/^(#{1,3})\s+(.+)$/);
+      if (heading) { const h = el(`h${heading[1].length}`); appendInline(h, heading[2]); container.append(h); i++; continue; }
+      if (line.startsWith('> ')) {
+        const bq = el('blockquote'), buf = [];
+        while (i < lines.length && lines[i].startsWith('> ')) buf.push(lines[i++].slice(2));
+        appendInline(bq, buf.join(' '));
+        container.append(bq);
+        continue;
+      }
+      if (/^([-*]|\d+\.)\s+/.test(line)) {
+        const ordered = /^\d/.test(line), re = ordered ? /^\d+\.\s+/ : /^[-*]\s+/, list = el(ordered ? 'ol' : 'ul');
+        while (i < lines.length && re.test(lines[i])) { const li = el('li'); appendInline(li, lines[i++].replace(re, '')); list.append(li); }
+        container.append(list);
+        continue;
+      }
+      const para = [];
+      do { para.push(lines[i++]); } while (i < lines.length && lines[i].trim() && !isBlockStart(lines[i]));
+      const p = el('p');
+      appendInline(p, para.join('\n'));
+      container.append(p);
+    }
+  }
+
+  function stopTick() { clearInterval(state.tickTimer); state.tickTimer = null; }
+  function startTick() { if (!state.tickTimer && document.visibilityState === 'visible' && !state.lastError) state.tickTimer = setInterval(syncElapsed, 1000); }
+  function stopPoll() { clearTimeout(state.pollTimer); state.pollTimer = null; }
+
+  function syncElapsed() {
+    const turn = state.turn, slot = activeSlot();
+    if (!turn || !slot) return;
+    const running = slot.state === 'running';
+    const ms = running && slot.started_ms != null ? Date.now() - slot.started_ms : (slot.duration_ms ?? turn.duration_ms ?? 0);
+    setText('trace-label', `${running ? 'Working for ' : 'Worked for '}${fmtDuration(ms)}`);
+    const activeCount = (turn.slots || []).filter((s) => s.state === 'running').length;
+    if (activeCount > 0) {
+      const wallMs = turn.started_ms != null ? Date.now() - turn.started_ms : ms;
+      setText('ftr-text', `${activeCount} subagent${activeCount > 1 ? 's' : ''} running · ${fmtDuration(wallMs)}`);
+    }
+  }
+
+  function syncSteps(turn, slot) {
+    const key = `${turn.turn_id}:${slot.slot}`, list = $('steps');
+    if (state.stepKey !== key) { state.stepKey = key; state.stepNodes.clear(); list.textContent = ''; }
+    const steps = slot.steps || [], liveIds = new Set(steps.map((s) => s.id));
+    for (const [id, node] of state.stepNodes) if (!liveIds.has(id)) { node.remove(); state.stepNodes.delete(id); }
+    for (const step of steps) {
+      let li = state.stepNodes.get(step.id);
+      if (!li) { li = el('li'); li.append(el('span', 'step-ic'), el('span', 'step-lbl'), el('span', 'badge hidden')); list.append(li); state.stepNodes.set(step.id, li); }
+      li.className = `step${step.kind === 'error' ? ' error' : ''}`;
+      li.children[0].textContent = ICONS[step.kind] || '•';
+      li.children[1].className = `step-lbl${step.kind === 'command' || step.kind === 'edit' ? ' code' : ''}`;
+      li.children[1].textContent = step.label || '';
+      const badge = li.children[2];
+      if (step.exit_code != null) { badge.textContent = `exit ${step.exit_code}`; badge.className = `badge ${step.exit_code === 0 ? 'ok' : 'bad'}`; }
+      else badge.className = 'badge hidden';
+    }
+  }
+
+  function syncTabs(slots) {
+    const tabs = $('tabs');
+    show('tabs', slots.length > 1);
+    if (slots.length <= 1) { state.tabSig = ''; state.tabNodes.clear(); return; }
+    const sig = slots.map((s) => s.slot).join(',');
+    if (state.tabSig !== sig) {
+      state.tabSig = sig; state.tabNodes.clear(); tabs.textContent = '';
+      for (const s of slots) {
+        const btn = el('button', 'tab');
+        btn.type = 'button'; btn.setAttribute('role', 'tab');
+        btn.append(el('span', 'dot'), el('span', ''));
+        btn.onclick = () => { if (state.slotId !== s.slot) { state.slotId = s.slot; state.replyKey = null; render(); } };
+        tabs.append(btn); state.tabNodes.set(s.slot, btn);
+      }
+    }
+    const current = activeSlot();
+    for (const s of slots) {
+      const btn = state.tabNodes.get(s.slot);
+      if (!btn) continue;
+      btn.setAttribute('aria-selected', String(current && s.slot === current.slot));
+      btn.children[0].className = `dot ${s.state || ''}`;
+      btn.children[1].textContent = s.role && s.role !== 'worker' ? s.role : (s.label || `#${s.slot + 1}`);
+    }
+  }
+
+  function render() {
+    const turn = state.turn, hasTurn = Boolean(turn);
+    show('hdr', hasTurn); show('view', hasTurn); show('ftr', hasTurn); show('empty', !hasTurn);
+    if (!hasTurn) { stopTick(); return; }
+
+    const sel = $('turn-sel');
+    const items = state.turns.length ? state.turns : [{ turn_id: turn.turn_id, title: (turn.prompt || turn.turn_id).slice(0, 56), state: turn.state }];
+    const sig = items.map((x) => `${x.turn_id}:${x.state}`).join('|');
+    if (sel.dataset.sig !== sig) {
+      sel.dataset.sig = sig; sel.textContent = '';
+      for (const item of items) { const opt = el('option', '', `${item.state === 'running' ? '● ' : '○ '}${item.title || item.turn_id}`); opt.value = item.turn_id; sel.append(opt); }
+    }
+    sel.value = turn.turn_id;
+
+    const slots = turn.slots || [];
+    const slot = activeSlot() || { slot: 0, state: turn.state, steps: [], steps_total: 0, reply_md: '' };
+    state.slotId = slot.slot;
+
+    setText('hdr-meta', [slot.harness, slot.model, turn.mode].filter(Boolean).join(' · '));
+    $('hdr-dot').className = `dot ${turn.state || ''}`;
+    setText('hdr-state', fmtState(turn.state));
+    setText('verdict', turn.verdict || '');
+    show('verdict', Boolean(turn.verdict));
+    syncTabs(slots);
+
+    const promptEl = $('prompt'), promptText = turn.prompt || '';
+    if (promptEl.textContent !== promptText) { promptEl.textContent = promptText; state.promptExpanded = false; }
+    const isLongPrompt = promptText.length > 280 || promptText.split('\n').length > 6;
+    promptEl.classList.toggle('clamped', isLongPrompt && !state.promptExpanded);
+    show('prompt-toggle', isLongPrompt);
+    setText('prompt-toggle', state.promptExpanded ? '收起' : '展开');
+
+    const filesEl = $('files'), files = turn.files || [];
+    show('files', files.length > 0);
+    if (files.length) { filesEl.textContent = ''; for (const f of files) filesEl.append(el('span', 'chip', `@${f}`)); }
+
+    const running = slot.state === 'running', count = slot.steps_total || slot.steps?.length || 0;
+    show('trace-spin', running);
+    setText('trace-count', count ? `· ${count} step${count > 1 ? 's' : ''}` : '');
+    setText('trace-cur', running && slot.current ? `· ${slot.current}` : '');
+    syncElapsed(); syncSteps(turn, slot);
+
+    const md = slot.reply_md || '', replyKey = `${turn.turn_id}:${slot.slot}:${md}`;
+    if (state.replyKey !== replyKey) { state.replyKey = replyKey; renderMarkdown($('reply'), md); }
+    show('waiting', !md && running);
+
+    const runningCount = slots.filter((s) => s.state === 'running').length;
+    $('ftr-dot').className = `dot ${runningCount ? 'running' : (slot.state || turn.state || '')}`;
+    if (runningCount > 0) startTick();
+    else {
+      stopTick();
+      const parts = [fmtDuration(slot.duration_ms ?? turn.duration_ms ?? 0)];
+      if (slot.ttft_ms != null) parts.push(`ttft ${(slot.ttft_ms / 1000).toFixed(1)}s`);
+      if (slot.tokens_in || slot.tokens_out) parts.push(`${slot.tokens_estimated ? '~' : ''}${fmtTokens(slot.tokens_in || 0)} in / ${fmtTokens(slot.tokens_out || 0)} out tok`);
+      if (slot.reply_truncated) parts.push('已截断');
+      setText('ftr-text', parts.join(' · '));
+    }
+    state.artifactPath = slot.artifact_path || null; state.patchPath = slot.patch_path || null;
+    show('btn-art', Boolean(state.artifactPath)); show('btn-patch', Boolean(state.patchPath)); show('path-hint', false);
+  }
+
+  function clearTurn() {
+    state.turn = null; state.slotId = null; state.rev = null; state.revTurnId = null; state.replyKey = null;
+    stopPoll(); stopTick();
+  }
+
+  function setTurn(turn, rev, fromList = false) {
+    const switched = !state.turn || state.turn.turn_id !== turn.turn_id;
+    if (!switched && typeof rev === 'number' && state.revTurnId === turn.turn_id && state.rev != null && rev < state.rev) return false;
+    state.turn = turn;
+    if (typeof rev === 'number') { state.rev = rev; state.revTurnId = turn.turn_id; }
+    if (!fromList && !state.turns.length && Array.isArray(turn.recent_turns)) state.turns = turn.recent_turns;
+    else if (state.turns.length) {
+      const idx = state.turns.findIndex((x) => x.turn_id === turn.turn_id);
+      if (idx >= 0) state.turns[idx] = { ...state.turns[idx], state: turn.state };
+    }
+    if (switched) { state.slotId = null; state.replyKey = null; }
+    state.emptyPolls = 0;
+    return true;
+  }
+
+  function schedulePoll() {
+    stopPoll();
+    if (document.visibilityState !== 'visible' || state.lastError) return;
+    if (state.turn?.state === 'running') {
+      const args = { view: 'turn', turn_id: state.turn.turn_id };
+      if (state.revTurnId === state.turn.turn_id && state.rev !== null) args.since_rev = state.rev;
+      state.pollTimer = setTimeout(() => fetchStatus(args), 1000);
+    } else if (!state.turn && state.emptyPolls < 5) {
+      state.emptyPolls++;
+      state.pollTimer = setTimeout(() => fetchStatus(state.cwd ? { view: 'turns', cwd: state.cwd } : { view: 'turns' }), 1500);
+    }
+  }
+
+  const extractToolError = (res) => res?.isError ? (res.content?.find((c) => c?.type === 'text')?.text || 'status tool returned an error') : null;
+
+  async function fetchStatus(args) {
+    const seq = ++state.fetchSeq;
+    try {
+      const res = await rpc('tools/call', { name: 'status', arguments: args });
+      if (seq !== state.fetchSeq) return;
+      const err = extractToolError(res) || (!res?.structuredContent ? 'Empty status response' : null);
+      if (err) { setError(err, () => { setError(null); fetchStatus(args); }); return; }
+      setError(null); applyStructured(res.structuredContent, false);
+    } catch (err) {
+      if (seq === state.fetchSeq) setError(err?.message || 'Failed to query status', () => { setError(null); fetchStatus(args); });
+    }
+  }
+
+  function applyStructured(sc, fromHostPush) {
+    if (!sc || typeof sc !== 'object') return;
+    if (fromHostPush) ++state.fetchSeq;
+    setError(null);
+    if (sc.cwd) state.cwd = sc.cwd;
+    if (sc.kind === 'turns') {
+      if (Array.isArray(sc.turns)) state.turns = sc.turns;
+      if (sc.latest_turn) setTurn(sc.latest_turn, sc.rev, true); else clearTurn();
+      render(); schedulePoll();
+    } else if (sc.kind === 'turn') {
+      const tid = sc.turn?.turn_id || sc.turn_id;
+      if (sc.changed === false) {
+        if (tid && tid === state.turn?.turn_id && typeof sc.rev === 'number' && (state.rev == null || sc.rev >= state.rev)) {
+          state.rev = sc.rev; state.revTurnId = tid;
+        }
+        schedulePoll(); return;
+      }
+      if (sc.turn && setTurn(sc.turn, sc.rev, false)) render();
+      schedulePoll();
+    }
+  }
+
+  async function openFile(path, btn) {
+    if (!path) return;
+    try {
+      const res = await rpc('com.google.antigravity/toggle-aux-pane', { tabType: 'fileView', uri: toFileUri(path) });
+      if (res?.isError) throw new Error('toggle-aux-pane failed');
+    } catch (_) {
+      btn.title = path; setText('path-hint', path); show('path-hint', true);
+      navigator.clipboard?.writeText(path).then(() => {
+        const prev = btn.textContent; btn.textContent = '已复制路径';
+        setTimeout(() => { btn.textContent = prev; }, 1400);
+      }).catch(() => {});
+    }
+  }
+
+  $('turn-sel').onchange = (e) => {
+    const turnId = e.target.value;
+    if (!turnId) return;
+    state.rev = null; state.revTurnId = null; state.slotId = null; state.replyKey = null;
+    stopPoll(); fetchStatus({ view: 'turn', turn_id: turnId });
+  };
+  $('prompt-toggle').onclick = () => { state.promptExpanded = !state.promptExpanded; render(); };
+  $('btn-art').onclick = (e) => openFile(state.artifactPath, e.currentTarget);
+  $('btn-patch').onclick = (e) => openFile(state.patchPath, e.currentTarget);
+  $('btn-retry').onclick = () => state.retryAction?.();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      if (state.turn?.state === 'running') {
+        startTick();
+        const args = { view: 'turn', turn_id: state.turn.turn_id };
+        if (state.revTurnId === state.turn.turn_id && state.rev !== null) args.since_rev = state.rev;
+        fetchStatus(args);
+      } else schedulePoll();
+    } else { stopPoll(); stopTick(); }
+  });
+
+  window.addEventListener('message', (e) => {
+    if (e.source !== window.parent) return;
+    const msg = e.data;
+    if (!msg || msg.jsonrpc !== '2.0') return;
+    if (msg.id !== undefined && msg.method === undefined) {
+      const p = state.pending.get(msg.id);
+      if (p) { state.pending.delete(msg.id); msg.error ? p.reject(msg.error) : p.resolve(msg.result); }
+      return;
+    }
+    if (msg.method === 'ping' && msg.id !== undefined) { post({ jsonrpc: '2.0', id: msg.id, result: {} }); return; }
+    if (msg.method === 'ui/notifications/host-context-changed') { applyHostContext(msg.params); return; }
+    if (msg.method === 'ui/notifications/tool-result') {
+      const err = extractToolError(msg.params);
+      if (err) setError(err, () => { setError(null); fetchStatus(state.turn ? { view: 'turn', turn_id: state.turn.turn_id } : { view: 'turns' }); });
+      else applyStructured(msg.params?.structuredContent, true);
+    }
+  });
+
+  function initHost() {
+    setError(null);
+    rpc('ui/initialize', { appInfo: { name: 'Subagents', version: '3.0.0' }, appCapabilities: {}, protocolVersion: '2026-01-26' })
+      .then((res) => {
+        if (!res || typeof res !== 'object') throw new Error('Invalid ui/initialize response');
+        applyHostContext(res.hostContext);
+        post({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} });
+        schedulePoll();
+      })
+      .catch((err) => setError(`Host handshake failed: ${err?.message || 'unknown error'}`, initHost));
+  }
+  initHost();
+})();
+</script>
+</body>
+</html>

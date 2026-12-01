@@ -148,7 +148,24 @@ impl HarnessAdapter for CodexAdapter {
 }
 
 pub(super) fn parse_exec_event(v: &Value, state: &mut ParseState) {
-    match v["type"].as_str() {
+    use crate::turn::UiEvent::*;
+    let ty = v["type"].as_str();
+    let item = &v["item"];
+    if matches!(ty,Some("item.started"|"item.updated"|"item.completed")) {
+        match item["type"].as_str() {
+            Some("command_execution") => if let (Some(id),Some(cmd)) = (item["id"].as_str(),item["command"].as_str()) {
+                state.observe(if ty == Some("item.completed") { CommandEnd{id,cmd,exit_code:item["exit_code"].as_i64()} } else { CommandStart{id,cmd} });
+            },
+            Some("file_change") if ty == Some("item.completed") => if let Some(files) = item["changes"].as_array() {
+                for path in files.iter().filter_map(|change|change["path"].as_str()) { state.observe(Edit(path)); }
+            },
+            Some("web_search") if ty == Some("item.completed") => state.observe(Search(item["query"].as_str().unwrap_or("Web search"))),
+            Some("agent_message") => if let Some(text) = item["text"].as_str() { state.observe(ReplyReplace(text)); },
+            Some("error") => if let Some(message) = item["message"].as_str() { state.observe(Error(message)); },
+            _ => {}
+        }
+    }
+    match ty {
         Some("thread.started") => {
             if let Some(id) = v["thread_id"].as_str() {
                 state.session_id = Some(id.into());
@@ -176,6 +193,7 @@ pub(super) fn parse_exec_event(v: &Value, state: &mut ParseState) {
         Some("turn.failed" | "error") => {
             state.is_error = true;
             if let Some(text) = v["message"].as_str().or_else(|| super::error_text(v)) {
+                state.observe(Error(text));
                 state.raw_tail.push_line(text);
                 state.last_message.get_or_insert_with(|| text.into());
             }

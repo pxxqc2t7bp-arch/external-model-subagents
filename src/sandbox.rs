@@ -7,11 +7,48 @@ use crate::stream::{
 use std::fs;
 use std::io::{BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+static CLI_SIGNAL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+#[cfg(unix)]
+pub fn install_cli_signal_handlers() -> std::io::Result<()> {
+    extern "C" fn handler(signal: i32) {
+        CLI_SIGNAL.store(signal, Ordering::Relaxed);
+    }
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = handler as *const () as usize;
+        libc::sigemptyset(&mut action.sa_mask);
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(())
+}
+#[cfg(not(unix))]
+pub fn install_cli_signal_handlers() -> std::io::Result<()> {
+    Ok(())
+}
+#[cfg(unix)]
+pub fn cli_signal_received() -> Option<i32> {
+    let signo = CLI_SIGNAL.load(Ordering::Relaxed);
+    (signo != 0).then_some(signo)
+}
+#[cfg(not(unix))]
+pub fn cli_signal_received() -> Option<i32> {
+    None
+}
+pub fn is_cancelled(cancel: &AtomicBool) -> bool {
+    cancel.load(Ordering::Acquire) || cli_signal_received().is_some()
+}
 
 const SMALL_STACK: usize = 256 * 1024;
 const STDERR_CAP: usize = 4 * 1024;
@@ -23,7 +60,6 @@ mod sys {
     use std::os::unix::process::CommandExt;
     use std::path::PathBuf;
     use std::process::Command;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
     use std::time::Duration;
 
@@ -31,7 +67,7 @@ mod sys {
         cmd.process_group(0);
     }
 
-    pub fn terminate_process_group(pid: u32, finished: &AtomicBool) {
+    pub fn terminate_process_group(pid: u32) {
         let Ok(pgid) = i32::try_from(pid) else {
             return;
         };
@@ -43,31 +79,17 @@ mod sys {
             let _ = libc::kill(-pgid, libc::SIGTERM);
         }
         for _ in 0..25 {
-            if finished.load(Ordering::Acquire) {
+            if unsafe { libc::kill(-pgid, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
                 return;
             }
             thread::sleep(Duration::from_millis(80));
         }
-        if !finished.load(Ordering::Acquire) {
-            unsafe {
-                let _ = libc::kill(-pgid, libc::SIGKILL);
-            }
-        }
+        kill_group(pid);
     }
 
     pub fn kill_group(pid: u32) {
         // The child is the process group leader established by configure_group.
         unsafe { libc::kill(-(pid as i32), libc::SIGKILL); }
-    }
-
-    pub fn reap_group(pid: u32) {
-        if let Ok(pgid) = i32::try_from(pid) {
-            if pgid > 0 {
-                unsafe {
-                    let _ = libc::kill(-pgid, libc::SIGTERM);
-                }
-            }
-        }
     }
 
     pub fn bytes_to_path_buf(bytes: &[u8]) -> PathBuf {
@@ -79,11 +101,10 @@ mod sys {
 mod sys {
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
-    use std::sync::atomic::AtomicBool;
 
     pub fn configure_group(_cmd: &mut Command) {}
 
-    pub fn terminate_process_group(pid: u32, _finished: &AtomicBool) {
+    pub fn terminate_process_group(pid: u32) {
         if pid == 0 {
             return;
         }
@@ -96,10 +117,8 @@ mod sys {
     }
 
     pub fn kill_group(pid: u32) {
-        terminate_process_group(pid, &AtomicBool::new(false));
+        terminate_process_group(pid);
     }
-
-    pub fn reap_group(_pid: u32) {}
 
     pub fn bytes_to_path_buf(bytes: &[u8]) -> PathBuf {
         PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
@@ -123,7 +142,7 @@ fn job_limiter() -> &'static (Mutex<usize>, Condvar, usize) {
 }
 
 fn check_pending(cancel: &AtomicBool, deadline: Option<Instant>) -> Result<(), String> {
-    if cancel.load(Ordering::Acquire) {
+    if is_cancelled(cancel) {
         return Err("[status=cancelled] request cancelled before spawn".into());
     }
     if deadline.is_some_and(|end| Instant::now() >= end) {
@@ -180,19 +199,31 @@ impl Drop for CommandSpec {
     }
 }
 
+struct ReapChild(std::process::Child);
+
+impl Drop for ReapChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 struct ChildGuard {
-    child: Child,
+    pid: u32,
     finished: Arc<AtomicBool>,
     watchdog: Option<thread::JoinHandle<()>>,
+    waiter: Option<thread::JoinHandle<Result<ExitStatus, std::io::Error>>>,
 }
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         if !self.finished.swap(true, Ordering::AcqRel) {
-            sys::kill_group(self.child.id());
-            let _ = self.child.wait();
+            sys::kill_group(self.pid);
         }
         if let Some(handle) = self.watchdog.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.waiter.take() {
             let _ = handle.join();
         }
     }
@@ -272,16 +303,17 @@ where
     }
 
     check_pending(&cancel, Some(deadline))?;
-    let child = cmd
+    let mut owner = ReapChild(cmd
         .spawn()
-        .map_err(|e| format!("failed to spawn {}: {e}", spec.program.display()))?;
+        .map_err(|e| format!("failed to spawn {}: {e}", spec.program.display()))?);
+    let child = &mut owner.0;
+    let pid = child.id();
     let mut guard = ChildGuard {
-        child,
+        pid,
         finished: Arc::new(AtomicBool::new(false)),
         watchdog: None,
+        waiter: None,
     };
-    let child = &mut guard.child;
-    let pid = child.id();
 
     if let (Some(mut sin), Some(payload)) = (child.stdin.take(), spec.stdin_data.clone()) {
         thread::Builder::new()
@@ -301,9 +333,11 @@ where
     let idle_timed_out = Arc::new(AtomicBool::new(false));
     let was_cancelled = Arc::new(AtomicBool::new(false));
     let last_activity_ms = Arc::new(AtomicU64::new(0));
+    let main_exited = Arc::new(AtomicBool::new(false));
 
     // Drain stderr continuously to prevent pipe buffer deadlock.
     let stderr_pipe = child.stderr.take().ok_or("missing child stderr")?;
+    let stdout_pipe = child.stdout.take().ok_or("missing child stdout")?;
     let act_err = Arc::clone(&last_activity_ms);
     let stderr_handle = thread::Builder::new()
         .name("ext-stderr".into())
@@ -320,12 +354,25 @@ where
         })
         .map_err(|e| format!("stderr thread error: {e}"))?;
 
+    let exited_wait = Arc::clone(&main_exited);
+    guard.waiter = Some(thread::Builder::new()
+        .name("ext-wait".into())
+        .stack_size(SMALL_STACK)
+        .spawn(move || {
+            let status = owner.0.wait();
+            exited_wait.store(true, Ordering::Release);
+            sys::terminate_process_group(pid);
+            status
+        })
+        .map_err(|e| format!("wait thread error: {e}"))?);
+
     // Watchdog thread enforcing cancel, total_timeout, and idle_timeout.
     let fin_wd = Arc::clone(&guard.finished);
     let to_wd = Arc::clone(&timed_out);
     let idle_wd = Arc::clone(&idle_timed_out);
     let can_wd = Arc::clone(&was_cancelled);
     let act_wd = Arc::clone(&last_activity_ms);
+    let exited_wd = Arc::clone(&main_exited);
     guard.watchdog = Some(thread::Builder::new()
         .name("ext-watchdog".into())
         .stack_size(SMALL_STACK)
@@ -336,21 +383,24 @@ where
                 if fin_wd.load(Ordering::Acquire) {
                     break;
                 }
+                if exited_wd.load(Ordering::Acquire) {
+                    break;
+                }
                 let elapsed = start.elapsed().as_millis() as u64;
                 let last_act = act_wd.load(Ordering::Relaxed);
-                if cancel.load(Ordering::Acquire) {
+                if is_cancelled(&cancel) {
                     can_wd.store(true, Ordering::Release);
-                    sys::terminate_process_group(pid, &fin_wd);
+                    sys::terminate_process_group(pid);
                     break;
                 }
                 if Instant::now() >= deadline {
                     to_wd.store(true, Ordering::Release);
-                    sys::terminate_process_group(pid, &fin_wd);
+                    sys::terminate_process_group(pid);
                     break;
                 }
                 if idle_ms > 0 && elapsed.saturating_sub(last_act) >= idle_ms {
                     idle_wd.store(true, Ordering::Release);
-                    sys::terminate_process_group(pid, &fin_wd);
+                    sys::terminate_process_group(pid);
                     break;
                 }
             }
@@ -359,7 +409,6 @@ where
 
     // Read stdout line-by-line on the current worker thread with bounded scratch.
     let line_cap = max_stdout_line_bytes.max(1024);
-    let stdout_pipe = child.stdout.take().ok_or("missing child stdout")?;
     let mut stdout_reader = BufReader::with_capacity(8192, stdout_pipe);
     let mut scratch = Vec::with_capacity(4096);
     while let Some((line, trunc)) = read_bounded_line(&mut stdout_reader, &mut scratch, line_cap)
@@ -369,8 +418,9 @@ where
         on_line(&line, trunc);
     }
 
-    let status = child.wait().map_err(|e| format!("wait error: {e}"))?;
-    sys::reap_group(pid);
+    let status = guard.waiter.take().ok_or("missing wait thread")?
+        .join().map_err(|_| "wait thread panicked")?
+        .map_err(|e| format!("wait error: {e}"))?;
     let stderr_tail = stderr_handle.join().map_err(|_| "stderr thread panicked")?
         .map_err(|e| format!("stderr read error: {e}"))?;
     guard.finished.store(true, Ordering::Release);
@@ -745,7 +795,7 @@ fn stream_git_diff_to_artifact(
     baseline_tree: &str,
     filename: &str,
 ) -> Result<Option<PathBuf>, String> {
-    let mut child = Command::new("git")
+    let mut owner = ReapChild(Command::new("git")
         .args(["-c", "core.hooksPath=/dev/null"])
         .args([
             "diff", "--no-color",
@@ -767,7 +817,8 @@ fn stream_git_diff_to_artifact(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("git diff failed to start: {e}"))?;
+        .map_err(|e| format!("git diff failed to start: {e}"))?);
+    let child = &mut owner.0;
 
     let stderr_pipe = child.stderr.take().ok_or("missing git diff stderr")?;
     let err_handle = thread::Builder::new()
@@ -854,7 +905,7 @@ fn run_git_bytes_capped(
     args: &[&str],
     max_bytes: usize,
 ) -> Result<(Vec<u8>, usize, bool), String> {
-    let mut child = Command::new("git")
+    let mut owner = ReapChild(Command::new("git")
         .args(["-c", "core.hooksPath=/dev/null"])
         .args(args)
         .current_dir(cwd)
@@ -865,7 +916,8 @@ fn run_git_bytes_capped(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("git {:?} failed to start: {e}", args))?;
+        .map_err(|e| format!("git {:?} failed to start: {e}", args))?);
+    let child = &mut owner.0;
 
     let stderr_pipe = child.stderr.take().ok_or("missing git stderr")?;
     let err_handle = thread::Builder::new()

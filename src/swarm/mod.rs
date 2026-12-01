@@ -19,6 +19,7 @@ pub fn agent_to_target(agent: &SwarmAgent) -> DispatchTarget {
         model: agent.model.clone(),
         effort: agent.effort.clone(),
         prompt_override: None,
+        validations: Vec::new(),
     }
 }
 
@@ -28,7 +29,7 @@ pub fn execute_swarm(
     handoff_from: Option<&str>,
     env: &DispatchEnv,
     total_max_chars: usize,
-) -> (bool, String) {
+) -> (bool, String, String) {
     let (kind, stage, total) = match &spec {
         SwarmSpec::Panel { agents, .. } => {
             (crate::metrics::SwarmKind::Panel, "swarm_panel", agents.len() as u64)
@@ -55,7 +56,7 @@ pub fn execute_swarm(
             parallel,
         } => panel::execute_panel(&agents, consensus_threshold, parallel, task, handoff_from, env, total_max_chars),
         SwarmSpec::Pipeline { stages } => {
-            pipeline::execute_pipeline(&stages, task, handoff_from, env, total_max_chars)
+            pipeline::execute_pipeline(stages, task, handoff_from, env, total_max_chars)
         }
         SwarmSpec::Debate(debate_spec) => {
             debate::execute_debate(&debate_spec, task, handoff_from, env, total_max_chars)

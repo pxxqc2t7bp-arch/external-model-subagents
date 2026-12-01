@@ -38,6 +38,9 @@ impl HarnessAdapter for ZCodeAdapter {
     }
 
     fn build_base(&self, req: &RunRequest) -> Result<CommandSpec, String> {
+        if req.model.is_some() {
+            return Err("zcode headless mode (-p) does not support overriding --model; omit model to use ZCode's configured default or switch via /model in TUI".into());
+        }
         let b = bins();
         let (program, mut args) = if let Some(ref bin) = b.zcode_standalone {
             (bin.clone(), Vec::new())
@@ -165,6 +168,7 @@ impl HarnessAdapter for ZCodeAdapter {
                 state.is_error |= v["is_error"] == true || !v["error"].is_null();
                 if let Some(text) = super::error_text(&v).or(response) {
                     if !state.is_error && !text.is_empty() { state.note_output(); }
+                    state.observe(if state.is_error { crate::turn::UiEvent::Error(text) } else { crate::turn::UiEvent::ReplyReplace(text) });
                     state.last_message = Some(text.into());
                 } else if !v["error"].is_null() {
                     state.last_message = Some(v["error"].to_string());
