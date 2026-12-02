@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 const MAX_RPC_LINE_BYTES: usize = 512 * 1024;
 const WORKER_STACK: usize = 256 * 1024;
 const UI_EXTENSION: &str = "io.modelcontextprotocol/ui";
+/// Forces the run view on (`1`/`on`/`true`) or off (`0`/`off`/`false`).
+const UI_ENV: &str = "EXT_MODELS_MCP_UI";
+/// Hosts that render MCP Apps without declaring the extension at initialize.
+const UI_HOSTS: &[&str] = &["antigravity"];
 
 #[derive(Default)]
 struct ClientCaps {
@@ -27,15 +31,37 @@ struct ClientCaps {
 
 impl ClientCaps {
     fn initialize(&self, params: &Value) {
-        let ui = ["capabilities", "clientCapabilities"]
-            .iter()
-            .any(|key| params[*key]["extensions"].get(UI_EXTENSION).is_some());
+        let ui = negotiate_ui(params, std::env::var(UI_ENV).ok().as_deref());
+        let client = &params["clientInfo"];
+        eprintln!(
+            "ext-models-mcp: client {} {} -> run view {}",
+            client["name"].as_str().unwrap_or("?"),
+            client["version"].as_str().unwrap_or("?"),
+            if ui { "on" } else { "off" }
+        );
         self.ui.store(ui, Ordering::Relaxed);
     }
 
     fn ui(&self) -> bool {
         self.ui.load(Ordering::Relaxed)
     }
+}
+
+/// Decide whether this client gets the run view and its app-only tools.
+fn negotiate_ui(params: &Value, forced: Option<&str>) -> bool {
+    match forced.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true") => return true,
+        Some("0" | "off" | "false") => return false,
+        _ => {}
+    }
+    let declared = ["capabilities", "clientCapabilities"]
+        .iter()
+        .any(|key| params[*key]["extensions"].get(UI_EXTENSION).is_some());
+    let client = params["clientInfo"]["name"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    declared || UI_HOSTS.iter().any(|host| client.contains(host))
 }
 
 struct ToolCtx {

@@ -112,7 +112,42 @@ impl Drop for Server {
 }
 
 fn server_command() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_ext-models-mcp"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ext-models-mcp"));
+    command.env_remove("EXT_MODELS_MCP_UI");
+    command
+}
+
+fn advertises_run_view(command: &mut Command, params: Value) -> bool {
+    let mut server = Server::start(command);
+    server.send(1, "initialize", params);
+    server.result(1);
+    server.send(2, "tools/list", json!({}));
+    let list = server.result(2);
+    list["tools"][0]["_meta"] == json!({"ui":{"resourceUri":URI}})
+}
+
+#[test]
+fn known_mcp_app_hosts_get_the_run_view_without_declaring_it() {
+    for name in ["antigravity", "Antigravity-LS"] {
+        let params = json!({"capabilities":{}, "clientInfo":{"name":name,"version":"2.37.0"}});
+        assert!(advertises_run_view(&mut server_command(), params), "{name}");
+    }
+    let other = json!({"capabilities":{}, "clientInfo":{"name":"claude-code"}});
+    assert!(!advertises_run_view(&mut server_command(), other));
+}
+
+#[test]
+fn env_override_forces_the_run_view_on_or_off() {
+    let plain = json!({"capabilities":{}, "clientInfo":{"name":"claude-code"}});
+    let mut on = server_command();
+    on.env("EXT_MODELS_MCP_UI", "1");
+    assert!(advertises_run_view(&mut on, plain));
+    let mut off = server_command();
+    off.env("EXT_MODELS_MCP_UI", "off");
+    assert!(!advertises_run_view(
+        &mut off,
+        json!({"capabilities":ui_caps()})
+    ));
 }
 
 fn ui_caps() -> Value {
