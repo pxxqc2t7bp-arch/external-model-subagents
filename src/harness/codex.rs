@@ -1,11 +1,12 @@
 //! OpenAI Codex CLI adapter (`codex exec`, `codex exec resume`, `codex exec review`).
 
+use crate::events::{AgentEvent, Steering, ToolKind};
 use crate::harness::catalog::HarnessInventory;
 use crate::harness::discovery::bins;
 use crate::harness::{
     CapabilityMode, HarnessAdapter, ParseState, ProjectRulesMode, RunRequest, WorkMode,
 };
-use crate::sandbox::CommandSpec;
+use crate::sandbox::{CommandSpec, Stdin};
 use crate::stream::artifact_dir;
 use serde_json::Value;
 use std::path::Path;
@@ -13,6 +14,10 @@ use std::path::Path;
 pub struct CodexAdapter;
 
 impl HarnessAdapter for CodexAdapter {
+    fn steering(&self) -> Steering {
+        Steering::Live
+    }
+
     fn id(&self) -> &str {
         "codex"
     }
@@ -117,7 +122,11 @@ impl HarnessAdapter for CodexAdapter {
             args,
             envs: Vec::new(),
             env_remove: Vec::new(),
-            stdin_data: (!stdin_text.is_empty()).then_some(stdin_text),
+            stdin: if stdin_text.is_empty() {
+                Stdin::Closed
+            } else {
+                Stdin::Once(stdin_text)
+            },
             cwd: req.cwd.clone(),
             output_file: out_file,
         })
@@ -190,30 +199,127 @@ impl HarnessAdapter for CodexAdapter {
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
             return;
         };
-        let ty = v.get("type").and_then(Value::as_str).unwrap_or("");
-        if ty == "thread.started" {
-            if let Some(tid) = v.get("thread_id").and_then(Value::as_str) {
-                state.session_id = Some(tid.to_string());
+        match v["type"].as_str() {
+            Some("thread.started") => {
+                if let Some(id) = v["thread_id"].as_str() {
+                    state.session_id = Some(id.into());
+                }
             }
-        } else if ty == "item.completed" {
-            if let Some(item) = v.get("item") {
-                if item.get("type").and_then(Value::as_str) == Some("agent_message") {
-                    if let Some(txt) = item.get("text").and_then(Value::as_str) {
-                        state.last_message = Some(txt.to_string());
+            Some("turn.started") => {
+                state.turn_no += 1;
+                state.emit(AgentEvent::Turn {
+                    turn: state.turn_no,
+                    state: "started".into(),
+                });
+            }
+            Some("item.started") => emit_item(&v["item"], false, state),
+            Some("item.completed") => emit_item(&v["item"], true, state),
+            Some("turn.failed" | "error") => {
+                state.is_error = true;
+                let message = v
+                    .get("message")
+                    .or_else(|| v["error"].get("message"))
+                    .and_then(Value::as_str);
+                if let Some(text) = message {
+                    state.raw_tail.push_line(text);
+                }
+                state.emit(AgentEvent::Log {
+                    text: message.unwrap_or("error").into(),
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn emit_item(item: &Value, completed: bool, state: &mut ParseState) {
+    let id = || item["id"].as_str().unwrap_or_default().to_owned();
+    let call = |kind, title, detail| AgentEvent::ToolCall {
+        id: id(),
+        kind,
+        title,
+        detail,
+    };
+    let event = match (item["type"].as_str(), completed) {
+        (Some("agent_message"), true) => {
+            let Some(text) = item["text"].as_str() else {
+                return;
+            };
+            state.last_message = Some(text.into());
+            AgentEvent::Message { text: text.into() }
+        }
+        (Some("reasoning"), true) => {
+            let Some(text) = item["text"].as_str() else {
+                return;
+            };
+            AgentEvent::Thinking { text: text.into() }
+        }
+        (Some("command_execution"), false) => call(
+            ToolKind::Command,
+            item["command"].as_str().unwrap_or_default().into(),
+            String::new(),
+        ),
+        (Some("command_execution"), true) => {
+            let output = item["aggregated_output"].as_str().unwrap_or_default();
+            let mut start = output.len().saturating_sub(2048);
+            while !output.is_char_boundary(start) {
+                start += 1;
+            }
+            AgentEvent::ToolResult {
+                id: id(),
+                ok: item["exit_code"].as_i64() == Some(0),
+                summary: output[start..].into(),
+            }
+        }
+        (Some("file_change"), true) => {
+            if let Some(changes) = item["changes"].as_array() {
+                for entry in changes {
+                    if let (Some(path), Some(change)) =
+                        (entry["path"].as_str(), entry["kind"].as_str())
+                    {
+                        state.emit(AgentEvent::FileChange {
+                            path: path.into(),
+                            change: change.into(),
+                        });
                     }
                 }
             }
-        } else if ty == "turn.failed" || ty == "error" {
+            return;
+        }
+        (Some("mcp_tool_call"), false) => {
+            let server = item["server"].as_str().unwrap_or_default();
+            let tool = item["tool"].as_str().unwrap_or_default();
+            call(
+                ToolKind::Mcp,
+                format!("{server}.{tool}"),
+                item["arguments"].to_string(),
+            )
+        }
+        (Some("mcp_tool_call"), true) => AgentEvent::ToolResult {
+            id: id(),
+            ok: item["status"] == "completed" && item["error"].is_null(),
+            summary: item["error"]["message"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| item["result"].to_string()),
+        },
+        (Some("web_search"), false) => call(
+            ToolKind::Web,
+            "web search".into(),
+            item["query"].as_str().unwrap_or_default().into(),
+        ),
+        (Some("todo_list"), false) => {
+            call(ToolKind::Todo, "plan".into(), item["items"].to_string())
+        }
+        (Some("error"), true) => {
             state.is_error = true;
-            if let Some(msg) = v
-                .get("message")
-                .or_else(|| v.get("error").and_then(|e| e.get("message")))
-                .and_then(Value::as_str)
-            {
-                state.raw_tail.push_line(msg);
+            AgentEvent::Log {
+                text: item["message"].as_str().unwrap_or("error").into(),
             }
         }
-    }
+        _ => return,
+    };
+    state.emit(event);
 }
 
 /// Insert global `codex exec [OPTIONS]` before any `review` / `resume` / `-` positional token.

@@ -1,0 +1,26 @@
+{"client":"initialize"}
+{"server":{"id":1,"result":{"userAgent":"ext-models/0.172.0","codexHome":"/tmp/codex","platformFamily":"unix","platformOs":"macos"}}}
+{"client":"initialized"}
+{"client":"thread/start"}
+{"server":{"id":2,"result":{"thread":{"id":"thread-a","sessionId":"thread-a","status":{"type":"idle"},"ephemeral":false,"turns":[]},"model":"gpt-fixture","modelProvider":"fixture","approvalPolicy":"on-request","sandbox":{"type":"readOnly","networkAccess":false}}}}
+{"client":"turn/start"}
+{"server":{"id":3,"result":{"turn":{"id":"turn-a","rootTurnId":"turn-a","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}}
+{"server":{"method":"turn/started","params":{"threadId":"thread-a","turn":{"id":"turn-a","rootTurnId":"turn-a","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}}
+{"client":"turn/steer"}
+{"server":{"id":4,"result":{"turnId":"turn-a"}}}
+{"server":{"id":"approval-1","method":"mcpServer/elicitation/request","params":{"threadId":"thread-a","turnId":"turn-a","serverName":"docs","mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call"},"message":"Allow docs.lookup?","requestedSchema":{"type":"object","properties":{}},"environmentId":null}}}
+{"client":"approval response"}
+{"server":{"id":"ordinary-form","method":"mcpServer/elicitation/request","params":{"threadId":"thread-a","turnId":"turn-a","serverName":"docs","mode":"form","_meta":null,"message":"Choose an account","requestedSchema":{"type":"object","properties":{"account":{"type":"string"}},"required":["account"]},"environmentId":null}}}
+{"client":"ordinary form response"}
+{"server":{"id":"other-server","method":"mcpServer/elicitation/request","params":{"threadId":"thread-a","turnId":"turn-a","serverName":"another","environmentId":null,"mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call"},"message":"Allow another.lookup?","requestedSchema":{"type":"object","properties":{}}}}}
+{"client":"other server response"}
+{"server":{"id":"other-thread","method":"mcpServer/elicitation/request","params":{"threadId":"thread-b","turnId":"turn-a","serverName":"docs","environmentId":null,"mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call"},"message":"Allow docs.lookup?","requestedSchema":{"type":"object","properties":{}}}}}
+{"client":"other thread response"}
+{"server":{"id":"other-turn","method":"mcpServer/elicitation/request","params":{"threadId":"thread-a","turnId":"stale-turn","serverName":"docs","environmentId":null,"mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call"},"message":"Allow docs.lookup?","requestedSchema":{"type":"object","properties":{}}}}}
+{"client":"other turn response"}
+{"server":{"id":"command-approval","method":"item/commandExecution/requestApproval","params":{"threadId":"thread-a","turnId":"turn-a","itemId":"cmd1","reason":"Run command outside sandbox"}}}
+{"client":"command approval response"}
+{"server":{"method":"item/started","params":{"threadId":"thread-a","turnId":"turn-a","item":{"type":"mcpToolCall","id":"tool1","server":"docs","tool":"lookup","arguments":{"q":"a"},"status":"inProgress"}}}}
+{"server":{"method":"item/completed","params":{"threadId":"thread-a","turnId":"turn-a","item":{"type":"mcpToolCall","id":"tool1","server":"docs","tool":"lookup","status":"completed","result":{"content":[]}}}}}
+{"server":{"method":"item/completed","params":{"threadId":"thread-a","turnId":"turn-a","item":{"id":"answer","type":"agentMessage","text":"App-server reply."}}}}
+{"server":{"method":"turn/completed","params":{"threadId":"thread-a","turn":{"id":"turn-a","rootTurnId":"turn-a","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}}

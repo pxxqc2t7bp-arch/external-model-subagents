@@ -1,0 +1,16 @@
+{"type":"system","subtype":"init","cwd":"/workspace","tools":["Bash","Edit","WebFetch","TodoWrite","mcp__docs__lookup","Read"],"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"system","subtype":"hook_started","hook_event":"SessionStart","session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Check the build first."},{"type":"text","text":"Checking the project."},{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cargo check"}}]},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","is_error":false,"content":"Build passed"}]},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_2","name":"Edit","input":{"file_path":"src/lib.rs","old_string":"old","new_string":"new"}}]},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_2","is_error":false,"content":"Updated"}]},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_3","name":"WebFetch","input":{"url":"https://example.org","prompt":"Read overview"}}]},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_3","is_error":true,"content":[{"type":"text","text":"Unavailable"}]}]},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_4","name":"TodoWrite","input":{"todos":[]}}]},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_4","is_error":false,"content":"Cleared"}]},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_5","name":"mcp__docs__lookup","input":{"query":"parse"}}]},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_5","is_error":false,"content":"Found docs"}]},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_6","name":"Read","input":{"file_path":"README.md"}}]},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_6","is_error":false,"content":"Usage"}]},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Checks complete."}]},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"result","subtype":"success","is_error":false,"result":"Checks complete.","session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}

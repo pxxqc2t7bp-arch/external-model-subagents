@@ -5,7 +5,7 @@ use crate::harness::discovery::{bins, home_dir};
 use crate::harness::{
     CapabilityMode, HarnessAdapter, ParseState, ProjectRulesMode, RunRequest, WorkMode,
 };
-use crate::sandbox::CommandSpec;
+use crate::sandbox::{CommandSpec, Stdin};
 use serde_json::Value;
 use std::env;
 use std::path::{Path, PathBuf};
@@ -119,15 +119,15 @@ impl HarnessAdapter for ZCodeAdapter {
             args,
             envs,
             env_remove: Vec::new(),
-            stdin_data: None,
+            stdin: Stdin::Closed,
             cwd: req.cwd.clone(),
             output_file: None,
         })
     }
 
     fn apply_headless_guard(&self, spec: &mut CommandSpec) {
+        // Browser use is opt-in. Its state flags are rejected unless a browser was requested.
         spec.args.extend([
-            "--no-browser-state".into(),
             "--workflow-mode".into(),
             "disabled".into(),
             "--agent-always-background".into(),
@@ -161,23 +161,21 @@ impl HarnessAdapter for ZCodeAdapter {
 
     fn on_stdout_line(&self, line: &str, state: &mut ParseState) {
         let trimmed = line.trim();
-        if trimmed.starts_with('{') {
-            if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-                if let Some(sid) = v
-                    .get("sessionId")
-                    .or_else(|| v.get("session_id"))
-                    .and_then(Value::as_str)
-                {
-                    state.session_id = Some(sid.to_string());
-                }
-                if let Some(resp) = v
-                    .get("response")
-                    .or_else(|| v.get("result"))
-                    .and_then(Value::as_str)
-                {
-                    state.last_message = Some(resp.to_string());
-                    return;
-                }
+        if let Some(v) = state.parse_simple_line(trimmed) {
+            if let Some(sid) = v
+                .get("sessionId")
+                .or_else(|| v.get("session_id"))
+                .and_then(Value::as_str)
+            {
+                state.session_id = Some(sid.to_string());
+            }
+            if let Some(resp) = v
+                .get("response")
+                .or_else(|| v.get("result"))
+                .and_then(Value::as_str)
+            {
+                state.record_result(resp);
+                return;
             }
         }
         state.raw_tail.push_line(trimmed);

@@ -5,7 +5,7 @@ use ext_models_mcp::harness::codex::CodexAdapter;
 use ext_models_mcp::harness::{
     execute_dispatch, CapabilityMode, HarnessAdapter, ProjectRulesMode, RunRequest, WorkMode,
 };
-use ext_models_mcp::sandbox::{run_supervised, CommandSpec};
+use ext_models_mcp::sandbox::{run_supervised, CommandSpec, Stdin};
 use ext_models_mcp::stream::read_bounded_line;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,7 +48,10 @@ fn utf8_multibyte_across_tiny_chunks_and_64kb_cap() {
         .unwrap();
     assert!(trunc1);
     assert!(line1.len() <= 1024);
-    assert!(!line1.contains('\u{FFFD}'), "must never corrupt split UTF-8");
+    assert!(
+        !line1.contains('\u{FFFD}'),
+        "must never corrupt split UTF-8"
+    );
 
     let (line2, trunc2) = read_bounded_line(&mut reader, &mut scratch, 1024)
         .unwrap()
@@ -68,7 +71,9 @@ fn provider_isolated_and_version_preserving_routing() {
         auth_mode: "oauth".into(),
         ..Default::default()
     };
-    codex_inv.providers.insert("openai".into(), vec!["gpt-5.4-mini".into()]);
+    codex_inv
+        .providers
+        .insert("openai".into(), vec!["gpt-5.4-mini".into()]);
     codex_inv.providers.insert(
         "hub_a".into(),
         vec![
@@ -120,12 +125,10 @@ fn provider_isolated_and_version_preserving_routing() {
     assert_eq!(r_c_codex.model.as_deref(), Some("claude-gpt-5-4-codex"));
     let r_x_codex =
         resolve_route(Some("codex"), None, Some("5.4codex"), false, &invs, &avail).unwrap();
-    assert!(
-        matches!(
-            r_x_codex.model.as_deref(),
-            Some("gpt-5.4-codex") | Some("hub_a-gpt-5-4-codex")
-        )
-    );
+    assert!(matches!(
+        r_x_codex.model.as_deref(),
+        Some("gpt-5.4-codex") | Some("hub_a-gpt-5-4-codex")
+    ));
 
     // 3. Refuses silent version downgrade (`5.4-pro` on Claude which only has `5.2-pro` MUST error!).
     let err = resolve_route(Some("claude"), None, Some("5.4-pro"), false, &invs, &avail)
@@ -134,9 +137,15 @@ fn provider_isolated_and_version_preserving_routing() {
     assert!(err.contains("codex"));
 
     // 4. `<provider>/<model>` shorthand switches Codex to official subscription ("openai").
-    let r_sub =
-        resolve_route(Some("codex"), None, Some("openai/gpt-5.4-mini"), false, &invs, &avail)
-            .unwrap();
+    let r_sub = resolve_route(
+        Some("codex"),
+        None,
+        Some("openai/gpt-5.4-mini"),
+        false,
+        &invs,
+        &avail,
+    )
+    .unwrap();
     assert_eq!(r_sub.provider.as_deref(), Some("openai"));
     assert_eq!(r_sub.model.as_deref(), Some("gpt-5.4-mini"));
 
@@ -214,8 +223,14 @@ fn three_axes_are_strictly_orthogonal() {
             &mut spec,
         );
         assert!(spec.args.iter().any(|a| a == "project_doc_max_bytes=0"));
-        assert!(spec.args.iter().any(|a| a == "mcp_servers.mcp_drop.enabled=false"));
-        assert!(!spec.args.iter().any(|a| a == "mcp_servers.mcp_keep.enabled=false"));
+        assert!(spec
+            .args
+            .iter()
+            .any(|a| a == "mcp_servers.mcp_drop.enabled=false"));
+        assert!(!spec
+            .args
+            .iter()
+            .any(|a| a == "mcp_servers.mcp_keep.enabled=false"));
     }
 }
 
@@ -235,7 +250,7 @@ fn cancellation_reaps_entire_process_group_and_drains_stderr() {
         args: vec!["-c".into(), script],
         envs: Vec::new(),
         env_remove: Vec::new(),
-        stdin_data: None,
+        stdin: Stdin::Closed,
         cwd: tmp.clone(),
         output_file: None,
     };
@@ -263,7 +278,10 @@ fn cancellation_reaps_entire_process_group_and_drains_stderr() {
         if let Ok(gpid) = raw_pid.trim().parse::<i32>() {
             thread::sleep(Duration::from_millis(120));
             let alive = unsafe { libc::kill(gpid, 0) == 0 };
-            assert!(!alive, "grandchild process {gpid} must be reaped with process group");
+            assert!(
+                !alive,
+                "grandchild process {gpid} must be reaped with process group"
+            );
         }
     }
     let _ = fs::remove_dir_all(&tmp);
@@ -279,7 +297,11 @@ fn custom_harness_dirty_worktree_patch_and_zero_copy_handoff() {
     fs::create_dir_all(&bin_dir).unwrap();
 
     // Initialize git repo with committed + uncommitted modified + untracked files.
-    Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap();
+    Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
     Command::new("git")
         .args(["config", "user.email", "t@local"])
         .current_dir(&repo)
@@ -291,7 +313,11 @@ fn custom_harness_dirty_worktree_patch_and_zero_copy_handoff() {
         .status()
         .unwrap();
     fs::write(repo.join("lib.rs"), "pub fn add() -> i32 { 1 }\n").unwrap();
-    Command::new("git").args(["add", "."]).current_dir(&repo).status().unwrap();
+    Command::new("git")
+        .args(["add", "."])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
     Command::new("git")
         .args(["commit", "-q", "-m", "init"])
         .current_dir(&repo)
@@ -381,4 +407,332 @@ fn custom_harness_dirty_worktree_patch_and_zero_copy_handoff() {
     assert!(out2.contains("Received handoff len="));
 
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn journal_pages_resume_at_the_last_returned_sequence() {
+    use ext_models_mcp::events::{read_events, AgentEvent, Journal};
+    let id = ext_models_mcp::stream::next_call_id();
+    let mut journal = Journal::create(&id).unwrap();
+    assert_eq!(
+        fs::metadata(journal.path()).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    for n in 1..=4 {
+        assert_eq!(
+            journal.append(&AgentEvent::Message {
+                text: n.to_string()
+            }),
+            n
+        );
+    }
+    assert_eq!(journal.seq(), 4);
+    let (page, cursor) = read_events(&id, 1, 2, 1024).unwrap();
+    assert_eq!(cursor, 3);
+    assert_eq!(page.len(), 2);
+    assert_eq!(page[0]["seq"], 2);
+    assert_eq!(page[1]["text"], "3");
+    assert_eq!(read_events(&id, cursor, 10, 1).unwrap(), (vec![], cursor));
+    let (last, cursor) = read_events(&id, cursor, 10, 1024).unwrap();
+    assert_eq!(last[0]["seq"], 4);
+    assert_eq!(read_events(&id, cursor, 10, 1024).unwrap(), (vec![], 4));
+    fs::remove_file(journal.path()).unwrap();
+}
+
+#[test]
+fn event_text_stops_at_a_utf8_boundary() {
+    use ext_models_mcp::events::AgentEvent;
+    let text = "界".repeat(2000);
+    let event = AgentEvent::Thinking { text }.to_json(1, 0);
+    assert_eq!(event["text"], "界".repeat(1365));
+}
+
+fn registry_target(id: &str) -> Arc<ext_models_mcp::runs::RunHandle> {
+    use ext_models_mcp::events::Steering;
+    use ext_models_mcp::runs::{RunHandle, RunStatus};
+    use std::sync::Mutex;
+    Arc::new(RunHandle {
+        call_id: id.into(),
+        group_id: "group".into(),
+        fingerprint: json!({"prompt":"hello"}),
+        harness: "fake".into(),
+        model: None,
+        label: id.into(),
+        events: None,
+        steering: Steering::NextTurn,
+        live_interrupt: false,
+        cancel: Default::default(),
+        status: Mutex::new(RunStatus::Running),
+        steer: Default::default(),
+        steer_cv: Default::default(),
+        finished_at: Default::default(),
+        claimed: Default::default(),
+    })
+}
+
+#[test]
+fn registry_claims_all_targets_once() {
+    let registry = ext_models_mcp::runs::RunRegistry::default();
+    let first = registry_target("first");
+    let second = registry_target("second");
+    registry.register(first.clone());
+    registry.register(second.clone());
+    let (group, members) = registry.claim_group(&first.fingerprint).unwrap();
+    assert_eq!(group, first.group_id);
+    assert_eq!(members.len(), 2);
+    assert!(Arc::ptr_eq(&first, &members[0]));
+    assert!(Arc::ptr_eq(&second, &members[1]));
+    assert!(registry.claim_group(&first.fingerprint).is_none());
+}
+
+#[test]
+fn registry_sweep_expires_only_finished_targets() {
+    use ext_models_mcp::runs::{RunRegistry, RunStatus};
+    let registry = RunRegistry::default();
+    let first = registry_target("first");
+    registry.register(first.clone());
+    registry.register(registry_target("second"));
+    first.set_status(RunStatus::Completed);
+    registry.sweep_at(std::time::Instant::now() + Duration::from_secs(660));
+    assert!(registry.get("first").is_none());
+    let members = registry.group("group");
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].call_id, "second");
+}
+
+#[test]
+fn journal_replaces_a_stale_transcript() {
+    use ext_models_mcp::events::{read_events, AgentEvent, Journal};
+    let id = ext_models_mcp::stream::next_call_id();
+    let mut stale = Journal::create(&id).unwrap();
+    stale.append(&AgentEvent::Log { text: "old".into() });
+    drop(stale);
+
+    let mut fresh = Journal::create(&id).unwrap();
+    assert_eq!(read_events(&id, 0, 10, 1024).unwrap(), (vec![], 0));
+    assert_eq!(fresh.append(&AgentEvent::Log { text: "new".into() }), 1);
+    fs::remove_file(fresh.path()).unwrap();
+}
+
+#[test]
+fn registry_keeps_live_runs_over_capacity() {
+    use ext_models_mcp::runs::{RunRegistry, RunStatus};
+    let registry = RunRegistry::default();
+    for n in 0..33 {
+        registry.register(registry_target(&n.to_string()));
+    }
+    assert_eq!(registry.group("group").len(), 33);
+    registry.get("1").unwrap().set_status(RunStatus::Completed);
+    registry.get("2").unwrap().set_status(RunStatus::Failed);
+    registry.register(registry_target("33"));
+    assert_eq!(registry.group("group").len(), 32);
+    assert!(registry.get("0").is_some());
+    assert!(registry.get("1").is_none());
+    assert!(registry.get("2").is_none());
+}
+
+fn replay(
+    adapter: &dyn HarnessAdapter,
+    fixture: &str,
+) -> (ext_models_mcp::harness::ParseState, Vec<serde_json::Value>) {
+    use ext_models_mcp::events::{read_events, EventSink, Journal};
+    use ext_models_mcp::harness::ParseState;
+    let id = ext_models_mcp::stream::next_call_id();
+    let journal = Journal::create(&id).unwrap();
+    let path = journal.path().to_owned();
+    let mut state = ParseState {
+        events: Some(EventSink::new(journal)),
+        ..Default::default()
+    };
+    for line in fixture.lines() {
+        adapter.on_stdout_line(line, &mut state);
+    }
+    let (mut events, _) = read_events(&id, 0, 100, 65536).unwrap();
+    fs::remove_file(path).unwrap();
+    for (index, event) in events.iter_mut().enumerate() {
+        let fields = event.as_object_mut().unwrap();
+        assert_eq!(fields.remove("seq"), Some(json!(index + 1)));
+        fields.remove("t");
+    }
+    (state, events)
+}
+
+const FIXTURE_SESSION: &str = "c3b1cfbc-9c5d-46ba-8854-04f876349fe1";
+
+#[test]
+fn claude_stream_events() {
+    let (state, events) = replay(&ClaudeAdapter, include_str!("fixtures/claude.jsonl"));
+    assert_eq!(state.last_message.as_deref(), Some("Checks complete."));
+    assert_eq!(state.session_id.as_deref(), Some(FIXTURE_SESSION));
+    assert!(!state.is_error);
+
+    let mut expected = vec![
+        json!({"type":"log","text":"6 tools"}),
+        json!({"type":"thinking","text":"Check the build first."}),
+        json!({"type":"message","text":"Checking the project."}),
+    ];
+    for (index, (name, kind, input, ok, summary)) in [
+        (
+            "Bash",
+            "command",
+            json!({"command":"cargo check"}),
+            true,
+            "Build passed",
+        ),
+        (
+            "Edit",
+            "file_edit",
+            json!({"file_path":"src/lib.rs","old_string":"old","new_string":"new"}),
+            true,
+            "Updated",
+        ),
+        (
+            "WebFetch",
+            "web",
+            json!({"url":"https://example.org","prompt":"Read overview"}),
+            false,
+            "Unavailable",
+        ),
+        ("TodoWrite", "todo", json!({"todos":[]}), true, "Cleared"),
+        (
+            "mcp__docs__lookup",
+            "mcp",
+            json!({"query":"parse"}),
+            true,
+            "Found docs",
+        ),
+        (
+            "Read",
+            "other",
+            json!({"file_path":"README.md"}),
+            true,
+            "Usage",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("toolu_{}", index + 1);
+        expected.push(
+            json!({"type":"tool_call","id":id,"kind":kind,"title":name,"detail":input.to_string()}),
+        );
+        expected.push(json!({"type":"tool_result","id":id,"ok":ok,"summary":summary}));
+    }
+    expected.extend([
+        json!({"type":"message","text":"Checks complete."}),
+        json!({"type":"turn","turn":1,"state":"completed"}),
+    ]);
+    assert_eq!(events, expected);
+}
+
+#[test]
+fn claude_numbers_consecutive_results() {
+    let (_, events) = replay(
+        &ClaudeAdapter,
+        r#"{"type":"result","result":"First answer"}
+{"type":"result","result":"Second answer"}"#,
+    );
+    assert_eq!(
+        events,
+        [
+            json!({"type":"message","text":"First answer"}),
+            json!({"type":"turn","turn":1,"state":"completed"}),
+            json!({"type":"message","text":"Second answer"}),
+            json!({"type":"turn","turn":2,"state":"completed"}),
+        ]
+    );
+}
+
+#[test]
+fn claude_nested_events_do_not_finish_or_redirect_the_active_session() {
+    let (state, events) = replay(
+        &ClaudeAdapter,
+        r#"{"type":"assistant","parent_tool_use_id":"task-1","session_id":"child"}
+{"type":"system","subtype":"init","session_id":"parent"}
+{"type":"result","session_id":"child","parent_tool_use_id":"task-1","is_error":true,"result":"nested failure"}
+{"type":"system","subtype":"hook_progress","session_id":""}"#,
+    );
+    assert_eq!(state.session_id.as_deref(), Some("parent"));
+    assert_eq!(state.turn_no, 0);
+    assert!(!state.is_error);
+    assert!(state.last_message.is_none());
+    assert_eq!(events, [json!({"type":"log","text":"0 tools"})]);
+}
+
+#[test]
+fn codex_exec_events() {
+    let (state, events) = replay(&CodexAdapter, include_str!("fixtures/codex-exec.jsonl"));
+    assert_eq!(state.session_id.as_deref(), Some(FIXTURE_SESSION));
+    assert_eq!(state.last_message.as_deref(), Some("One test failed."));
+    assert!(!state.is_error);
+    assert_eq!(
+        json!(events),
+        json!([
+            {"type":"turn","turn":1,"state":"started"},
+            {"type":"thinking","text":"Inspect the checkout."},
+            {"type":"tool_call","id":"i2","kind":"todo","title":"plan","detail":"[{\"completed\":false,\"text\":\"Check build\"}]"},
+            {"type":"tool_call","id":"i3","kind":"command","title":"cargo check","detail":""},
+            {"type":"tool_result","id":"i3","ok":true,"summary":"Finished"},
+            {"type":"tool_call","id":"i4","kind":"mcp","title":"docs.lookup","detail":"{\"query\":\"parse\"}"},
+            {"type":"tool_result","id":"i4","ok":false,"summary":"Offline"},
+            {"type":"tool_call","id":"i5","kind":"web","title":"web search","detail":"Rust parser"},
+            {"type":"tool_call","id":"i6","kind":"command","title":"cargo test","detail":""},
+            {"type":"tool_result","id":"i6","ok":false,"summary":"Test failed"},
+            {"type":"file_change","path":"src/lib.rs","change":"update"},
+            {"type":"file_change","path":"tests/parser.rs","change":"add"},
+            {"type":"message","text":"One test failed."}
+        ])
+    );
+}
+
+#[test]
+fn simple_cli_events_preserve_adapter_specific_report_fields() {
+    use ext_models_mcp::harness::{custom, trae::TraeAdapter, zcode::ZCodeAdapter};
+    let custom = custom::load_from_path(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("harnesses.example.json"),
+    )
+    .remove(0);
+    let mut expected = vec![
+        json!({"type":"log","text":"Connecting to workspace"}),
+        json!({"type":"log","text":"trae-default"}),
+    ];
+    for text in [
+        "Inspecting files.",
+        "Checking dependencies.",
+        "Reading parser.",
+        "Reviewing callers.",
+        "Checking inputs.",
+        "Tracing output.",
+        "Checking tests.",
+        "Reviewing errors.",
+        "Comparing results.",
+        "Checking formatting.",
+        "Preparing summary.",
+        "Review complete.",
+    ] {
+        expected.push(json!({"type":"message","text":text}));
+    }
+    for (adapter, session, last_message) in [
+        (
+            &TraeAdapter as &dyn HarnessAdapter,
+            Some(FIXTURE_SESSION),
+            Some("Completed review."),
+        ),
+        (
+            &ZCodeAdapter,
+            Some(FIXTURE_SESSION),
+            Some("Completed review."),
+        ),
+        (&custom, None, None),
+    ] {
+        let (state, events) = replay(adapter, include_str!("fixtures/trae.jsonl"));
+        let mut expected = expected.clone();
+        if let Some(reply) = last_message {
+            expected.push(json!({"type":"message","text":reply}));
+        }
+        assert_eq!(events, expected, "{}", adapter.id());
+        assert_eq!(state.session_id.as_deref(), session);
+        assert_eq!(state.last_message.as_deref(), last_message);
+        assert!(!state.is_error);
+    }
 }

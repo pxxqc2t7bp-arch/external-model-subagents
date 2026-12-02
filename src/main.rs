@@ -2,13 +2,15 @@
 //! - `ext-models-mcp [mcp]`         : Run heap-bounded stdio MCP server (default)
 //! - `ext-models-mcp status ...`    : Print discovered harnesses, providers, models, MCPs, and heap usage
 //! - `ext-models-mcp run ...`       : Direct headless CLI runner (ideal for async background jobs)
+//! - `ext-models watch <call_id>`   : Replay and follow a target's event journal
 
 use ext_models_mcp::alloc_cap;
+use ext_models_mcp::events::follow_events;
 use ext_models_mcp::harness::{build_status_report, execute_dispatch};
 use ext_models_mcp::mcp_server::serve_stdio;
 use serde_json::{json, Map, Value};
 use std::env;
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process;
 use std::sync::atomic::AtomicBool;
@@ -22,6 +24,7 @@ fn main() {
         None | Some("mcp") => serve_stdio(),
         Some("status") => cmd_status(&args[1..]),
         Some("run") => cmd_run(&args[1..]),
+        Some("watch") => cmd_watch(&args[1..]),
         Some("-h") | Some("--help") | Some("help") => {
             print_help();
             0
@@ -36,6 +39,61 @@ fn main() {
         }
     };
     process::exit(code);
+}
+
+fn cmd_watch(args: &[String]) -> i32 {
+    let [call_id] = args else {
+        eprintln!("Usage: ext-models watch <call_id>");
+        return 2;
+    };
+    if matches!(call_id.as_str(), "--help" | "-h") {
+        println!("Usage: ext-models watch <call_id>");
+        return 0;
+    }
+    let mut out = io::stdout().lock();
+    match follow_events(call_id, |event| write_event(&mut out, event)) {
+        Ok(()) => 0,
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => 0,
+        Err(err) => {
+            eprintln!("Cannot watch {call_id:?}: {err}");
+            1
+        }
+    }
+}
+
+fn write_event(out: &mut impl Write, event: &Value) -> io::Result<()> {
+    let field = |key: &str| event[key].as_str().unwrap_or("");
+    let kind = field("type");
+    let mut detail = match kind {
+        "started" | "transport" => ["harness", "model", "mode", "transport", "steering"]
+            .into_iter()
+            .filter_map(|key| event[key].as_str().map(|value| format!("{key}={value}")))
+            .collect::<Vec<_>>()
+            .join(" "),
+        "thinking" | "message" | "log" => field("text").into(),
+        "tool_call" => format!(
+            "{} [{}] {} {}",
+            field("id"),
+            field("kind"),
+            field("title"),
+            field("detail")
+        ),
+        "tool_result" => format!(
+            "{} {} {}",
+            field("id"),
+            if event["ok"] == true { "ok" } else { "failed" },
+            field("summary")
+        ),
+        "file_change" => format!("{} {}", field("change"), field("path")),
+        "steer" => format!("{} {}", field("delivery"), field("text")),
+        "turn" => format!("{} {}", event["turn"], field("state")),
+        "status" => format!("{} ({}ms)", field("state"), event["duration_ms"]),
+        _ => event.to_string(),
+    };
+    detail.retain(|c| !c.is_control() || matches!(c, '\n' | '\t'));
+    let ms = event["t"].as_u64().unwrap_or_default();
+    writeln!(out, "[{ms}ms] {kind} {}", detail.trim_end())?;
+    out.flush()
 }
 
 fn cmd_status(args: &[String]) -> i32 {
@@ -171,7 +229,11 @@ fn cmd_run(args: &[String]) -> i32 {
     let cancel = Arc::new(AtomicBool::new(false));
     let (is_err, out) = execute_dispatch(&Value::Object(obj), cancel);
     println!("{out}");
-    if is_err { 1 } else { 0 }
+    if is_err {
+        1
+    } else {
+        0
+    }
 }
 
 fn print_help() {
@@ -180,7 +242,8 @@ fn print_help() {
          USAGE:\n  \
            ext-models-mcp [mcp]                       Start stdio MCP server\n  \
            ext-models-mcp status [--probe] [--cwd D]  Inspect harnesses, providers, models & heap\n  \
-           ext-models-mcp run [OPTIONS] [PROMPT|-]    Run a task directly (reads stdin if '-')\n\n\
+           ext-models-mcp run [OPTIONS] [PROMPT|-]    Run a task directly (reads stdin if '-')\n  \
+           ext-models watch <call_id>                 Follow a target's transcript until it ends\n\n\
          RUN OPTIONS:\n  \
            -H, --harness <codex|claude|trae|zcode|auto>\n  \
            -P, --provider <id>       Provider override (e.g. 'openai' vs 'litellm')\n  \

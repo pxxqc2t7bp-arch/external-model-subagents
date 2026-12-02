@@ -5,7 +5,7 @@ use crate::harness::discovery::bins;
 use crate::harness::{
     CapabilityMode, HarnessAdapter, ParseState, ProjectRulesMode, RunRequest, WorkMode,
 };
-use crate::sandbox::CommandSpec;
+use crate::sandbox::{CommandSpec, Stdin};
 use serde_json::Value;
 use std::path::Path;
 
@@ -89,7 +89,7 @@ impl HarnessAdapter for TraeAdapter {
             args,
             envs: Vec::new(),
             env_remove: Vec::new(),
-            stdin_data: None,
+            stdin: Stdin::Closed,
             cwd: req.cwd.clone(),
             output_file: None,
         })
@@ -117,13 +117,16 @@ impl HarnessAdapter for TraeAdapter {
 
     fn on_stdout_line(&self, line: &str, state: &mut ParseState) {
         let trimmed = line.trim();
-        if !trimmed.starts_with('{') {
+        let Some(v) = state.parse_simple_line(trimmed) else {
+            if !trimmed.starts_with('{') {
+                state.raw_tail.push_line(trimmed);
+            }
+            return;
+        };
+        if !v.is_object() {
             state.raw_tail.push_line(trimmed);
             return;
         }
-        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
-            return;
-        };
         if let Some(sid) = v.get("session_id").and_then(Value::as_str) {
             state.session_id = Some(sid.to_string());
         }
@@ -145,7 +148,7 @@ impl HarnessAdapter for TraeAdapter {
                 state.is_error = true;
             }
             if let Some(res) = v.get("result").and_then(Value::as_str) {
-                state.last_message = Some(res.to_string());
+                state.record_result(res);
             }
         }
     }

@@ -3,7 +3,7 @@
 
 use crate::harness::discovery::{find_binary, home_dir};
 use crate::harness::{HarnessAdapter, ParseState, RunRequest, WorkMode};
-use crate::sandbox::CommandSpec;
+use crate::sandbox::{CommandSpec, Stdin};
 use serde_json::Value;
 use std::env;
 use std::fs;
@@ -137,13 +137,13 @@ impl HarnessAdapter for CustomCliAdapter {
             }
         }
 
-        let stdin_data = if self.prompt_via_stdin && !used_prompt_placeholder {
-            Some(prompt)
+        let stdin = if self.prompt_via_stdin && !used_prompt_placeholder {
+            Stdin::Once(prompt)
         } else {
             if !used_prompt_placeholder {
                 args.push(prompt);
             }
-            None
+            Stdin::Closed
         };
 
         Ok(CommandSpec {
@@ -151,22 +151,22 @@ impl HarnessAdapter for CustomCliAdapter {
             args,
             envs: Vec::new(),
             env_remove: Vec::new(),
-            stdin_data,
+            stdin,
             cwd: req.cwd.clone(),
             output_file: None,
         })
     }
 
     fn on_stdout_line(&self, line: &str, state: &mut ParseState) {
-        if let Some(ref field) = self.json_result_field {
-            let trimmed = line.trim();
-            if trimmed.starts_with('{') {
-                if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-                    if let Some(txt) = v.get(field).and_then(Value::as_str) {
-                        state.last_message = Some(txt.to_string());
-                        return;
-                    }
-                }
+        if let Some(v) = state.parse_simple_line(line.trim()) {
+            if let Some(text) = self
+                .json_result_field
+                .as_ref()
+                .and_then(|field| v.get(field))
+                .and_then(Value::as_str)
+            {
+                state.record_result(text);
+                return;
             }
         }
         state.raw_tail.push_line(line);
@@ -175,6 +175,11 @@ impl HarnessAdapter for CustomCliAdapter {
 
 fn str_vec(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
         .unwrap_or_default()
 }

@@ -38,3 +38,12 @@ Users often run official subscriptions alongside custom Model Gateways (LiteLLM,
 - **Briefing rule**: Send **goal + relative file paths + constraints + verification command**—never paste hundreds of lines of source code that the worker can read itself.
 - **Zero-copy handoff**: Every `dispatch` header returns `id=c...`. When chaining Agent A -> Agent B (e.g., implementer -> reviewer), pass `handoff_from: "c..."` plus a 1-sentence instruction so the Rust hub pipes the full artifact locally at **0 Master token copy cost**.
 - **Long async tasks (> 5 min)**: Run `"$HOME/.gemini/config/plugins/external-model-subagents/bin/ext-models-mcp" run --cwd "<dir>" -H <harness> -m <model> - <<'EOF'` via `run_command` in the background (`WaitMsBeforeAsync: 1000`) and wait for native task completion notification.
+
+## 5. Observe, steer and cancel a running target
+
+In Antigravity, call `dispatch` once with the desired `targets`. For a three-way review, use `[{"harness":"codex"},{"harness":"claude"},{"harness":"zcode"}]` after checking availability with `status`. ZCode 0.18 requires the dispatch-wide `keep_session: true` for fresh runs. An installed Trae CLI can also serve as a target. A host that negotiates MCP Apps displays the run view in the conversation. Select a target tab to inspect its call ID, replies, tool calls, file changes and status.
+
+- Enter an instruction in the selected target's composer. **发送** or Enter submits it, and Shift+Enter adds a line. **实时引导** targets the current Claude Code session or Codex app-server turn. **本轮结束后发送** queues the instruction for the next turn. Read the delivery event in the timeline before treating a queued instruction as applied.
+- Codex app-server starts work with `turn/start`, sends active-turn input with `turn/steer` and automatically confirms mounted MCP tool calls. A failed handshake or missing protocol method can switch the target to `codex exec`. Check its delivery mode after a transport change.
+- To end one target, select its tab, click ✕ and confirm **确认取消**. Continue watching the other targets independently. Once a target finishes, its footer can send the reply into the conversation or update the main agent's context.
+- To watch the same transcript in a terminal, run `ext-models watch <call_id>` with the plugin's `bin` directory on PATH. The ID appears in the target header and as `id=` in the final report. Watch shows events from the beginning, follows live appends and exits on the terminal status. Ctrl+C detaches. For the underlying JSONL file, read the report's `transcript=` path.

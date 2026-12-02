@@ -1,0 +1,854 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>子代理运行记录</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    /* Antigravity's Jetski workbench tokens, then MCP host colors and the bundled Modern themes. */
+    --editor: var(--vscode-editor-background, var(--color-background-primary, light-dark(#fff, #1f1f1f)));
+    --chrome: var(--vscode-sideBar-background, var(--color-background-secondary, light-dark(#f8f8f8, #181818)));
+    --ink: var(--vscode-foreground, var(--color-text-primary, light-dark(#3b3b3b, #ccc)));
+    --muted: var(--vscode-descriptionForeground, var(--color-text-secondary, light-dark(#656565, #a2a2a2)));
+    --line: var(--vscode-panel-border, var(--color-border-secondary, light-dark(#e5e5e5, #2b2b2b)));
+    --field: var(--vscode-input-background, var(--color-background-primary, light-dark(#fff, #313131)));
+    --field-edge: var(--vscode-input-border, var(--color-border-primary, light-dark(#cecece, #454545)));
+    --primary: var(--vscode-button-background, var(--color-background-inverse, light-dark(#005fb8, #0078d4)));
+    --on-primary: var(--vscode-button-foreground, var(--color-text-inverse, #fff));
+    --accent: var(--vscode-textLink-foreground, var(--color-text-info, light-dark(#005fb8, #4daafc)));
+    --focus: var(--vscode-focusBorder, var(--color-ring-info, var(--accent)));
+    --success: var(--vscode-testing-iconPassed, var(--color-text-success, light-dark(#247346, #89c799)));
+    --danger: var(--vscode-errorForeground, var(--color-text-danger, light-dark(#ac302a, #f48780)));
+    --hover: var(--vscode-list-hoverBackground, color-mix(in srgb, var(--ink) 6%, var(--editor)));
+    --tint: color-mix(in srgb, var(--accent) 8%, var(--editor));
+    --mono: var(--vscode-editor-font-family, var(--font-mono, ui-monospace, "SFMono-Regular", Consolas, monospace));
+    --gutter: clamp(12px, 3vw, 32px);
+    font: var(--vscode-font-size, 13px)/1.5 var(--vscode-font-family, var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif));
+    background: var(--editor);
+    color: var(--ink);
+  }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+  button, textarea { font: inherit; color: inherit; }
+  button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid transparent; border-radius: 4px; background: transparent; padding: 4px 9px; cursor: pointer; }
+  button:enabled:hover, summary:hover { background-color: var(--hover); }
+  button:enabled:active { filter: brightness(.9); }
+  button:disabled { color: var(--muted); opacity: .55; cursor: default; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+  .glyph { width: 16px; height: 16px; display: inline-block; flex: none; vertical-align: middle; fill: none; stroke: currentColor; stroke-width: 1.55; stroke-linecap: round; stroke-linejoin: round; }
+  .measure { width: 100%; max-width: 960px; margin-inline: auto; padding-inline: var(--gutter); }
+  .workbench { flex: none; display: flex; align-items: stretch; gap: 6px; min-height: 36px; padding-inline: 12px 8px; border-bottom: 1px solid var(--line); background: var(--chrome); }
+  .view-name, .controls, .meter, .identity, .meta, .section-heading, .composer-tools, .delivery, #handoff { display: flex; align-items: center; }
+  .view-name { gap: 7px; margin-inline-end: 8px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .view-name .glyph { color: var(--muted); }
+  .icon-button { padding: 0; width: 26px; height: 26px; color: var(--muted); }
+  #expand { align-self: center; margin-inline-start: auto; }
+  #tabs { display: flex; overflow-x: auto; scrollbar-width: thin; }
+  #tabs button { gap: 7px; flex: none; min-height: 35px; border: 0; border-inline-start: 1px solid var(--line); border-radius: 0; padding: 0 13px; color: var(--muted); font-size: 12px; }
+  #tabs button:last-child { border-inline-end: 1px solid var(--line); }
+  #tabs [aria-selected="true"] { background: var(--vscode-tab-activeBackground, var(--editor)); color: var(--vscode-tab-activeForeground, var(--ink)); box-shadow: inset 0 2px var(--vscode-tab-activeBorderTop, var(--color-border-info, var(--primary))); }
+  #tabs .glyph { width: 13px; height: 13px; }
+  .tab-harness { color: var(--muted); font: 11px var(--mono); max-width: 12ch; overflow: hidden; text-overflow: ellipsis; }
+  .tab-harness:empty { display: none; }
+  .overview { flex: none; border-bottom: 1px solid var(--line); }
+  .overview-inner { display: flex; align-items: center; gap: 12px; padding-block: 15px; }
+  .identity { flex: 1; min-width: 0; gap: 10px; }
+  .agent-mark { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border: 1px solid color-mix(in srgb, var(--accent) 23%, var(--editor)); border-radius: 8px; color: var(--accent); background: var(--tint); }
+  .agent-mark .glyph { width: 21px; height: 21px; }
+  .identity-copy { min-width: 0; }
+  h1 { margin: 0; font-size: 1.24rem; font-weight: 600; letter-spacing: -.02em; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta { flex-wrap: wrap; gap: 1px 7px; margin-top: 2px; color: var(--muted); font: 11px/1.5 var(--mono); }
+  #harness { color: var(--ink); }
+  #harness, #model { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #model:not(:empty)::before { content: "/"; margin-inline-end: 7px; color: var(--muted); }
+  #call-id { min-width: 0; overflow-wrap: anywhere; user-select: all; }
+  #call-id:not(:empty) { border-inline-start: 1px solid var(--line); padding-inline-start: 7px; }
+  .controls { flex: none; gap: 9px; }
+  .meter { gap: 9px; color: var(--muted); }
+  #state { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-size: 12px; }
+  #state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  [data-tone="active"] { color: var(--accent); }
+  [data-tone="success"] { color: var(--success); }
+  [data-tone="error"] { color: var(--danger); }
+  .duration { display: flex; align-items: center; gap: 4px; font: 11px/1.5 var(--mono); font-variant-numeric: tabular-nums; }
+  .duration .glyph { width: 13px; height: 13px; }
+  #cancel { border: 1px solid var(--field-edge); }
+  #cancel:enabled:hover, #confirm-yes { color: var(--danger); }
+  #confirm { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; padding-block-end: 10px; font-size: 12px; }
+  #confirm span { margin-inline-end: 4px; }
+  #confirm button, #handoff button { border-color: var(--field-edge); }
+  .section-heading { flex: none; gap: 7px; padding-block: 11px 6px; }
+  .section-heading h2 { font-size: 12px; font-weight: 600; margin: 0; }
+  #count { color: var(--muted); font: 10px/15px var(--mono); background: var(--chrome); border: 1px solid var(--line); border-radius: 5px; padding-inline: 5px; }
+  main { position: relative; flex: 1; min-height: 0; }
+  .transcript, #waiting { height: 100%; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .transcript:focus-visible { outline-offset: -2px; }
+  .transcript > [role="log"] { padding-block: 4px 10px; }
+  #waiting { padding-block: 12px; color: var(--muted); }
+  #report, .guide, pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  #report:not(:empty) { margin-block-start: 10px; color: var(--ink); }
+  .entry { display: grid; grid-template-columns: 37px 18px minmax(0, 1fr); column-gap: 9px; position: relative; align-items: start; }
+  .clock { color: var(--muted); font: 10px/20px var(--mono); font-variant-numeric: tabular-nums; padding-block: 4px; }
+  .track { align-self: stretch; display: flex; justify-content: center; position: relative; color: var(--muted); }
+  .entry:not(:last-child) .track::before { content: ""; position: absolute; width: 1px; background: var(--line); top: 17px; bottom: -6px; }
+  .track .glyph { position: relative; background: var(--editor); width: 16px; height: 20px; margin-top: 4px; padding-block: 2px; }
+  .entry-body { min-width: 0; padding: 4px 0 6px; line-height: 20px; overflow-wrap: anywhere; }
+  .caption { font-size: 12px; font-weight: 550; }
+  .compact .entry-body { display: flex; flex-wrap: wrap; gap: 0 9px; align-items: baseline; }
+  .compact .entry-body > code { color: var(--muted); }
+  .turn .caption, .log .caption { color: var(--muted); }
+  .turn .entry-body { display: flex; align-items: center; gap: 10px; }
+  .turn .entry-body::after { content: ""; height: 1px; width: 35px; background: var(--line); }
+  .reply .track, .steer .track { color: var(--accent); }
+  .entry.end .track { color: inherit; }
+  .reply .entry-body, .steer .entry-body, .tools .entry-body { padding-bottom: 11px; }
+  details > summary { display: flex; align-items: center; gap: 7px; width: fit-content; max-width: 100%; padding-inline: 3px 6px; margin-inline-start: -3px; border-radius: 4px; cursor: pointer; font-size: 12px; color: var(--muted); list-style: none; }
+  summary::-webkit-details-marker { display: none; }
+  summary::before { content: ""; width: 5px; height: 5px; flex: none; border: solid currentColor; border-width: 1.4px 1.4px 0 0; transform: rotate(45deg); }
+  details[open] > summary::before { transform: rotate(135deg); }
+  .tools details { overflow: hidden; border: 1px solid var(--line); border-radius: 6px; background: var(--chrome); }
+  .tools summary { width: 100%; margin: 0; padding: 5px 10px; gap: 9px; color: var(--ink); }
+  .tool-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+  .step-count { margin-inline-start: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
+  .step { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; align-items: baseline; padding: 7px 10px; border-top: 1px solid var(--line); }
+  .step > code { grid-column: 1; grid-row: 1; }
+  .step-result { grid-column: 2; grid-row: 1; color: var(--success); font-size: 11px; }
+  .step-result.failed { color: var(--danger); }
+  .step pre { grid-column: 1 / -1; color: var(--muted); }
+  code, pre { font: 12px/1.55 var(--mono); }
+  pre { margin: 0; }
+  .log pre { min-width: 0; color: var(--muted); }
+  .prose { line-height: 1.65; }
+  .prose p, .prose ul, .prose ol { margin: 6px 0; }
+  .prose > :first-child { margin-top: 2px; }
+  .prose > :last-child { margin-bottom: 0; }
+  .prose ul, .prose ol { padding-inline-start: 1.55em; }
+  .prose :not(pre) > code { padding: 1px 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--chrome); }
+  .prose pre { margin: 5px 0; padding: 8px 11px; border: 1px solid var(--line); border-radius: 5px; background: var(--chrome); }
+  .guide { margin-top: 3px; padding: 6px 10px; border-inline-start: 2px solid var(--accent); border-radius: 0 4px 4px 0; background: var(--tint); }
+  #new { position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); background: var(--editor); color: var(--accent); border-color: var(--field-edge); border-radius: 15px; box-shadow: 0 2px 6px #0002; white-space: nowrap; }
+  footer { flex: none; border-top: 1px solid var(--line); background: var(--chrome); }
+  .footer-inner { padding-block: 10px; }
+  #connection, #notice { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  #connection:not(:empty), #notice:not(:empty) { margin-bottom: 5px; }
+  #composer { padding: 7px 8px 5px 10px; background: var(--field); border: 1px solid var(--field-edge); border-radius: 8px; }
+  #composer:focus-within { border-color: var(--focus); }
+  textarea { display: block; width: 100%; resize: none; min-height: 23px; padding: 1px 0; border: 0; outline: 0; background: transparent; line-height: 20px; }
+  textarea:focus-visible { outline: 0; }
+  textarea::placeholder { opacity: 1; color: var(--muted); }
+  .composer-tools { gap: 8px; margin-top: 3px; }
+  .delivery { gap: 5px; color: var(--muted); font-size: 11px; }
+  .delivery .glyph { width: 13px; height: 13px; }
+  .shortcut { margin-inline-start: auto; color: var(--muted); font-size: 10px; }
+  #send { width: 26px; height: 26px; padding: 0; background: var(--primary); color: var(--on-primary); border-radius: 50%; }
+  #send:enabled:hover { background: var(--vscode-button-hoverBackground, color-mix(in srgb, var(--primary) 88%, var(--ink))); }
+  #send:disabled { color: var(--muted); background: var(--hover); opacity: .7; }
+  #handoff { flex-wrap: wrap; gap: 7px; }
+  #handoff button { background: var(--editor); font-size: 12px; }
+  #handoff button:hover { background: var(--hover); }
+  #handoff .glyph { width: 14px; height: 14px; }
+  @media (max-width: 560px) {
+    .workbench { flex-wrap: wrap; align-items: center; gap: 0; }
+    .view-name { min-height: 32px; }
+    #tabs { order: 1; width: calc(100% + 20px); flex: none; margin-inline: -12px -8px; border-top: 1px solid var(--line); }
+    #tabs button { min-height: 30px; }
+    .overview-inner { gap: 6px; padding-block: 10px; }
+    .meter { flex-direction: column; align-items: end; gap: 1px; }
+    .controls { gap: 6px; }
+    .entry { grid-template-columns: 30px 16px minmax(0, 1fr); column-gap: 6px; }
+    .agent-mark { width: 30px; height: 30px; }
+    .section-heading { padding-block: 7px 4px; }
+  }
+  @media (max-width: 360px) {
+    .agent-mark { display: none; }
+    .shortcut { visibility: hidden; }
+    .tool-preview { display: none; }
+  }
+  @media (forced-colors: active) {
+    #tabs [aria-selected="true"] { border-top: 2px solid Highlight; }
+    #composer:focus-within { outline: 2px solid Highlight; }
+    #state::before { background: CanvasText; }
+  }
+</style>
+</head>
+<body>
+<header class="workbench">
+  <div class="view-name"><span data-icon="panel"></span>子代理运行记录</div>
+  <nav id="tabs" role="tablist" aria-label="运行目标" hidden></nav>
+  <button class="icon-button" id="expand" aria-label="在侧边栏打开" title="在侧边栏打开"><span data-icon="sidebar"></span></button>
+</header>
+<section class="overview" aria-labelledby="task">
+  <div class="overview-inner measure">
+    <div class="identity">
+      <span class="agent-mark"><span data-icon="agent"></span></span>
+      <div class="identity-copy">
+        <h1 id="task">子代理调度</h1>
+        <div class="meta"><span id="harness"></span><span id="model"></span><span id="call-id" title="调用 ID"></span></div>
+      </div>
+    </div>
+    <div class="controls">
+      <div class="meter">
+        <span id="state">等待连接</span>
+        <span class="duration" title="已用时间"><span data-icon="clock"></span><span id="elapsed" aria-label="已用时间">--:--</span></span>
+      </div>
+      <button class="icon-button" id="cancel" aria-label="取消当前目标" title="取消当前目标" disabled><span data-icon="cross"></span></button>
+    </div>
+  </div>
+  <div id="confirm" class="measure" role="group" aria-label="确认取消" hidden>
+    <span>取消当前目标的运行？</span><button id="confirm-no">继续运行</button><button id="confirm-yes">确认取消</button>
+  </div>
+</section>
+<div class="section-heading measure"><h2 id="timeline-title">事件时间线</h2><span id="count" title="时间线条目数" hidden></span></div>
+<main id="timeline" aria-labelledby="timeline-title">
+  <div id="waiting" class="measure"><span id="waiting-text" role="status">正在连接主机…</span><div id="report"></div></div>
+  <button id="new" hidden><span data-icon="down"></span>新消息</button>
+</main>
+<footer>
+  <div class="footer-inner measure">
+    <div id="connection" role="status"></div><div id="notice" role="status"></div>
+    <form id="composer">
+      <textarea id="draft" rows="1" aria-label="引导子代理" title="Enter 发送，Shift+Enter 换行" placeholder="等待目标连接…" disabled></textarea>
+      <div class="composer-tools">
+        <span class="delivery"><span data-icon="route"></span><span id="delivery">等待连接</span></span>
+        <span class="shortcut" aria-hidden="true">Shift + Enter 换行</span>
+        <button id="send" type="submit" aria-label="发送" title="发送（Enter）" disabled><span data-icon="up"></span></button>
+      </div>
+    </form>
+    <div id="handoff" hidden>
+      <button id="to-chat"><span data-icon="reply"></span>发送到主对话</button>
+      <button id="to-context"><span data-icon="context"></span>更新主代理上下文</button>
+    </div>
+  </div>
+</footer>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+};
+// Local, fixed line icons. Host messages only supply text to the renderers.
+const glyphs = {
+  panel: 'M2 3h12v10H2z M2 6h12 M5 6v7',
+  sidebar: 'M2 3h12v10H2z M10 3v10 M4 8h4 M6 6l2 2-2 2',
+  agent: 'M8 1.5l5.5 3.2v6.6L8 14.5l-5.5-3.2V4.7z M2.7 4.8L8 8l5.3-3.2 M8 8v6.2',
+  clock: 'M14 8a6 6 0 1 1-12 0 6 6 0 0 1 12 0z M8 4v4l2.5 1.5',
+  stop: 'M4.5 4.5h7v7h-7z',
+  up: 'M8 12.5v-9 M4 7.5l4-4 4 4',
+  down: 'M8 3.5v9 M4 8.5l4 4 4-4',
+  route: 'M4 2v7a3 3 0 0 0 3 3h5 M9 9l3 3-3 3',
+  reply: 'M3 2.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-4 3v-3H2v-7a1 1 0 0 1 1-1z',
+  context: 'M5 2h8v9 M2 5h8v9H2z M4.5 8h3 M4.5 10.5h3',
+  target: 'M2.5 2.5h11v11h-11z M5 6l2 2-2 2 M8.5 10H11',
+  start: 'M4.5 2.5L13 8l-8.5 5.5z',
+  turn: 'M11 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
+  thinking: 'M3.3 11.5a3 3 0 0 1-.1-5.8 4 4 0 0 1 7.6-1 3.5 3.5 0 0 1 .3 6.8H6 M4 13.5h.1',
+  tools: 'M5.5 4L2 8l3.5 4 M10.5 4L14 8l-3.5 4 M9 3l-2 10',
+  file: 'M3.5 1.5h5l4 4v9h-9z M8.5 2v4h3.5 M6 9h4 M6 11.5h3',
+  log: 'M2 3h12v10H2z M4.5 6l2 2-2 2 M8.5 10h3',
+  check: 'M2.5 8l3.5 3.5L13.5 4',
+  cross: 'M4 4l8 8 M12 4l-8 8'
+};
+function icon(name) {
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNS, 'svg');
+  svg.setAttribute('class', 'glyph');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const path = document.createElementNS(svgNS, 'path');
+  path.setAttribute('d', glyphs[name]);
+  svg.append(path);
+  return svg;
+}
+for (const slot of document.querySelectorAll('[data-icon]')) slot.replaceWith(icon(slot.dataset.icon));
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const states = {running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消', timeout: '已超时'};
+const modes = {live: '实时引导', next_turn: '本轮结束后发送', none: '只读记录'};
+const runs = new Map();
+let active, dispatchArgs, initialized = false, attaching = false, cancelled = false;
+let dispatchReport = '', attachExpired = false;
+
+// The only transport is the embedding window. Request IDs correlate concurrent target polls.
+let nextId = 1;
+const pending = new Map();
+function post(payload) {
+  window.parent.postMessage({jsonrpc: '2.0', ...payload}, '*');
+}
+function request(method, params, timeout = 30000) {
+  return new Promise((resolve, reject) => {
+    const id = nextId++;
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error('主机响应超时'));
+    }, timeout);
+    pending.set(id, {resolve, reject, timer});
+    post({id, method, params});
+  });
+}
+async function callTool(name, args, timeout) {
+  const result = await request('tools/call', {name, arguments: args}, timeout);
+  const data = result?.structuredContent;
+  if (!data || result.isError || data.ok === false) {
+    throw new Error(data?.reason || result?.content?.[0]?.text || '工具响应无效');
+  }
+  return data;
+}
+let themeKeys = [];
+function applyHostTheme(context) {
+  const root = document.documentElement;
+  if (context.theme === 'dark' || context.theme === 'light') root.dataset.theme = context.theme;
+  const variables = context.styles?.variables ?? context.variables;
+  if (!variables || typeof variables !== 'object' || Array.isArray(variables)) return;
+  // Each supplied palette is a snapshot. Omitted colors fall back to the new theme.
+  for (const key of themeKeys) root.style.removeProperty(key);
+  themeKeys = [];
+  for (const [key, value] of Object.entries(variables)) {
+    if (/^--[\w-]+$/.test(key) && typeof value === 'string') {
+      root.style.setProperty(key, value);
+      themeKeys.push(key);
+    }
+  }
+}
+window.addEventListener('message', ({source, data}) => {
+  if (source !== window.parent || data?.jsonrpc !== '2.0') return;
+  if ('id' in data && !data.method) {
+    const waiter = pending.get(data.id);
+    if (!waiter) return;
+    clearTimeout(waiter.timer);
+    pending.delete(data.id);
+    if (data.error) waiter.reject(new Error(data.error.message || '主机请求失败'));
+    else waiter.resolve(data.result);
+    return;
+  }
+  if ('id' in data) return;
+  const params = data.params || {};
+  switch (data.method) {
+    case 'ui/notifications/host-context-changed':
+      applyHostTheme(params);
+      break;
+    case 'ui/notifications/tool-input':
+      if (!dispatchArgs && params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)) {
+        dispatchArgs = params.arguments;
+        attach();
+      }
+      break;
+    case 'ui/notifications/tool-result': {
+      const parts = (Array.isArray(params.content) ? params.content : []).filter(part => part?.type === 'text');
+      const structured = params.structuredContent;
+      dispatchReport = parts.map(part => part.text).join('\n\n') || (typeof structured?.text === 'string'
+        ? structured.text : structured ? JSON.stringify(structured, null, 2) : '');
+      if (!active) $('report').textContent = dispatchReport;
+      break;
+    }
+    case 'ui/notifications/tool-cancelled':
+      cancelled = true;
+      for (const run of runs.values()) {
+        if (!run.done) {
+          run.duration = elapsed(run);
+          if (run.status === 'running') run.status = 'cancelled';
+          run.done = true;
+          run.connection = '';
+        }
+      }
+      $('waiting-text').textContent = params.reason || '主机已取消此次调度。';
+      $('confirm').hidden = true;
+      refresh();
+      break;
+  }
+});
+async function initialize() {
+  try {
+    const result = await request('ui/initialize', {
+      protocolVersion: '2026-01-26',
+      appInfo: {name: 'ext-models-run', version: '1.0.0'},
+      appCapabilities: {availableDisplayModes: ['inline', 'side_panel']}
+    });
+    const context = result?.hostContext || {};
+    applyHostTheme(context);
+    post({method: 'ui/notifications/initialized', params: {}});
+    // Antigravity starts inline apps at 150px until they report their preferred height.
+    const bounds = context.containerDimensions;
+    if (context.displayMode === 'inline' && bounds?.height == null && Number.isFinite(bounds?.maxHeight)) {
+      const height = Math.min(520, bounds.maxHeight);
+      if (window.innerHeight < height) post({method: 'ui/notifications/size-changed', params: {height}});
+    }
+    initialized = true;
+    if (!cancelled) $('waiting-text').textContent = '等待调度参数…';
+    attach();
+  } catch (error) {
+    $('waiting-text').textContent = '连接主机失败：' + error.message;
+  }
+}
+
+// Escape all input first. Only the fixed markup below can introduce HTML elements.
+function markdown(source) {
+  const entities = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
+  const lines = String(source ?? '').replace(/[&<>"']/g, c => entities[c]).replace(/\r\n?/g, '\n').split('\n');
+  const html = [];
+  let paragraph = [], list = '', fence = '', code = [];
+  function inline(text) {
+    // Tokenize both delimiters so inline code stays literal inside bold spans as well.
+    const tokens = text.split(/(`[^`\n]+`|\*\*)/g);
+    let opening = -1;
+    for (let i = 0; i < tokens.length; i++) {
+      if (tokens[i].startsWith('`') && tokens[i].endsWith('`') && tokens[i].length > 1) {
+        tokens[i] = '<code>' + tokens[i].slice(1, -1) + '</code>';
+      } else if (tokens[i] === '**') {
+        if (opening < 0) opening = i;
+        else {
+          tokens[opening] = '<strong>';
+          tokens[i] = '</strong>';
+          opening = -1;
+        }
+      }
+    }
+    return tokens.join('');
+  }
+  function flush() {
+    if (paragraph.length) html.push('<p>' + inline(paragraph.join('\n')).replace(/\n/g, '<br>') + '</p>');
+    paragraph = [];
+    if (list) html.push('</' + list + '>');
+    list = '';
+  }
+  for (const line of lines) {
+    const marker = line.match(/^\s*(`{3,})(.*)$/);
+    if (fence) {
+      if (marker && marker[1].length >= fence.length && !marker[2].trim()) {
+        html.push('<pre><code>' + code.join('\n') + '</code></pre>');
+        fence = '';
+        code = [];
+      } else code.push(line);
+    } else if (marker) {
+      flush();
+      fence = marker[1];
+    } else if (!line.trim()) flush();
+    else {
+      const item = line.match(/^\s*([-*+]|\d+\.)\s+(.+)$/);
+      if (!item) {
+        if (list) flush();
+        paragraph.push(line);
+      } else {
+        const type = /\d/.test(item[1]) ? 'ol' : 'ul';
+        if (list !== type) { flush(); list = type; html.push('<' + list + '>'); }
+        html.push('<li>' + inline(item[2]) + '</li>');
+      }
+    }
+  }
+  flush();
+  if (fence) html.push('<pre><code>' + code.join('\n') + '</code></pre>');
+  return html.join('');
+}
+function prose(text) {
+  const body = el('div', 'prose');
+  body.innerHTML = markdown(text);
+  return body;
+}
+
+function time(ms) {
+  const seconds = Math.floor(Math.max(0, ms) / 1000);
+  return [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':');
+}
+function elapsed(run) {
+  return run.duration ?? (performance.now() - run.start);
+}
+function entry(run, event, label, symbol, style = '') {
+  const row = el('div', 'entry ' + style);
+  const track = el('span', 'track');
+  track.append(icon(symbol));
+  const body = el('div', 'entry-body');
+  if (label) body.append(el('div', 'caption', label));
+  row.append(el('span', 'clock', time(event.t)), track, body);
+  run.log.append(row);
+  return body;
+}
+function disclosure(body, label) {
+  const box = el('details');
+  box.append(el('summary', '', label));
+  body.append(box);
+  return box;
+}
+
+// A consecutive stretch of tool activity shares one disclosure, across poll pages.
+// IDs match parallel calls with their own results even if results arrive in reverse.
+function toolStep(run, event, isResult) {
+  if (!run.group) {
+    const box = disclosure(entry(run, event, '', 'tools', 'tools'), '工具调用');
+    const countLabel = el('span', 'step-count');
+    box.firstChild.append(el('code', 'tool-preview', event.title || event.id), countLabel);
+    run.group = {box, countLabel, count: 0, calls: new Map()};
+  }
+  const group = run.group;
+  let step = isResult && group.calls.get(event.id);
+  if (!step) {
+    step = el('div', 'step');
+    const title = event.title || event.id || '工具';
+    step.append(el('code', '', title));
+    if (event.detail && event.detail !== title) step.append(el('pre', '', event.detail));
+    group.box.append(step);
+    group.countLabel.textContent = ++group.count + ' 个步骤';
+  }
+  if (!isResult) {
+    group.calls.set(event.id, step);
+    return;
+  }
+  group.calls.delete(event.id);
+  step.append(el('div', event.ok ? 'step-result' : 'step-result failed', event.ok ? '成功' : '失败'));
+  if (event.summary) step.append(el('pre', '', event.summary));
+}
+
+const renderers = {
+  started(run, e) {
+    run.info = e;
+    if (run.tabHarness) run.tabHarness.textContent = e.harness;
+    const label = [e.harness, e.model, e.mode, e.transport].filter(Boolean).join(' · ');
+    entry(run, e, '启动', 'start', 'compact').append(el('code', '', label));
+  },
+  transport(run, e) {
+    Object.assign(run.info, {steering: e.steering, transport: e.transport});
+    entry(run, e, '运行方式', 'route', 'compact').append(el('code', '', e.transport));
+  },
+  thinking(run, e) {
+    disclosure(entry(run, e, '', 'thinking'), '思考过程').append(prose(e.text));
+  },
+  message(run, e) {
+    if (e.text?.trim()) run.lastMessage = e.text;
+    entry(run, e, '子代理回复', 'reply', 'reply').append(prose(e.text));
+  },
+  tool_call(run, e) { toolStep(run, e, false); },
+  tool_result(run, e) { toolStep(run, e, true); },
+  file_change(run, e) {
+    const change = {add: '新增文件', update: '修改文件', delete: '删除文件'}[e.change] || '文件变更';
+    entry(run, e, change, 'file', 'compact').append(el('code', '', e.path));
+  },
+  steer(run, e) {
+    const delivery = {live: '已注入', queued: '已排队', next_turn: '已交给下一轮', interrupt: '已中断并发送', undelivered: '未发送', unconfirmed: '未确认送达'}[e.delivery] || e.delivery;
+    entry(run, e, '用户引导 · ' + delivery, 'route', 'steer').append(el('div', 'guide', e.text));
+  },
+  turn(run, e) {
+    entry(run, e, '第 ' + e.turn + ' 轮' + (e.state === 'started' ? '开始' : '结束'), 'turn', 'turn');
+  },
+  log(run, e) {
+    entry(run, e, '日志', 'log', 'compact log').append(el('pre', '', e.text));
+  },
+  status(run, e) {
+    run.status = e.state;
+    if (e.state !== 'running') run.duration = e.duration_ms;
+    const symbol = {completed: 'check', failed: 'cross', cancelled: 'stop', timeout: 'clock'}[e.state] || 'turn';
+    const body = entry(run, e, states[e.state] || e.state, symbol, 'end');
+    body.parentElement.dataset.tone = stateTone(e.state);
+  }
+};
+
+function newRun(summary, index, multi) {
+  const targetNumber = /^Target #(\d+)$/.exec(summary.label);
+  const label = targetNumber ? '目标 ' + targetNumber[1] : summary.label || summary.call_id;
+  const targetPrompt = targetNumber && dispatchArgs.targets?.[Number(targetNumber[1]) - 1]?.prompt;
+  const task = [targetPrompt, dispatchArgs.prompt].find(value => typeof value === 'string' && value.trim()) || label;
+  const panel = el('section', 'transcript');
+  panel.id = 'target-' + index;
+  panel.tabIndex = 0;
+  panel.hidden = true;
+  const log = el('div', 'measure');
+  log.setAttribute('role', 'log');
+  log.setAttribute('aria-live', 'polite');
+  log.setAttribute('aria-label', label + '运行记录');
+  panel.append(log);
+  $('timeline').insertBefore(panel, $('new'));
+  const run = {
+    id: summary.call_id, label, task, panel, log, info: {}, status: summary.status, seq: 0,
+    start: performance.now(), done: false, follow: true, unread: false,
+    draft: '', notice: '', connection: '', cancelRequested: false
+  };
+  panel.addEventListener('scroll', () => {
+    if (active !== run) return;
+    run.follow = panel.scrollHeight - panel.clientHeight - panel.scrollTop < 24;
+    if (run.follow) {
+      run.unread = false;
+      $('new').hidden = true;
+    }
+  });
+  if (multi) {
+    const tab = el('button');
+    run.tabHarness = el('span', 'tab-harness');
+    tab.append(icon('target'), document.createTextNode(label), run.tabHarness);
+    tab.id = 'tab-' + index;
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-controls', panel.id);
+    tab.setAttribute('aria-selected', 'false');
+    tab.tabIndex = -1;
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', tab.id);
+    tab.onclick = () => select(run);
+    $('tabs').append(tab);
+    run.tab = tab;
+  }
+  runs.set(run.id, run);
+  return run;
+}
+function select(run) {
+  if (active === run) return;
+  if (active) {
+    active.panel.hidden = true;
+    if (active.tab) {
+      active.tab.tabIndex = -1;
+      active.tab.setAttribute('aria-selected', 'false');
+    }
+  }
+  active = run;
+  $('task').textContent = run.task;
+  $('task').title = run.task;
+  $('call-id').textContent = run.id;
+  run.panel.hidden = false;
+  if (run.tab) {
+    run.tab.tabIndex = 0;
+    run.tab.setAttribute('aria-selected', 'true');
+  }
+  if (run.follow) run.panel.scrollTop = run.panel.scrollHeight;
+  $('confirm').hidden = true;
+  $('draft').value = run.draft;
+  sizeDraft();
+  refresh();
+}
+$('tabs').addEventListener('keydown', event => {
+  const all = [...runs.values()];
+  let index = all.indexOf(active);
+  switch (event.key) {
+    case 'ArrowRight': index = (index + 1) % all.length; break;
+    case 'ArrowLeft': index = (index + all.length - 1) % all.length; break;
+    case 'Home': index = 0; break;
+    case 'End': index = all.length - 1; break;
+    default: return;
+  }
+  event.preventDefault();
+  select(all[index]);
+  all[index].tab.focus();
+});
+
+async function attach() {
+  if (!initialized || !dispatchArgs || attaching || active || cancelled || attachExpired) return;
+  attaching = true;
+  const deadline = performance.now() + 30000;
+  $('waiting-text').textContent = '正在等待运行目标…';
+  let lastError = '';
+  while (!cancelled && performance.now() < deadline) {
+    try {
+      const {runs: summaries} = await callTool('run_attach', {arguments: dispatchArgs},
+        Math.min(8000, deadline - performance.now()));
+      if (cancelled) break;
+      if (summaries.length) {
+        const multi = summaries.length > 1;
+        summaries.forEach((summary, index) => newRun(summary, index, multi));
+        $('waiting').hidden = true;
+        $('report').textContent = '';
+        $('tabs').hidden = !multi;
+        select(runs.values().next().value);
+        for (const run of runs.values()) poll(run);
+        break;
+      }
+      lastError = '';
+    } catch (error) {
+      lastError = error.message;
+    }
+    if (!cancelled) await delay(Math.min(2000, deadline - performance.now()));
+  }
+  attaching = false;
+  if (!active && !cancelled) {
+    attachExpired = true;
+    $('waiting-text').textContent = '30 秒内未能连接运行目标。' + lastError;
+    refresh();
+  }
+}
+function appendPage(run, page) {
+  let changed = false;
+  for (const event of page.events) {
+    if (!Number.isSafeInteger(event.seq) || event.seq <= run.seq) continue;
+    if (event.type !== 'tool_call' && event.type !== 'tool_result') run.group = null;
+    if (Number.isFinite(event.t)) run.start = Math.min(run.start, performance.now() - event.t);
+    if (Object.hasOwn(renderers, event.type)) renderers[event.type](run, event);
+    run.seq = event.seq;
+    changed = true;
+  }
+  if (Number.isSafeInteger(page.seq)) run.seq = Math.max(run.seq, page.seq);
+  for (const summary of page.runs || []) {
+    const member = runs.get(summary.call_id);
+    if (member?.status === 'running' && summary.status !== 'running') member.status = summary.status;
+  }
+  if (page.done) {
+    run.duration ??= elapsed(run);
+    run.done = true;
+    if (run.status === 'running') run.status = 'completed';
+    run.group = null;
+  }
+  refresh();
+  if (changed) {
+    if (run.follow && active === run) run.panel.scrollTop = run.panel.scrollHeight;
+    if (!run.follow) {
+      run.unread = true;
+      if (active === run) $('new').hidden = false;
+    }
+  }
+}
+async function poll(run) {
+  while (!run.done && !cancelled) {
+    try {
+      const page = await callTool('run_events', {call_id: run.id, after: run.seq, wait_ms: 20000});
+      if (cancelled) return;
+      run.connection = '';
+      appendPage(run, page);
+    } catch (error) {
+      if (cancelled) return;
+      run.connection = '读取记录失败，2 秒后重试。' + error.message;
+      refresh();
+      await delay(2000);
+    }
+  }
+}
+
+function stateTone(state) {
+  if (state === 'failed' || state === 'timeout') return 'error';
+  if (state === 'completed') return 'success';
+  return state === 'running' ? 'active' : '';
+}
+function refresh() {
+  const run = active;
+  const state = run?.status;
+  const running = state === 'running' && !run.done && !cancelled;
+  const steering = run?.info.steering;
+  $('harness').textContent = run?.info.harness || '';
+  $('harness').title = $('harness').textContent;
+  const meta = run?.info.harness ? [run.info.model || '默认模型', run.info.mode].filter(Boolean).join(' · ') : '';
+  $('model').textContent = meta;
+  $('model').title = meta;
+  $('state').textContent = running && run.cancelRequested ? '正在取消' :
+    states[state] || (cancelled ? '已取消' : attachExpired ? '未连接' : '等待连接');
+  $('state').dataset.tone = stateTone(state);
+  $('count').hidden = !run;
+  $('count').textContent = run?.log.childElementCount ?? '';
+  $('elapsed').textContent = run ? time(elapsed(run)) : '--:--';
+  $('cancel').disabled = !running || run.cancelRequested;
+  if ($('cancel').disabled) $('confirm').hidden = true;
+  $('new').hidden = !run?.unread;
+  $('composer').hidden = !!run?.done;
+  $('handoff').hidden = !run?.done;
+  $('draft').disabled = !running || run.cancelRequested || !['live', 'next_turn'].includes(steering);
+  $('draft').placeholder = cancelled ? '调度已取消' : attachExpired ? '未连接运行目标' :
+    run?.cancelRequested ? '正在取消运行…' : state && !running ? '运行已结束' :
+    steering === 'none' ? '当前目标不支持引导' : modes[steering] ? '引导子代理…' : '等待目标连接…';
+  $('delivery').textContent = modes[steering] || (cancelled || attachExpired ? '未连接' : '等待连接');
+  $('send').disabled = $('draft').disabled || !!run?.sending || !run?.draft.trim();
+  // Background polls should not announce the same status repeatedly.
+  for (const id of ['connection', 'notice']) {
+    const message = run?.[id] || '';
+    if ($(id).textContent !== message) $(id).textContent = message;
+  }
+}
+setInterval(() => {
+  if (active && !active.done) $('elapsed').textContent = time(elapsed(active));
+}, 1000);
+$('new').onclick = () => {
+  active.follow = true;
+  active.unread = false;
+  active.panel.scrollTop = active.panel.scrollHeight;
+  active.panel.focus({preventScroll: true});
+  $('new').hidden = true;
+};
+$('cancel').onclick = () => {
+  $('confirm').hidden = false;
+  $('confirm-no').focus();
+};
+function dismissConfirm() {
+  $('confirm').hidden = true;
+  $('cancel').focus();
+}
+$('confirm-no').onclick = dismissConfirm;
+$('confirm').onkeydown = e => { if (e.key === 'Escape') dismissConfirm(); };
+$('confirm-yes').onclick = async () => {
+  const run = active;
+  dismissConfirm();
+  run.cancelRequested = true;
+  run.notice = '';
+  refresh();
+  try {
+    await callTool('run_cancel', {call_id: run.id});
+  } catch (error) {
+    run.cancelRequested = false;
+    run.notice = '取消失败：' + error.message;
+  }
+  refresh();
+};
+
+function sizeDraft() {
+  const draft = $('draft');
+  draft.style.height = 'auto';
+  if (draft.value) draft.style.height = Math.min(draft.scrollHeight + 2, 110) + 'px';
+}
+$('draft').oninput = () => {
+  active.draft = $('draft').value;
+  sizeDraft();
+  $('send').disabled = active.sending || !active.draft.trim();
+};
+$('draft').onkeydown = event => {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  if (!$('send').disabled) $('composer').requestSubmit();
+};
+$('composer').onsubmit = async event => {
+  event.preventDefault();
+  if ($('send').disabled) return;
+  const run = active;
+  const draft = run.draft;
+  run.sending = true;
+  run.notice = '';
+  refresh();
+  try {
+    await callTool('run_steer', {call_id: run.id, text: draft.trim(), interrupt: false});
+    if (run.draft === draft) {
+      run.draft = '';
+      if (run === active) { $('draft').value = ''; sizeDraft(); }
+    }
+  } catch (error) {
+    run.notice = '引导发送失败：' + error.message;
+  } finally {
+    run.sending = false;
+    refresh();
+  }
+};
+async function hostAction(button, method, params, success) {
+  const run = active;
+  button.disabled = true;
+  let message;
+  try {
+    const result = await request(method, params, 8000);
+    if (result?.isError) throw new Error('主机未接受请求');
+    message = success;
+  } catch (error) {
+    message = '主机请求失败：' + error.message;
+  } finally {
+    button.disabled = false;
+  }
+  if (run) run.notice = message;
+  if (run === active) $('notice').textContent = message;
+}
+$('expand').onclick = () => hostAction($('expand'), 'ui/request-display-mode', {mode: 'side_panel'}, '');
+function handoff(toChat) {
+  const text = active.lastMessage || (runs.size === 1 && dispatchReport) ||
+    [active.info.harness || active.label, active.id, states[active.status] || active.status].join(' · ');
+  const block = {type: 'text', text};
+  if (toChat) hostAction($('to-chat'), 'ui/message', {role: 'user', content: block}, '已发送到主对话');
+  else hostAction($('to-context'), 'ui/update-model-context', {content: [block]}, '已更新主代理上下文');
+}
+$('to-chat').onclick = () => handoff(true);
+$('to-context').onclick = () => handoff(false);
+initialize();
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+{"type":"thread.started","thread_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"i1","type":"reasoning","text":"Inspect the checkout."}}
+{"type":"item.started","item":{"id":"i2","type":"todo_list","items":[{"text":"Check build","completed":false}]}}
+{"type":"item.started","item":{"id":"i3","type":"command_execution","command":"cargo check","status":"in_progress"}}
+{"type":"item.completed","item":{"id":"i3","type":"command_execution","command":"cargo check","exit_code":0,"aggregated_output":"Finished","status":"completed"}}
+{"type":"item.started","item":{"id":"i4","type":"mcp_tool_call","server":"docs","tool":"lookup","arguments":{"query":"parse"},"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"i4","type":"mcp_tool_call","server":"docs","tool":"lookup","arguments":{"query":"parse"},"result":null,"error":{"message":"Offline"},"status":"failed"}}
+{"type":"item.started","item":{"id":"i5","type":"web_search","query":"Rust parser","status":"in_progress"}}
+{"type":"item.completed","item":{"id":"i5","type":"web_search","query":"Rust parser","status":"completed"}}
+{"type":"item.started","item":{"id":"i6","type":"command_execution","command":"cargo test","status":"in_progress"}}
+{"type":"item.completed","item":{"id":"i6","type":"command_execution","command":"cargo test","exit_code":1,"aggregated_output":"Test failed","status":"failed"}}
+{"type":"item.completed","item":{"id":"i7","type":"file_change","changes":[{"path":"src/lib.rs","kind":"update"},{"path":"tests/parser.rs","kind":"add"}],"status":"completed"}}
+{"type":"item.completed","item":{"id":"i8","type":"agent_message","text":"One test failed."}}
+{"type":"turn.completed","usage":{"input_tokens":324,"output_tokens":46}}

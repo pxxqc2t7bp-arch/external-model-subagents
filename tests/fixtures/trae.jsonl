@@ -1,0 +1,15 @@
+Connecting to workspace
+{"type":"system","model":"trae-default","session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":"Inspecting files."},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":"Checking dependencies."},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":"Reading parser."},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":"Reviewing callers."},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":"Checking inputs."},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":"Tracing output."},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":"Checking tests."},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":"Reviewing errors."},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":"Comparing results."},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":"Checking formatting."},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":"Preparing summary."},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"assistant","message":{"role":"assistant","content":"Review complete."},"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}
+{"type":"result","result":"Completed review.","is_error":false,"session_id":"c3b1cfbc-9c5d-46ba-8854-04f876349fe1"}

@@ -26,6 +26,43 @@ Ultra-lightweight native **Rust MCP Server & CLI Hub** for orchestrating externa
 
 Requires Rust (`cargo`, edition 2021) on macOS or Linux. No hardcoded paths—works out of the box across `$HOME`, Mise, NVM, FNM, Volta, and Homebrew installations.
 
+## Follow a dispatch in Antigravity
+
+After installing, restart the plugin's MCP server in Antigravity. Use `status` to check which harnesses are available. In an Antigravity client with MCP Apps support, a `dispatch` tool call opens an inline run view. For a three-harness review, replace the example `cwd` below with your workspace's absolute path.
+
+```json
+{
+  "cwd": "/path/to/project",
+  "mode": "plan",
+  "keep_session": true,
+  "prompt": "Review the current diff and identify one missing test. Cite the relevant files.",
+  "targets": [{"harness": "codex"}, {"harness": "claude"}, {"harness": "zcode"}]
+}
+```
+
+This example allows all three harnesses to persist their sessions. ZCode 0.18 requires `keep_session: true` for a fresh run because its CLI lacks an ephemeral-session option. If ZCode is unavailable, another installed harness such as Trae can take its place.
+
+Select a target tab to see its call ID, elapsed time and event timeline. Expand a tool call to inspect its arguments and result. The **在侧边栏打开** button requests a side panel on hosts that offer one.
+
+| Harness or transport | When a follow-up reaches the target |
+| --- | --- |
+| Claude Code | **实时引导** sends input over streaming stdin. Resumed sessions reuse their session ID. |
+| Codex app-server | **实时引导** sends a `turn/steer` request for the turn opened by `turn/start`. The client automatically accepts MCP tool-call confirmations for mounted servers. |
+| Codex exec, Trae, ZCode and custom CLIs | **本轮结束后发送** queues input while the current process runs. After a successful turn the worker starts a follow-up. |
+
+Codex uses `exec` for reviews and falls back to it if the app-server handshake fails or a required method is unavailable. If an active server rejects `turn/steer` with `-32601`, the current turn finishes first. The timeline records the transport change and delivery of the queued instruction. A `last` resume uses app-server when the hub has the thread ID and falls back to `codex exec resume --last` otherwise.
+
+- **Steer a target.** Enter a follow-up in the composer and press Enter. Shift+Enter inserts a newline. Check the delivery event beside the instruction. **已排队** marks acceptance into the queue, **已注入** marks live delivery and **已交给下一轮** marks next-turn delivery. **未确认送达** means the connection closed before the harness acknowledged the instruction.
+- **Cancel a target.** Select its tab, click ✕ and confirm with **确认取消**. Sibling targets continue running. After a target finishes, use **发送到主对话** to send its reply to the main conversation or **更新主代理上下文** to add it to the main agent's context.
+- **Follow from a terminal.** Copy the call ID from the target header or the final dispatch report. Run the command on the machine running the hub, with the same temporary directory. It replays existing events, follows new entries as they arrive and exits at the final status. Ctrl+C detaches the viewer.
+
+```sh
+export PATH="${EXT_MODELS_PLUGIN_DIR:-$HOME/.gemini/config/plugins/external-model-subagents}/bin:$PATH"
+ext-models watch c1234_1   # replace with the target's call ID
+```
+
+From a source checkout, use `cargo run --bin ext-models -- watch c1234_1`. The final report's `transcript=` field gives the JSONL journal path. Clients that expose only the standard MCP tools can use the report and terminal viewer.
+
 ## Extending Without Recompiling
 
 - **Add Custom CLI Harnesses**: Copy `harnesses.example.json` to `~/.gemini/config/plugins/external-model-subagents/harnesses.json`.

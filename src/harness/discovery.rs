@@ -116,7 +116,11 @@ fn candidate_bin_dirs() -> Vec<PathBuf> {
     dirs.push(home.join(".cargo/bin"));
 
     // Scan versioned Node manager directories sorted newest-first.
-    collect_versioned_bins(&home.join(".local/share/mise/installs/node"), "bin", &mut dirs);
+    collect_versioned_bins(
+        &home.join(".local/share/mise/installs/node"),
+        "bin",
+        &mut dirs,
+    );
     collect_versioned_bins(&home.join(".nvm/versions/node"), "bin", &mut dirs);
     collect_versioned_bins(
         &home.join(".local/share/fnm/node-versions"),

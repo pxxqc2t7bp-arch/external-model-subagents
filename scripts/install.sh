@@ -9,11 +9,12 @@ if [[ -d "$HOME/.cargo/bin" ]]; then
 fi
 
 echo "[1/3] Building release binary (lto + strip + opt-level=z)..."
-cargo build --release --manifest-path "$SRC_DIR/Cargo.toml"
+cargo build --release --manifest-path "$SRC_DIR/Cargo.toml" --bin ext-models-mcp
 
 mkdir -p "$SRC_DIR/bin"
 rm -f "$SRC_DIR/bin/ext-models-mcp"
 cp "$SRC_DIR/target/release/ext-models-mcp" "$SRC_DIR/bin/ext-models-mcp"
+ln -sf ext-models-mcp "$SRC_DIR/bin/ext-models"
 chmod 755 "$SRC_DIR/bin/ext-models-mcp"
 if [[ "$(uname -s)" == "Darwin" ]] && command -v codesign >/dev/null 2>&1; then
   codesign --force --sign - "$SRC_DIR/bin/ext-models-mcp" >/dev/null 2>&1 || true
@@ -31,6 +32,7 @@ rm -rf "$DEST_DIR/agents" \
 # Unlink old binary inode first so macOS arm64 vnode code-signing cache never SIGKILLs hot upgrades
 rm -f "$DEST_DIR/bin/ext-models-mcp"
 cp "$SRC_DIR/bin/ext-models-mcp" "$DEST_DIR/bin/ext-models-mcp"
+ln -sf ext-models-mcp "$DEST_DIR/bin/ext-models"
 chmod 755 "$DEST_DIR/bin/ext-models-mcp"
 if [[ "$(uname -s)" == "Darwin" ]] && command -v codesign >/dev/null 2>&1; then
   codesign --force --sign - "$DEST_DIR/bin/ext-models-mcp" >/dev/null 2>&1 || true

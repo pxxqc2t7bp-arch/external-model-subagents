@@ -45,12 +45,26 @@ pub fn write_artifact(filename: &str, content: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-/// Resolve a `handoff_from` call ID (e.g. `"c1234_1"`) to its saved Markdown artifact content.
-pub fn read_handoff(call_id: &str, max_bytes: usize) -> Result<String, String> {
-    let safe_id: String = call_id
+/// Return the longest UTF-8 prefix that fits in the byte budget.
+pub fn truncate_chars(s: &str, max_bytes: usize) -> &str {
+    let mut end = max_bytes.min(s.len());
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Keep only characters permitted in an artifact call ID.
+pub(crate) fn safe_call_id(call_id: &str) -> String {
+    call_id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-        .collect();
+        .collect()
+}
+
+/// Resolve a `handoff_from` call ID (e.g. `"c1234_1"`) to its saved Markdown artifact content.
+pub fn read_handoff(call_id: &str, max_bytes: usize) -> Result<String, String> {
+    let safe_id = safe_call_id(call_id);
     if safe_id.is_empty() {
         return Err(format!("invalid handoff_from id: '{call_id}'"));
     }
@@ -69,7 +83,12 @@ pub fn read_handoff(call_id: &str, max_bytes: usize) -> Result<String, String> {
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".md"))
             })
-            .ok_or_else(|| format!("handoff artifact not found for '{safe_id}' in {}", dir.display()))?
+            .ok_or_else(|| {
+                format!(
+                    "handoff artifact not found for '{safe_id}' in {}",
+                    dir.display()
+                )
+            })?
     };
     read_file_capped(&target, max_bytes)
 }

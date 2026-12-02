@@ -2,6 +2,7 @@
 name = "ext-models-mcp"
 version = "2.0.0"
 edition = "2021"
+default-run = "ext-models-mcp"
 description = "Heap-bounded Rust MCP hub for orchestrating external CLI coding harnesses (Codex, Claude Code, Trae, ZCode, and custom CLIs)"
 license = "MIT"
 repository = "https://github.com/pxxqc2t7bp-arch/external-model-subagents"

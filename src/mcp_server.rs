@@ -1,23 +1,57 @@
-//! Stdio JSON-RPC 2.0 loop (`0.0%` idle CPU, compact 256 KiB worker threads, progress heartbeats,
-//! and automatic child process-group cleanup on cancellation or `stdin` EOF).
+//! Stdio JSON-RPC 2.0 loop with cancellable dispatch and transcript workers.
+
+mod app_tools;
 
 use crate::harness::{build_status_report, execute_dispatch};
-use crate::protocol::{id_to_key, tools_schema, ActiveRequests, RpcWriter};
+use crate::protocol::{
+    id_to_key, tools_for_client, ActiveRequests, RpcWriter, RUN_VIEW_MIME, RUN_VIEW_URI,
+};
+use crate::sandbox::PROCESS_GROUP_GRACE;
 use crate::stream::read_bounded_line;
 use serde_json::{json, Value};
 use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_RPC_LINE_BYTES: usize = 512 * 1024;
 const WORKER_STACK: usize = 256 * 1024;
+const UI_EXTENSION: &str = "io.modelcontextprotocol/ui";
 
+#[derive(Default)]
+struct ClientCaps {
+    ui: AtomicBool,
+}
+
+impl ClientCaps {
+    fn initialize(&self, params: &Value) {
+        let ui = ["capabilities", "clientCapabilities"]
+            .iter()
+            .any(|key| params[*key]["extensions"].get(UI_EXTENSION).is_some());
+        self.ui.store(ui, Ordering::Relaxed);
+    }
+
+    fn ui(&self) -> bool {
+        self.ui.load(Ordering::Relaxed)
+    }
+}
+
+struct ToolCtx {
+    writer: RpcWriter,
+    active: ActiveRequests,
+    caps: &'static ClientCaps,
+}
+
+/// Serve one MCP session until the host closes stdin.
 pub fn serve_stdio() -> i32 {
-    let writer = RpcWriter::default();
-    let active = ActiveRequests::default();
+    static CAPS: OnceLock<ClientCaps> = OnceLock::new();
+    let ctx = ToolCtx {
+        writer: RpcWriter::default(),
+        active: ActiveRequests::default(),
+        caps: CAPS.get_or_init(ClientCaps::default),
+    };
 
     let stdin = io::stdin();
     let mut reader = BufReader::with_capacity(8192, stdin.lock());
@@ -25,183 +59,181 @@ pub fn serve_stdio() -> i32 {
 
     while let Ok(Some((line, _))) = read_bounded_line(&mut reader, &mut scratch, MAX_RPC_LINE_BYTES)
     {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+        let Ok(msg) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
         };
-        handle_message(msg, &writer, &active);
+        handle_message(msg, &ctx);
     }
 
-    // Host closed stdin: abort all running child process groups so zero orphans remain.
-    active.cancel_all();
-    for _ in 0..15 {
-        if active.is_empty() {
-            break;
-        }
+    // Host closed stdin. Cancel live workers while their supervisors can still run.
+    ctx.active.cancel_all();
+    // Allow a watchdog tick before TERM and time to drain output after KILL.
+    let deadline = Instant::now() + PROCESS_GROUP_GRACE + Duration::from_secs(1);
+    while !ctx.active.is_empty() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(40));
     }
     0
 }
 
-fn handle_message(msg: Value, writer: &RpcWriter, active: &ActiveRequests) {
-    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-    let id_opt = msg.get("id").cloned();
-
+fn handle_message(msg: Value, ctx: &ToolCtx) {
+    let method = msg["method"].as_str().unwrap_or("");
+    let params = &msg["params"];
+    if method == "notifications/cancelled" {
+        if let Some(req_id) = params.get("requestId") {
+            ctx.active.cancel_one(&id_to_key(req_id));
+        }
+        return;
+    }
+    let Some(id) = msg.get("id").cloned() else {
+        return;
+    };
+    let writer = &ctx.writer;
     match method {
         "initialize" => {
-            if let Some(id) = id_opt {
-                let proto = msg
-                    .get("params")
-                    .and_then(|p| p.get("protocolVersion"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("2024-11-05");
-                writer.send_result(
-                    id,
-                    json!({
-                        "protocolVersion": proto,
-                        "capabilities": { "tools": {} },
-                        "serverInfo": {
-                            "name": "ext-models-mcp",
-                            "version": env!("CARGO_PKG_VERSION")
-                        }
-                    }),
-                );
-            }
-        }
-        "notifications/initialized" => {}
-        "notifications/cancelled" => {
-            if let Some(req_id) = msg.get("params").and_then(|p| p.get("requestId")) {
-                active.cancel_one(&id_to_key(req_id));
-            }
-        }
-        "ping" => {
-            if let Some(id) = id_opt {
-                writer.send_result(id, json!({}));
-            }
-        }
-        "tools/list" => {
-            if let Some(id) = id_opt {
-                writer.send_result(id, json!({ "tools": tools_schema() }));
-            }
-        }
-        "tools/call" => {
-            let Some(id) = id_opt else {
-                return;
-            };
-            spawn_tool_call(id, msg.get("params").cloned().unwrap_or(Value::Null), writer, active);
-        }
-        _ => {
-            if let Some(id) = id_opt {
-                writer.send_error(id, -32601, &format!("Method not found: {method}"));
-            }
-        }
-    }
-}
-
-fn spawn_tool_call(id: Value, params: Value, writer: &RpcWriter, active: &ActiveRequests) {
-    let tool_name = params
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-    let progress_token = params
-        .get("_meta")
-        .and_then(|m| m.get("progressToken"))
-        .cloned();
-
-    if tool_name == "status" {
-        let probe = args
-            .get("probe_models")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let cwd = args
-            .get("cwd")
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
-        if !probe {
-            let text = build_status_report(&cwd, false);
+            ctx.caps.initialize(params);
             writer.send_result(
                 id,
                 json!({
-                    "content": [{ "type": "text", "text": text }],
-                    "isError": false
+                    "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2024-11-05"),
+                    "capabilities": { "tools": {}, "resources": {} },
+                    "serverInfo": { "name": "ext-models-mcp", "version": env!("CARGO_PKG_VERSION") }
                 }),
             );
+        }
+        "notifications/initialized" => {}
+        "ping" => writer.send_result(id, json!({})),
+        "tools/list" => {
+            writer.send_result(id, json!({ "tools": tools_for_client(ctx.caps.ui()) }));
+        }
+        "resources/list" => writer.send_result(
+            id,
+            json!({ "resources": [{
+                "uri": RUN_VIEW_URI, "name": "Subagent run view", "mimeType": RUN_VIEW_MIME
+            }] }),
+        ),
+        "resources/read" => match params["uri"].as_str() {
+            Some(RUN_VIEW_URI) => writer.send_result(
+                id,
+                json!({ "contents": [{
+                "uri": RUN_VIEW_URI, "mimeType": RUN_VIEW_MIME,
+                "text": include_str!("../ui/run.html"),
+                "_meta": { "ui": { "csp": { "connectDomains": [], "resourceDomains": [] } } }
+            }] }),
+            ),
+            Some(_) => writer.send_error(id, -32002, "Resource not found"),
+            None => writer.send_error(id, -32602, "Expected a resource URI"),
+        },
+        "tools/call" => spawn_tool_call(id, params, ctx),
+        _ => writer.send_error(id, -32601, &format!("Method not found: {method}")),
+    }
+}
+
+fn spawn_tool_call(id: Value, params: &Value, ctx: &ToolCtx) {
+    let name = params["name"].as_str().unwrap_or("");
+    let args = &params["arguments"];
+    let token = || params["_meta"].get("progressToken").cloned();
+    let ui = ctx.caps.ui();
+    let result = match name {
+        "dispatch" => {
+            let args = args.clone();
+            spawn_worker(id, ctx, token(), move |cancel| {
+                let (is_error, text) = execute_dispatch(&args, cancel);
+                text_result(text, is_error)
+            });
             return;
         }
+        "status" => {
+            let cwd = args["cwd"]
+                .as_str()
+                .map(PathBuf::from)
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            if args["probe_models"].as_bool() == Some(true) {
+                spawn_worker(id, ctx, token(), move |_| {
+                    text_result(build_status_report(&cwd, true), false)
+                });
+                return;
+            }
+            text_result(build_status_report(&cwd, false), false)
+        }
+        "run_events" if ui => {
+            let args = args.clone();
+            spawn_worker(id, ctx, None, move |cancel| {
+                app_result(app_tools::events(&args, &cancel))
+            });
+            return;
+        }
+        "run_attach" if ui => app_result(app_tools::attach(args)),
+        "run_steer" if ui => app_result(app_tools::steer(args)),
+        "run_cancel" if ui => app_result(app_tools::cancel(args)),
+        _ => text_result(format!("Unknown tool: {name}"), true),
+    };
+    ctx.writer.send_result(id, result);
+}
+
+fn text_result(text: String, is_error: bool) -> Value {
+    json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
+}
+
+fn app_result(outcome: Result<Value, String>) -> Value {
+    let failed = outcome.is_err();
+    let data = outcome.unwrap_or_else(|reason| json!({ "ok": false, "reason": reason }));
+    let mut result = json!({ "content": [{ "type": "text", "text": data.to_string() }] });
+    result["structuredContent"] = data;
+    if failed {
+        result["isError"] = true.into();
     }
+    result
+}
 
-    let req_key = id_to_key(&id);
-    let req_key_err = req_key.clone();
-    let id_worker = id.clone();
-    let cancel_flag = active.register(req_key.clone());
-    let writer_c = writer.clone();
-    let active_c = active.clone();
-
+fn spawn_worker(
+    id: Value,
+    ctx: &ToolCtx,
+    progress_token: Option<Value>,
+    work: impl FnOnce(Arc<AtomicBool>) -> Value + Send + 'static,
+) {
+    let key = id_to_key(&id);
+    let cancel = ctx.active.register(key.clone());
+    let writer = ctx.writer.clone();
+    let active = ctx.active.clone();
+    let worker_id = id.clone();
+    let worker_key = key.clone();
     let res = thread::Builder::new()
         .name("ext-rpc-worker".into())
         .stack_size(WORKER_STACK)
         .spawn(move || {
-            let hb_done = Arc::new(AtomicBool::new(false));
-            if let Some(tok) = progress_token {
-                let w_hb = writer_c.clone();
-                let done_hb = Arc::clone(&hb_done);
-                let _ = thread::Builder::new()
-                    .name("ext-progress".into())
-                    .stack_size(128 * 1024)
-                    .spawn(move || {
-                        let mut step = 1u64;
-                        while !done_hb.load(Ordering::Acquire) {
-                            thread::sleep(Duration::from_secs(15));
-                            if done_hb.load(Ordering::Acquire) {
-                                break;
-                            }
-                            w_hb.send(&json!({
-                                "jsonrpc": "2.0",
-                                "method": "notifications/progress",
-                                "params": {
-                                    "progressToken": tok,
-                                    "progress": step,
-                                }
-                            }));
-                            step += 1;
-                        }
-                    });
+            let done = Arc::new(AtomicBool::new(false));
+            if let Some(token) = progress_token {
+                spawn_heartbeat(writer.clone(), done.clone(), token);
             }
-
-            let (is_err, text) = match tool_name.as_str() {
-                "dispatch" => execute_dispatch(&args, cancel_flag),
-                "status" => {
-                    let cwd = args
-                        .get("cwd")
-                        .and_then(Value::as_str)
-                        .map(PathBuf::from)
-                        .or_else(|| std::env::current_dir().ok())
-                        .unwrap_or_else(|| PathBuf::from("."));
-                    (false, build_status_report(&cwd, true))
-                }
-                other => (true, format!("Unknown tool: {other}")),
-            };
-
-            hb_done.store(true, Ordering::Release);
-            active_c.remove(&req_key);
-            writer_c.send_result(
-                id_worker,
-                json!({
-                    "content": [{ "type": "text", "text": text }],
-                    "isError": is_err
-                }),
-            );
+            let result = work(cancel);
+            done.store(true, Ordering::Release);
+            writer.send_result(worker_id, result);
+            active.remove(&worker_key);
         });
-
     if let Err(e) = res {
-        active.remove(&req_key_err);
-        writer.send_error(id, -32603, &format!("failed to spawn worker thread: {e}"));
+        ctx.active.remove(&key);
+        ctx.writer
+            .send_error(id, -32603, &format!("failed to spawn worker thread: {e}"));
     }
+}
+
+fn spawn_heartbeat(writer: RpcWriter, done: Arc<AtomicBool>, token: Value) {
+    let _ = thread::Builder::new()
+        .name("ext-progress".into())
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            let mut step = 1u64;
+            loop {
+                thread::sleep(Duration::from_secs(15));
+                if done.load(Ordering::Acquire) {
+                    return;
+                }
+                writer.send(&json!({
+                    "jsonrpc": "2.0", "method": "notifications/progress",
+                    "params": { "progressToken": token, "progress": step }
+                }));
+                step += 1;
+            }
+        });
 }

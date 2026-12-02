@@ -83,12 +83,9 @@ impl ActiveRequests {
     }
 }
 
+/// Keep numeric and string request IDs distinct in the cancellation map.
 pub fn id_to_key(id: &Value) -> String {
-    match id {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        other => other.to_string(),
-    }
+    id.to_string()
 }
 
 /// Ultra-compact MCP tool definitions (`dispatch` + `status`) minimizing schema context tokens.
@@ -138,4 +135,70 @@ pub fn tools_schema() -> Value {
             }
         }
     ])
+}
+
+pub(crate) const RUN_VIEW_URI: &str = "ui://ext-models/run.html";
+pub(crate) const RUN_VIEW_MIME: &str = "text/html;profile=mcp-app";
+
+/// Add the view and its controls only for clients that negotiated MCP Apps.
+pub(crate) fn tools_for_client(ui: bool) -> Value {
+    let mut tools = tools_schema();
+    if ui {
+        let tools = tools.as_array_mut().expect("tools schema is an array");
+        tools[0]["_meta"] = json!({ "ui": { "resourceUri": RUN_VIEW_URI } });
+        let call_id = json!({ "type": "string" });
+        tools.extend([
+            app_tool(
+                "run_attach",
+                "Attach to the dispatch with these arguments.",
+                json!({ "arguments": { "type": "object" } }),
+                &["arguments"],
+            ),
+            app_tool(
+                "run_events",
+                "Read events after a transcript cursor.",
+                json!({ "call_id": call_id, "after": { "type": "integer", "minimum": 0 },
+                    "wait_ms": { "type": "integer", "default": 2000 } }),
+                &["call_id"],
+            ),
+            app_tool(
+                "run_steer",
+                "Queue an instruction for this run.",
+                json!({ "call_id": call_id, "text": { "type": "string" },
+                    "interrupt": { "type": "boolean" } }),
+                &["call_id", "text"],
+            ),
+            app_tool(
+                "run_cancel",
+                "Request cancellation of this run.",
+                json!({ "call_id": call_id }),
+                &["call_id"],
+            ),
+        ]);
+    }
+    tools
+}
+
+fn app_tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": { "type": "object", "properties": properties, "required": required },
+        "_meta": { "ui": { "visibility": ["app"] } }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_a_poll_preserves_a_dispatch_with_a_different_id_type() {
+        let active = ActiveRequests::default();
+        let dispatch = active.register(id_to_key(&json!(1)));
+        let poll = active.register(id_to_key(&json!("1")));
+        active.cancel_one(&id_to_key(&json!("1")));
+        assert!(poll.load(Ordering::Acquire));
+        assert!(!dispatch.load(Ordering::Acquire));
+    }
 }

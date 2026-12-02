@@ -4,16 +4,22 @@
 pub mod catalog;
 pub mod claude;
 pub mod codex;
+pub mod codex_app_server;
 pub mod custom;
 pub mod discovery;
 pub mod trae;
 pub mod zcode;
 
 use crate::alloc_cap::heap_stats_kb;
+use crate::events::{AgentEvent, EventSink, Journal, Steering};
 use crate::harness::catalog::{
-    canonical_harness_id, resolve_route, scan_inventories, HarnessInventory,
+    canonical_harness_id, resolve_route, scan_inventories, HarnessInventory, ResolvedRoute,
 };
-use crate::sandbox::{git_diff_stat, run_supervised, CommandSpec, WorktreeSession};
+use crate::runs::{self, RunHandle, RunStatus, SteerMsg};
+use crate::sandbox::{
+    git_diff_stat, run_supervised_live, CommandSpec, ExecOutcome, WorktreeSession,
+};
+pub use crate::sandbox::{Stdin, StdinHandle};
 use crate::stream::{
     next_call_id, persist_and_budget, read_file_capped, read_handoff, TailBuffer, DEFAULT_MAX_CHARS,
 };
@@ -21,10 +27,10 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkMode {
@@ -118,10 +124,22 @@ pub struct RunRequest {
     pub max_chars: usize,
 }
 
+impl RunRequest {
+    fn has_persistent_session(&self, harness: &str) -> bool {
+        self.keep_session || self.session_id.is_some() || harness == "trae"
+    }
+}
+
 pub struct ParseState {
+    /// Optional disk-backed transcript for this target.
+    pub events: Option<EventSink>,
     pub session_id: Option<String>,
     pub used_model: Option<String>,
     pub last_message: Option<String>,
+    /// Number of completed turns seen in this target's Claude transcript.
+    pub turn_no: u32,
+    /// Most recent root user input acknowledged by Claude's stream-json replay.
+    pub claude_replayed_user: Option<String>,
     pub is_error: bool,
     pub raw_tail: TailBuffer,
 }
@@ -133,12 +151,54 @@ impl Default for ParseState {
 }
 
 impl ParseState {
+    // Some CLIs repeat the last streamed reply in a final result envelope.
+    fn record_result(&mut self, text: &str) {
+        if self.last_message.as_deref() != Some(text) {
+            self.emit(AgentEvent::Message { text: text.into() });
+            self.last_message = Some(text.into());
+        }
+    }
+
+    // Trae, ZCode and custom CLIs may interleave plain output and JSON envelopes.
+    fn parse_simple_line(&mut self, line: &str) -> Option<Value> {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            self.emit(AgentEvent::Log {
+                text: crate::stream::truncate_chars(line, 4096).into(),
+            });
+            return None;
+        };
+        match value["type"].as_str() {
+            Some("system") => {
+                if let Some(model) = value["model"].as_str() {
+                    self.emit(AgentEvent::Log { text: model.into() });
+                }
+            }
+            Some("assistant") => {
+                if let Some(text) = value["message"]["content"].as_str() {
+                    self.emit(AgentEvent::Message { text: text.into() });
+                }
+            }
+            _ => {}
+        }
+        Some(value)
+    }
+
+    /// Append an event when transcript recording is enabled.
+    pub fn emit(&mut self, ev: AgentEvent) {
+        if let Some(sink) = &mut self.events {
+            sink.emit(ev);
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             session_id: None,
             used_model: None,
             last_message: None,
+            turn_no: 0,
+            claude_replayed_user: None,
             is_error: false,
+            events: None,
             raw_tail: TailBuffer::new(32 * 1024),
         }
     }
@@ -146,6 +206,11 @@ impl ParseState {
 
 /// Clean orthogonal adapter contract implemented by each built-in or declarative CLI harness.
 pub trait HarnessAdapter: Send + Sync {
+    /// Default delivery mode for command-line adapters.
+    fn steering(&self) -> Steering {
+        Steering::NextTurn
+    }
+
     fn id(&self) -> &str;
     fn strengths(&self) -> &str;
     fn is_available(&self) -> bool;
@@ -158,7 +223,13 @@ pub trait HarnessAdapter: Send + Sync {
     fn apply_headless_guard(&self, _spec: &mut CommandSpec) {}
 
     /// Axis 2: Apply `project_rules` (`On` | `Smart` | `Off`) without touching MCP/plugin flags.
-    fn apply_project_rules(&self, _rules: ProjectRulesMode, _req: &RunRequest, _spec: &mut CommandSpec) {}
+    fn apply_project_rules(
+        &self,
+        _rules: ProjectRulesMode,
+        _req: &RunRequest,
+        _spec: &mut CommandSpec,
+    ) {
+    }
 
     /// Axis 3: Apply `capabilities` (`Code` | `Selective` | `Full`) without touching rule flags.
     fn apply_capabilities(
@@ -208,14 +279,23 @@ fn build_prompts(
 
     if let Some(hid) = handoff_from.filter(|s| !s.trim().is_empty()) {
         let prev = read_handoff(hid, 48 * 1024)?;
-        sections.push(format!("<previous_agent_handoff id=\"{hid}\">\n{prev}\n</previous_agent_handoff>"));
+        sections.push(format!(
+            "<previous_agent_handoff id=\"{hid}\">\n{prev}\n</previous_agent_handoff>"
+        ));
     }
 
     for rel in context_files.iter().take(8) {
         let p = Path::new(rel);
-        let full = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
+        let full = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            cwd.join(p)
+        };
         let content = read_file_capped(&full, 32 * 1024)?;
-        sections.push(format!("<context_file path=\"{}\">\n{content}\n</context_file>", full.display()));
+        sections.push(format!(
+            "<context_file path=\"{}\">\n{content}\n</context_file>",
+            full.display()
+        ));
     }
 
     let output_contract = if is_review || mode == WorkMode::Plan {
@@ -233,7 +313,12 @@ fn build_prompts(
 
 /// Execute a single or multi-target (`targets`) dispatch call and format a compact report.
 pub fn execute_dispatch(args: &Value, cancel: Arc<AtomicBool>) -> (bool, String) {
-    let raw_prompt = args.get("prompt").and_then(Value::as_str).unwrap_or("").trim();
+    runs::registry().sweep();
+    let raw_prompt = args
+        .get("prompt")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     let review_base = args
         .get("review_base")
         .and_then(Value::as_str)
@@ -253,7 +338,10 @@ pub fn execute_dispatch(args: &Value, cancel: Arc<AtomicBool>) -> (bool, String)
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
     if !cwd.is_dir() {
-        return (true, format!("working directory does not exist: {}", cwd.display()));
+        return (
+            true,
+            format!("working directory does not exist: {}", cwd.display()),
+        );
     }
 
     let mode = WorkMode::parse(args.get("mode").and_then(Value::as_str));
@@ -261,14 +349,25 @@ pub fn execute_dispatch(args: &Value, cancel: Arc<AtomicBool>) -> (bool, String)
     let mcps: Vec<String> = args
         .get("mcps")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
         .unwrap_or_default();
-    let capabilities = CapabilityMode::parse(args.get("capabilities").and_then(Value::as_str), &mcps);
+    let capabilities =
+        CapabilityMode::parse(args.get("capabilities").and_then(Value::as_str), &mcps);
     let handoff_from = args.get("handoff_from").and_then(Value::as_str);
     let context_files: Vec<String> = args
         .get("context_files")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
         .unwrap_or_default();
 
     let session_req = args
@@ -282,7 +381,10 @@ pub fn execute_dispatch(args: &Value, cancel: Arc<AtomicBool>) -> (bool, String)
         .get("keep_session")
         .and_then(Value::as_bool)
         .unwrap_or(session_req.is_some());
-    let worktree = args.get("worktree").and_then(Value::as_bool).unwrap_or(false);
+    let worktree = args
+        .get("worktree")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let timeout_ms = args
         .get("timeout_ms")
         .and_then(Value::as_u64)
@@ -292,7 +394,7 @@ pub fn execute_dispatch(args: &Value, cancel: Arc<AtomicBool>) -> (bool, String)
         .get("idle_timeout_ms")
         .and_then(Value::as_u64)
         .unwrap_or(180_000)
-        .clamp(10_000, timeout_ms);
+        .clamp(10_000.min(timeout_ms), timeout_ms);
     let total_max_chars = args
         .get("max_chars")
         .and_then(Value::as_u64)
@@ -302,88 +404,91 @@ pub fn execute_dispatch(args: &Value, cancel: Arc<AtomicBool>) -> (bool, String)
 
     let targets = parse_targets(args);
     if targets.len() > 4 {
-        return (true, "at most 4 parallel `targets` are supported per dispatch.".into());
+        return (
+            true,
+            "at most 4 parallel `targets` are supported per dispatch.".into(),
+        );
     }
 
-    let adapters = Arc::new(registry());
+    let adapters = registry();
     let available: BTreeSet<String> = adapters
         .iter()
         .filter(|a| a.is_available())
         .map(|a| a.id().to_string())
         .collect();
-    let inventories = Arc::new(scan_inventories(&cwd, false));
+    let deps = Arc::new(Deps {
+        adapters,
+        inventories: scan_inventories(&cwd, false),
+        dispatch_cancel: cancel,
+    });
 
     let per_target_budget = (total_max_chars / targets.len().max(1)).max(800);
     let multi = targets.len() > 1;
 
+    let group_id = next_call_id();
+    let registration = Registration {
+        args,
+        group_id: &group_id,
+        mode,
+        review: review_base.is_some(),
+        deps: &deps,
+        available: &available,
+    };
+    let mut plans: Vec<_> = targets
+        .into_iter()
+        .enumerate()
+        .map(|(index, target)| {
+            let (route, recording) = registration.target(index, &target)?;
+            Ok(TargetPlan {
+                target,
+                prompt: raw_prompt.to_owned(),
+                cwd: cwd.clone(),
+                policy: Policy {
+                    mode,
+                    project_rules,
+                    capabilities: capabilities.clone(),
+                },
+                handoff_from: handoff_from.map(str::to_owned),
+                context_files: context_files.clone(),
+                session_req: if multi { None } else { session_req.clone() },
+                keep_session,
+                review_base: review_base.clone(),
+                worktree,
+                timeout_ms,
+                idle_timeout_ms,
+                budget_chars: per_target_budget,
+                route,
+                recording,
+            })
+        })
+        .collect();
+    runs::registry().register_group(
+        plans
+            .iter()
+            .filter_map(|plan| plan.as_ref().ok())
+            .map(|plan| plan.recording.handle.clone()),
+    );
+
+    let execute =
+        |plan: Result<TargetPlan, String>, deps: &Deps| match plan.and_then(|p| prepare(p, deps)) {
+            Ok(mut prep) => {
+                let outcome = run_turns(&mut prep, deps.dispatch_cancel.clone());
+                report(prep, outcome)
+            }
+            Err(error) => (true, error),
+        };
     if !multi {
-        let t = &targets[0];
-        return run_single_target(
-            t,
-            raw_prompt,
-            &cwd,
-            mode,
-            project_rules,
-            &capabilities,
-            handoff_from,
-            &context_files,
-            session_req,
-            keep_session,
-            review_base,
-            worktree,
-            timeout_ms,
-            idle_timeout_ms,
-            per_target_budget,
-            &adapters,
-            &inventories,
-            &available,
-            cancel,
-        );
+        return execute(plans.pop().unwrap(), &deps);
     }
 
     // Multi-target parallel execution on compact 256 KiB-stack worker threads.
-    let mut handles = Vec::with_capacity(targets.len());
-    for t in targets {
-        let prompt_base = raw_prompt.to_string();
-        let cwd_c = cwd.clone();
-        let caps_c = capabilities.clone();
-        let hf_c = handoff_from.map(String::from);
-        let cf_c = context_files.clone();
-        let rev_c = review_base.clone();
-        let ad_c = Arc::clone(&adapters);
-        let inv_c = Arc::clone(&inventories);
-        let av_c = available.clone();
-        let can_c = Arc::clone(&cancel);
-        // If writing in parallel across multiple targets, isolate each in its own worktree automatically
-        // when inside a git repo and worktree was requested.
-        let wt_c = worktree;
-
+    let mut handles = Vec::with_capacity(plans.len());
+    for plan in plans {
+        let deps = Arc::clone(&deps);
         let handle = thread::Builder::new()
             .name("ext-target".into())
             .stack_size(256 * 1024)
-            .spawn(move || {
-                run_single_target(
-                    &t,
-                    &prompt_base,
-                    &cwd_c,
-                    mode,
-                    project_rules,
-                    &caps_c,
-                    hf_c.as_deref(),
-                    &cf_c,
-                    None,
-                    keep_session,
-                    rev_c,
-                    wt_c,
-                    timeout_ms,
-                    idle_timeout_ms,
-                    per_target_budget,
-                    &ad_c,
-                    &inv_c,
-                    &av_c,
-                    can_c,
-                )
-            });
+            .spawn(move || execute(plan, &deps));
         if let Ok(h) = handle {
             handles.push(h);
         }
@@ -405,16 +510,171 @@ pub fn execute_dispatch(args: &Value, cancel: Arc<AtomicBool>) -> (bool, String)
     (all_failed, blocks.join("\n\n---\n\n"))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_single_target(
-    target: &DispatchTarget,
-    base_prompt: &str,
-    cwd: &Path,
+struct Registration<'a> {
+    args: &'a Value,
+    group_id: &'a str,
+    mode: WorkMode,
+    review: bool,
+    deps: &'a Deps,
+    available: &'a BTreeSet<String>,
+}
+
+impl Registration<'_> {
+    fn target(
+        &self,
+        index: usize,
+        target: &DispatchTarget,
+    ) -> Result<(ResolvedRoute, RunRecording), String> {
+        let call_id = if index == 0 {
+            self.group_id.to_owned()
+        } else {
+            next_call_id()
+        };
+
+        let route = resolve_route(
+            target.harness.as_deref(),
+            target.provider.as_deref(),
+            target.model.as_deref(),
+            self.review,
+            &self.deps.inventories,
+            self.available,
+        )
+        .map_err(|e| format!("Routing error: {e}"))?;
+        let adapter = self
+            .deps
+            .adapters
+            .iter()
+            .find(|a| a.id() == route.harness)
+            .ok_or_else(|| format!("unknown harness '{}'", route.harness))?;
+        // A "last" resume can resolve to a known thread during preparation.
+        let use_app_server = route.harness == "codex" && !self.review;
+        let steering = if route.harness == "codex" && !use_app_server {
+            Steering::NextTurn
+        } else {
+            adapter.steering()
+        };
+        let journal =
+            Journal::create(&call_id).map_err(|e| format!("Failed to create transcript: {e}"))?;
+        let events = EventSink::new(journal);
+        let handle = Arc::new(RunHandle {
+            call_id,
+            group_id: self.group_id.to_owned(),
+            fingerprint: self.args.clone(),
+            harness: route.harness.clone(),
+            model: route.model.clone(),
+            label: format!("Target #{}", index + 1),
+            steering,
+            live_interrupt: false,
+            events: Some(events.clone()),
+            cancel: Arc::new(AtomicBool::new(false)),
+            status: Mutex::new(RunStatus::Running),
+            steer: Mutex::default(),
+            steer_cv: Default::default(),
+            finished_at: Mutex::new(None),
+            claimed: AtomicBool::new(false),
+        });
+        let mut state = ParseState {
+            events: Some(events),
+            ..Default::default()
+        };
+        state.emit(AgentEvent::Started {
+            harness: route.harness.clone(),
+            model: route.model.clone(),
+            mode: match self.mode {
+                WorkMode::Plan => "plan",
+                WorkMode::Write => "write",
+                WorkMode::Full => "full",
+            }
+            .into(),
+            steering,
+            transport: if use_app_server {
+                "codex app-server"
+            } else {
+                "cli"
+            }
+            .into(),
+        });
+        Ok((
+            route,
+            RunRecording {
+                handle,
+                state,
+                start: Instant::now(),
+                finished: false,
+            },
+        ))
+    }
+}
+
+// The worker owns the recording. Early returns, panics, and failed thread spawns
+// all close an already-published run with a terminal event.
+struct RunRecording {
+    handle: Arc<RunHandle>,
+    state: ParseState,
+    start: Instant,
+    finished: bool,
+}
+impl RunRecording {
+    fn transcript(&self) -> PathBuf {
+        self.state
+            .events
+            .as_ref()
+            .expect("registered journal")
+            .journal()
+            .path()
+            .to_owned()
+    }
+
+    fn failure(&self, message: String) -> String {
+        if let Some(events) = &self.handle.events {
+            events.emit(AgentEvent::Log {
+                text: message.clone(),
+            });
+        }
+        format!(
+            "[id={} | transcript={}]\n\n{message}",
+            self.handle.call_id,
+            self.transcript().display()
+        )
+    }
+
+    fn finish(&mut self, status: RunStatus, name: &str, duration_ms: u64) {
+        self.handle.update_status(
+            status,
+            Some(AgentEvent::Status {
+                state: name.into(),
+                duration_ms,
+            }),
+        );
+        self.finished = true;
+    }
+}
+impl Drop for RunRecording {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.finish(
+                RunStatus::Failed,
+                "failed",
+                self.start.elapsed().as_millis() as u64,
+            );
+        }
+    }
+}
+
+struct Policy {
     mode: WorkMode,
     project_rules: ProjectRulesMode,
-    capabilities: &CapabilityMode,
-    handoff_from: Option<&str>,
-    context_files: &[String],
+    capabilities: CapabilityMode,
+}
+
+/// Inputs for one routed target, including its group recording.
+pub struct TargetPlan {
+    target: DispatchTarget,
+    prompt: String,
+    cwd: PathBuf,
+    policy: Policy,
+    handoff_from: Option<String>,
+    context_files: Vec<String>,
     session_req: Option<String>,
     keep_session: bool,
     review_base: Option<String>,
@@ -422,32 +682,64 @@ fn run_single_target(
     timeout_ms: u64,
     idle_timeout_ms: u64,
     budget_chars: usize,
-    adapters: &[Box<dyn HarnessAdapter>],
-    inventories: &BTreeMap<String, HarnessInventory>,
-    available: &BTreeSet<String>,
-    cancel: Arc<AtomicBool>,
-) -> (bool, String) {
-    let route = match resolve_route(
-        target.harness.as_deref(),
-        target.provider.as_deref(),
-        target.model.as_deref(),
-        review_base.is_some(),
-        inventories,
-        available,
-    ) {
-        Ok(r) => r,
-        Err(e) => return (true, format!("Routing error: {e}")),
-    };
+    route: ResolvedRoute,
+    recording: RunRecording,
+}
 
-    let Some(adapter) = adapters.iter().find(|a| a.id() == route.harness) else {
-        return (true, format!("unknown harness '{}'", route.harness));
-    };
+struct Deps {
+    adapters: Vec<Box<dyn HarnessAdapter>>,
+    inventories: BTreeMap<String, HarnessInventory>,
+    dispatch_cancel: Arc<AtomicBool>,
+}
 
-    let call_id = next_call_id();
+struct Prepared<'a> {
+    adapter: &'a dyn HarnessAdapter,
+    route: ResolvedRoute,
+    recording: RunRecording,
+    cwd: PathBuf,
+    worktree: Option<WorktreeSession>,
+    spec: CommandSpec,
+    req: RunRequest,
+    inventory: HarnessInventory,
+}
+
+fn prepare(plan: TargetPlan, deps: &Deps) -> Result<Prepared<'_>, String> {
+    let TargetPlan {
+        target,
+        prompt,
+        cwd,
+        policy:
+            Policy {
+                mode,
+                project_rules,
+                capabilities,
+            },
+        handoff_from,
+        context_files,
+        session_req,
+        keep_session,
+        review_base,
+        worktree,
+        timeout_ms,
+        idle_timeout_ms,
+        budget_chars,
+        route,
+        recording,
+    } = plan;
+    let adapter = deps
+        .adapters
+        .iter()
+        .find(|a| a.id() == route.harness)
+        .expect("registered adapter");
+    let call_id = recording.handle.call_id.clone();
     let wt_session = if worktree {
-        match WorktreeSession::create(cwd, &call_id) {
+        match WorktreeSession::create(&cwd, &call_id) {
             Ok(ws) => Some(ws),
-            Err(e) => return (true, format!("Failed to create isolated git worktree: {e}")),
+            Err(e) => {
+                return Err(
+                    recording.failure(format!("Failed to create isolated git worktree: {e}"))
+                )
+            }
         }
     } else {
         None
@@ -457,14 +749,14 @@ fn run_single_target(
         .map(|w| w.worktree_cwd.clone())
         .unwrap_or_else(|| cwd.to_path_buf());
 
-    let prompt_text = target.prompt_override.as_deref().unwrap_or(base_prompt);
+    let prompt_text = target.prompt_override.unwrap_or(prompt);
     let (effective_prompt, worker_system_patch) = match build_prompts(
-        prompt_text,
+        &prompt_text,
         mode,
         project_rules,
         review_base.is_some(),
-        handoff_from,
-        context_files,
+        handoff_from.as_deref(),
+        &context_files,
         &exec_cwd,
     ) {
         Ok(pair) => pair,
@@ -472,7 +764,7 @@ fn run_single_target(
             if let Some(ws) = wt_session {
                 let _ = ws.finalize();
             }
-            return (true, e);
+            return Err(recording.failure(e));
         }
     };
 
@@ -490,16 +782,16 @@ fn run_single_target(
 
     let req = RunRequest {
         call_id: call_id.clone(),
-        prompt: prompt_text.to_string(),
+        prompt: prompt_text,
         effective_prompt,
         worker_system_patch,
         cwd: exec_cwd.clone(),
         mode,
         project_rules,
-        capabilities: capabilities.clone(),
+        capabilities,
         provider: route.provider.clone(),
         model: route.model.clone(),
-        effort: target.effort.clone(),
+        effort: target.effort,
         session_id: resolved_sid,
         keep_session,
         review_base,
@@ -509,64 +801,295 @@ fn run_single_target(
         max_chars: budget_chars,
     };
 
-    // Orthogonal 4-stage CommandSpec pipeline: base -> headless_guard -> project_rules -> capabilities
-    let mut spec = match adapter.build_base(&req) {
+    let inventory = deps
+        .inventories
+        .get(&route.harness)
+        .cloned()
+        .unwrap_or_default();
+    let spec = match build_spec(adapter.as_ref(), &req, &inventory) {
         Ok(s) => s,
         Err(e) => {
             if let Some(ws) = wt_session {
                 let _ = ws.finalize();
             }
-            return (true, e);
+            return Err(recording.failure(e));
         }
     };
+    Ok(Prepared {
+        adapter: adapter.as_ref(),
+        route,
+        recording,
+        cwd,
+        worktree: wt_session,
+        spec,
+        req,
+        inventory,
+    })
+}
+
+fn build_spec(
+    adapter: &dyn HarnessAdapter,
+    req: &RunRequest,
+    inventory: &HarnessInventory,
+) -> Result<CommandSpec, String> {
+    let mut spec = adapter.build_base(req)?;
     adapter.apply_headless_guard(&mut spec);
-    adapter.apply_project_rules(project_rules, &req, &mut spec);
-    let empty_inv = HarnessInventory::default();
-    let inv = inventories.get(&route.harness).unwrap_or(&empty_inv);
-    adapter.apply_capabilities(capabilities, inv, &exec_cwd, &mut spec);
+    adapter.apply_project_rules(req.project_rules, req, &mut spec);
+    adapter.apply_capabilities(&req.capabilities, inventory, &req.cwd, &mut spec);
+    Ok(spec)
+}
 
-    let mut state = ParseState::new();
-    let outcome = match run_supervised(
-        &spec,
-        Duration::from_millis(timeout_ms),
-        Duration::from_millis(idle_timeout_ms),
-        cancel,
-        |line, _trunc| adapter.on_stdout_line(line, &mut state),
-    ) {
-        Ok(o) => o,
-        Err(e) => {
-            if let Some(ws) = wt_session {
-                let _ = ws.finalize();
+struct TurnsOutcome {
+    exec: ExecOutcome,
+    reply: String,
+}
+
+fn run_turns(
+    prep: &mut Prepared<'_>,
+    dispatch_cancel: Arc<AtomicBool>,
+) -> Result<TurnsOutcome, String> {
+    let start = Instant::now();
+    let deadline = start + Duration::from_millis(prep.req.timeout_ms);
+    let handle = prep.recording.handle.clone();
+    let original_task = crate::stream::truncate_chars(&prep.req.prompt, 4096).to_owned();
+    loop {
+        let app_outcome =
+            if prep.adapter.id() == "codex" && handle.steering_mode() == Steering::Live {
+                codex_app_server::run(
+                    &prep.req,
+                    &prep.spec,
+                    &mut prep.recording.state,
+                    &handle,
+                    deadline.saturating_duration_since(Instant::now()),
+                    dispatch_cancel.clone(),
+                )?
+            } else {
+                None
+            };
+        let mut exec = match app_outcome {
+            Some(exec) => exec,
+            None => {
+                if prep.adapter.id() == "codex" {
+                    handle.set_steering(Steering::NextTurn, "codex exec");
+                }
+                run_cli_turn(prep, deadline, dispatch_cancel.clone())?
             }
-            return (true, e);
+        };
+        exec.duration_ms = start.elapsed().as_millis() as u64;
+        if dispatch_cancel.load(Ordering::Acquire) || handle.cancel.load(Ordering::Acquire) {
+            exec.cancelled = true;
         }
-    };
+        let reply = turn_reply(&prep.spec, &mut prep.recording.state);
+        if exec.cancelled
+            || exec.timed_out
+            || exec.idle_timed_out
+            || exec.exit_code != 0
+            || prep.recording.state.is_error
+        {
+            return Ok(TurnsOutcome { exec, reply });
+        }
+        let followup = handle.next_steers();
+        if followup.is_empty() {
+            return Ok(TurnsOutcome { exec, reply });
+        }
+        if Instant::now() >= deadline {
+            handle.restore_steers(followup);
+            exec.timed_out = true;
+            return Ok(TurnsOutcome { exec, reply });
+        }
+        prepare_followup(prep, &original_task, &reply, &followup)
+            .inspect_err(|_| handle.restore_steers(followup))?;
+    }
+}
 
-    // Prefer dedicated output file (e.g. Codex `-o <file>`) if written and non-empty.
+fn run_cli_turn(
+    prep: &mut Prepared<'_>,
+    deadline: Instant,
+    dispatch_cancel: Arc<AtomicBool>,
+) -> Result<ExecOutcome, String> {
+    let handle = &prep.recording.handle;
+    let state = &mut prep.recording.state;
+    let target_cancel = handle.cancel.clone();
+    let mut live = matches!(prep.spec.stdin, Stdin::Live(_));
+    let mut awaiting_replay = None;
+    if live {
+        state.claude_replayed_user = None;
+        state.session_id = prep
+            .req
+            .session_id
+            .clone()
+            .filter(|s| !s.eq_ignore_ascii_case("last"));
+    }
+    run_supervised_live(
+        &prep.spec,
+        deadline.saturating_duration_since(Instant::now()),
+        Duration::from_millis(prep.req.idle_timeout_ms),
+        move || target_cancel.load(Ordering::Acquire) || dispatch_cancel.load(Ordering::Acquire),
+        |line, stdin| {
+            let completed = state.turn_no;
+            if let Some((line, _)) = line {
+                prep.adapter.on_stdout_line(line, state);
+            }
+            if live {
+                let finished = state.turn_no > completed;
+                if state.claude_replayed_user == awaiting_replay {
+                    awaiting_replay = None;
+                }
+                // A result can belong to an earlier input while Claude is
+                // preparing the next turn. Wait for its user replay before
+                // treating a result as final. Older streams omit replays.
+                let legacy_end = finished && state.claude_replayed_user.is_none();
+                let caught_up = finished && awaiting_replay.is_none();
+                let messages = if legacy_end {
+                    handle.close_steering()
+                } else if caught_up {
+                    handle.next_steers()
+                } else {
+                    handle.take_steers()
+                };
+                let close = legacy_end || (caught_up && messages.is_empty());
+                let session = state
+                    .session_id
+                    .as_deref()
+                    .or(prep.req.session_id.as_deref());
+                if let Some(id) = deliver_steer(handle, session, stdin, messages)? {
+                    awaiting_replay = Some(id);
+                }
+                if close {
+                    stdin.close();
+                    live = false;
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+/// Write each accepted instruction to the active Claude process in arrival order.
+fn deliver_steer(
+    handle: &RunHandle,
+    session: Option<&str>,
+    stdin: &mut StdinHandle,
+    messages: Vec<SteerMsg>,
+) -> Result<Option<String>, String> {
+    let mut latest = None;
+    let mut pending = messages.into_iter();
+    while let Some(msg) = pending.next() {
+        match claude::user_frame(&msg.text, session).and_then(|frame| {
+            stdin.send(&frame.line)?;
+            Ok(frame.uuid)
+        }) {
+            Ok(id) => latest = Some(id),
+            Err(error) => {
+                handle.restore_steers(std::iter::once(msg).chain(pending).collect());
+                return Err(error);
+            }
+        }
+        if let Some(events) = handle.events.clone() {
+            stdin.when_written(move |written| {
+                events.emit(AgentEvent::Steer {
+                    text: msg.text,
+                    delivery: if written { "live" } else { "undelivered" }.into(),
+                });
+            });
+        }
+    }
+    Ok(latest)
+}
+
+fn turn_reply(spec: &CommandSpec, state: &mut ParseState) -> String {
+    // The exec CLI's output file contains its complete last message.
     let file_msg = spec
         .output_file
         .as_ref()
         .and_then(|p| {
-            let txt = fs::read_to_string(p).ok();
+            let text = fs::read_to_string(p).ok();
             let _ = fs::remove_file(p);
-            txt
+            text
         })
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-
-    let raw_reply = file_msg
+    file_msg
         .or_else(|| state.last_message.take())
-        .unwrap_or_else(|| state.raw_tail.as_str().to_string());
+        .unwrap_or_else(|| state.raw_tail.as_str().to_string())
+}
 
-    if let Some(ref sid) = state.session_id {
+fn prepare_followup(
+    prep: &mut Prepared<'_>,
+    original_task: &str,
+    reply: &str,
+    messages: &[SteerMsg],
+) -> Result<(), String> {
+    let req = &mut prep.req;
+    let state = &mut prep.recording.state;
+    if req.has_persistent_session(prep.adapter.id()) {
+        if let Some(session) = &state.session_id {
+            req.session_id = Some(session.clone());
+        }
+    }
+    req.review_base = None;
+    req.prompt = messages
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    req.effective_prompt = if req.session_id.is_some() {
+        req.prompt.clone()
+    } else {
+        format!(
+            "Previous task:\n{original_task}\n\nPrevious reply:\n{}\n\nUser follow-up:\n{}",
+            crate::stream::truncate_chars(reply, 16 * 1024),
+            req.prompt
+        )
+    };
+    prep.spec = build_spec(prep.adapter, req, &prep.inventory)?;
+    state.raw_tail = TailBuffer::new(32 * 1024);
+    state.last_message = None;
+    for msg in messages {
+        state.emit(AgentEvent::Steer {
+            text: msg.text.clone(),
+            delivery: "next_turn".into(),
+        });
+    }
+    Ok(())
+}
+
+fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, String) {
+    let Prepared {
+        route,
+        mut recording,
+        cwd,
+        worktree,
+        req,
+        ..
+    } = prep;
+    let call_id = &recording.handle.call_id;
+    let TurnsOutcome {
+        exec: outcome,
+        reply: raw_reply,
+    } = match outcome {
+        Ok(turn) => turn,
+        Err(error) => {
+            if let Some(ws) = worktree {
+                let _ = ws.finalize();
+            }
+            return (true, recording.failure(error));
+        }
+    };
+    let state = &mut recording.state;
+    if let Some(sid) = state
+        .session_id
+        .as_ref()
+        .filter(|_| req.has_persistent_session(&route.harness))
+    {
         if let Ok(mut tbl) = session_table().lock() {
             tbl.insert((route.harness.clone(), cwd.to_path_buf()), sid.clone());
         }
     }
 
-    let wt_summary = wt_session.map(|ws| ws.finalize());
-    let direct_diff = if wt_summary.is_none() && mode != WorkMode::Plan {
-        git_diff_stat(&exec_cwd)
+    let wt_summary = worktree.map(|ws| ws.finalize());
+    let direct_diff = if wt_summary.is_none() && req.mode != WorkMode::Plan {
+        git_diff_stat(&cwd)
     } else {
         None
     };
@@ -577,6 +1100,12 @@ fn run_single_target(
         || state.is_error
         || outcome.exit_code != 0;
 
+    // Some CLIs report startup and authentication errors only on stderr.
+    if failed && !outcome.cancelled && !outcome.stderr_tail.trim().is_empty() {
+        state.emit(AgentEvent::Log {
+            text: outcome.stderr_tail.clone(),
+        });
+    }
     let mut full_body = if raw_reply.trim().is_empty() {
         if failed {
             format!("(no stdout; stderr: {})", outcome.stderr_tail)
@@ -593,16 +1122,19 @@ fn run_single_target(
     }
 
     let (budgeted_body, saved_path) =
-        persist_and_budget(&call_id, &route.harness, &full_body, budget_chars);
+        persist_and_budget(call_id, &route.harness, &full_body, req.max_chars);
 
-    let mut meta = vec![format!("id={call_id}"), format!("harness={}", route.harness)];
+    let mut meta = vec![
+        format!("id={call_id}"),
+        format!("harness={}", route.harness),
+    ];
     if let Some(ref p) = route.provider {
         meta.push(format!("provider={p}"));
     }
-    if let Some(m) = state.used_model.or(route.model) {
+    if let Some(m) = state.used_model.take().or(route.model) {
         meta.push(format!("model={m}"));
     }
-    if let Some(sid) = state.session_id {
+    if let Some(sid) = &state.session_id {
         meta.push(format!("session_id={sid}"));
     }
     meta.push(format!("{}ms", outcome.duration_ms));
@@ -619,6 +1151,7 @@ fn run_single_target(
         meta.push(format!("artifact={}", p.display()));
     }
 
+    meta.push(format!("transcript={}", recording.transcript().display()));
     let mut out = format!("[{}]\n", meta.join(" | "));
     if let Some(note) = route.note {
         out.push_str(&format!("[route: {note}]\n"));
@@ -631,15 +1164,28 @@ fn run_single_target(
             out.push_str(&format!("\n\n[worktree diff]\n{}", wt.diff_stat));
         }
         if let Some(pp) = wt.patch_path {
-            out.push_str(&format!(
-                "\n[patch ready: `git apply {}`]",
-                pp.display()
-            ));
+            out.push_str(&format!("\n[patch ready: `git apply {}`]", pp.display()));
         }
     } else if let Some(st) = direct_diff {
         out.push_str(&format!("\n\n[workspace git status]\n{st}"));
     }
 
+    let status = if outcome.cancelled {
+        RunStatus::Cancelled
+    } else if failed {
+        RunStatus::Failed
+    } else {
+        RunStatus::Completed
+    };
+    let name = if !outcome.cancelled && (outcome.timed_out || outcome.idle_timed_out) {
+        "timeout"
+    } else {
+        status.status_str()
+    };
+    recording.finish(status, name, outcome.duration_ms);
+    if let Some(error) = recording.state.events.as_ref().unwrap().journal().error() {
+        out.push_str(&format!("\n[transcript write failed: {error}]"));
+    }
     (failed, out)
 }
 
@@ -649,7 +1195,10 @@ fn parse_targets(args: &Value) -> Vec<DispatchTarget> {
             return arr
                 .iter()
                 .map(|t| DispatchTarget {
-                    harness: t.get("harness").and_then(Value::as_str).map(canonical_harness_id),
+                    harness: t
+                        .get("harness")
+                        .and_then(Value::as_str)
+                        .map(canonical_harness_id),
                     provider: t.get("provider").and_then(Value::as_str).map(String::from),
                     model: t.get("model").and_then(Value::as_str).map(String::from),
                     effort: t.get("effort").and_then(Value::as_str).map(String::from),
@@ -663,7 +1212,10 @@ fn parse_targets(args: &Value) -> Vec<DispatchTarget> {
             .get("harness")
             .and_then(Value::as_str)
             .map(canonical_harness_id),
-        provider: args.get("provider").and_then(Value::as_str).map(String::from),
+        provider: args
+            .get("provider")
+            .and_then(Value::as_str)
+            .map(String::from),
         model: args.get("model").and_then(Value::as_str).map(String::from),
         effort: args.get("effort").and_then(Value::as_str).map(String::from),
         prompt_override: None,

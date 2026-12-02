@@ -84,7 +84,9 @@ pub fn resolve_route(
     if prov_opt.is_none() {
         if let Some(ref raw_m) = model_opt {
             if let Some((lhs, rhs)) = raw_m.split_once('/') {
-                let known_prov = inventories.values().any(|inv| inv.providers.contains_key(lhs))
+                let known_prov = inventories
+                    .values()
+                    .any(|inv| inv.providers.contains_key(lhs))
                     || lhs.eq_ignore_ascii_case("openai");
                 if known_prov && !rhs.is_empty() {
                     prov_opt = Some(lhs.to_string());
@@ -129,9 +131,7 @@ pub fn resolve_route(
             match_in_inventory(inv, prov_opt.as_deref(), &query_model)
         {
             let final_prov = prov_opt.or_else(|| {
-                if inv.default_provider.as_deref() != Some(matched_prov.as_str())
-                    && h == "codex"
-                {
+                if inv.default_provider.as_deref() != Some(matched_prov.as_str()) && h == "codex" {
                     Some(matched_prov)
                 } else {
                     None
@@ -147,9 +147,12 @@ pub fn resolve_route(
 
         // Check if user hit a dangerous cross-version mismatch (e.g. asked Claude for 5.4-pro when Claude only has 5.2-pro).
         if let Some(near_miss) = find_version_mismatch_hint(&query_model, inv) {
-            let exact_elsewhere = find_exact_across_all(&query_model, inventories, available_harnesses);
+            let exact_elsewhere =
+                find_exact_across_all(&query_model, inventories, available_harnesses);
             let hint = exact_elsewhere
-                .map(|(eh, ep, em)| format!("; exact match is on harness='{eh}' (provider='{ep}', model='{em}')"))
+                .map(|(eh, ep, em)| {
+                    format!("; exact match is on harness='{eh}' (provider='{ep}', model='{em}')")
+                })
                 .unwrap_or_default();
             return Err(format!(
                 "model '{query_model}' is not in '{h}' catalog (closest version mismatch: '{near_miss}' — refusing silent version downgrade{hint})"
@@ -224,8 +227,18 @@ pub fn canonical_harness_id(raw: &str) -> String {
 // --- Version-preserving token matcher ---
 
 const CHANNEL_PREFIXES: &[&str] = &[
-    "claude", "openai", "anthropic", "gateway", "proxy", "ark", "byteplus", "standard",
-    "coding", "agent", "plan", "doubao",
+    "claude",
+    "openai",
+    "anthropic",
+    "gateway",
+    "proxy",
+    "ark",
+    "byteplus",
+    "standard",
+    "coding",
+    "agent",
+    "plan",
+    "doubao",
 ];
 
 fn split_version_and_words(s: &str) -> (Vec<String>, Vec<String>, bool) {
@@ -430,7 +443,11 @@ fn scan_codex() -> HarnessInventory {
                 .is_some_and(|s| !s.is_empty());
             if has_tok || has_key {
                 has_openai_auth = true;
-                inv.auth_mode = if has_tok { "oauth".into() } else { "api_key".into() };
+                inv.auth_mode = if has_tok {
+                    "oauth".into()
+                } else {
+                    "api_key".into()
+                };
             }
         }
     }
@@ -623,7 +640,9 @@ fn scan_zcode() -> HarnessInventory {
     let builtin = env::var_os("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from("/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json")
+            PathBuf::from(
+                "/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json",
+            )
         });
 
     let mut models = BTreeSet::new();
@@ -671,7 +690,9 @@ fn scan_trae(probe_cli: bool) -> HarnessInventory {
     }
 
     let mut models = BTreeSet::new();
-    let cache_file = artifact_dir().ok().map(|d| d.join("trae-models-cache.json"));
+    let cache_file = artifact_dir()
+        .ok()
+        .map(|d| d.join("trae-models-cache.json"));
     let cache_fresh = cache_file
         .as_ref()
         .and_then(|p| fs::metadata(p).ok())
@@ -703,7 +724,11 @@ fn scan_trae(probe_cli: bool) -> HarnessInventory {
         collect_json_model_slugs(p, &mut models);
     }
 
-    inv.default_model = models.iter().find(|m| m.contains("Code")).cloned().or_else(|| models.iter().next().cloned());
+    inv.default_model = models
+        .iter()
+        .find(|m| m.contains("Code"))
+        .cloned()
+        .or_else(|| models.iter().next().cloned());
     inv.providers
         .insert("trae".into(), models.into_iter().collect());
     inv

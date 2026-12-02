@@ -1,0 +1,161 @@
+//! MCP Apps controls for attaching to and following a dispatch.
+use crate::events::{read_events, AgentEvent, Steering};
+use crate::runs::{registry, RunHandle, RunStatus, SteerMsg};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const PAGE_EVENTS: usize = 64;
+const PAGE_BYTES: usize = 64 * 1024;
+const QUEUE_BYTES: usize = 64 * 1024;
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+fn target(args: &Value) -> Result<Arc<RunHandle>, String> {
+    let id = args["call_id"].as_str().ok_or("call_id must be a string")?;
+    registry()
+        .get(id)
+        .ok_or_else(|| format!("Unknown run: {id}"))
+}
+
+fn summaries(runs: Vec<Arc<RunHandle>>) -> Vec<Value> {
+    runs.iter()
+        .map(|run| {
+            let status = run.status.lock().unwrap_or_else(|e| e.into_inner());
+            json!({"call_id": run.call_id, "status": status.status_str(), "label": run.label})
+        })
+        .collect()
+}
+
+pub(super) fn attach(args: &Value) -> Result<Value, String> {
+    let fingerprint = &args["arguments"];
+    if !fingerprint.is_object() {
+        return Err("arguments must be a dispatch arguments object".into());
+    }
+    Ok(match registry().claim_group(fingerprint) {
+        Some((id, runs)) => json!({"group_id": id, "runs": summaries(runs)}),
+        None => json!({"runs": []}),
+    })
+}
+
+fn poll_wait_ms(value: Option<&Value>) -> Result<u64, String> {
+    match value {
+        None => Ok(2000),
+        Some(n) if n.is_u64() => Ok(n.as_u64().unwrap().min(25_000)),
+        Some(n) if n.is_i64() => Ok(0), // Nonnegative integers also satisfy is_u64.
+        Some(_) => Err("wait_ms must be an integer".into()),
+    }
+}
+
+pub(super) fn events(args: &Value, cancelled: &AtomicBool) -> Result<Value, String> {
+    let run = target(args)?;
+    let after = match args.get("after") {
+        None => 0,
+        Some(n) => n.as_u64().ok_or("after must be a nonnegative integer")?,
+    };
+    let deadline = Instant::now() + Duration::from_millis(poll_wait_ms(args.get("wait_ms"))?);
+    let sink = run.events.as_ref().ok_or("Run has no transcript")?;
+    let finished = || *run.status.lock().unwrap_or_else(|e| e.into_inner()) != RunStatus::Running;
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("Event poll cancelled".into());
+        }
+        // Observe completion before the cursor, so a final page always includes
+        // the terminal event. Check the cheap cursor before scanning the file.
+        let was_finished = finished();
+        let latest = sink.journal().seq();
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if latest > after || was_finished || remaining.is_zero() {
+            let (events, seq) = if latest > after {
+                read_events(&run.call_id, after, PAGE_EVENTS, PAGE_BYTES)
+                    .map_err(|e| format!("Failed to read transcript: {e}"))?
+            } else {
+                (Vec::new(), after)
+            };
+            // A final event can land while the page is being read.
+            let done = finished() && seq >= sink.journal().seq();
+            return Ok(json!({
+                "events": events, "seq": seq, "done": done,
+                "runs": summaries(registry().group(&run.group_id)),
+            }));
+        }
+        thread::sleep(remaining.min(POLL_INTERVAL));
+    }
+}
+
+pub(super) fn steer(args: &Value) -> Result<Value, String> {
+    let run = target(args)?;
+    let text = args["text"].as_str().ok_or("text must be a string")?;
+    if text.trim().is_empty() {
+        return Err("text must contain an instruction".into());
+    }
+    let interrupt = match args.get("interrupt") {
+        None => false,
+        Some(b) => b.as_bool().ok_or("interrupt must be a boolean")?,
+    };
+    let status = run.status.lock().unwrap_or_else(|e| e.into_inner());
+    if *status != RunStatus::Running {
+        return Ok(json!({"ok": false, "reason": "run finished; start a new dispatch"}));
+    }
+    if run.cancel.load(Ordering::Acquire) {
+        return Ok(json!({"ok": false, "reason": "run is cancelling"}));
+    }
+    let mut queue = run.steer.lock().unwrap_or_else(|e| e.into_inner());
+    if queue.closed {
+        return Ok(json!({"ok": false, "reason": "run is finishing"}));
+    }
+    if queue.mode.unwrap_or(run.steering) == Steering::None || (interrupt && !run.live_interrupt) {
+        return Ok(json!({"ok": false, "reason": "requested steering mode is unavailable"}));
+    }
+
+    let cost = |len| size_of::<SteerMsg>() + len;
+    let queued: usize = queue.pending.iter().map(|msg| cost(msg.text.len())).sum();
+    if queued + cost(text.len()) > QUEUE_BYTES {
+        return Ok(json!({"ok": false, "reason": "steering queue byte limit exceeded"}));
+    }
+    let sink = run.events.as_ref().ok_or("Run has no transcript")?;
+    let mut journal = sink.journal();
+    journal.append(&AgentEvent::Steer {
+        text: text.into(),
+        delivery: "queued".into(),
+    });
+    if let Some(err) = journal.error() {
+        return Err(format!("Failed to record steer: {err}"));
+    }
+    queue.pending.push_back(SteerMsg {
+        text: text.into(),
+        interrupt,
+    });
+    run.steer_cv.notify_one();
+    Ok(json!({"ok": true, "delivery": "queued"}))
+}
+
+pub(super) fn cancel(args: &Value) -> Result<Value, String> {
+    let run = target(args)?;
+    let status = run.status.lock().unwrap_or_else(|e| e.into_inner());
+    if *status != RunStatus::Running {
+        return Ok(json!({"ok": false, "reason": "run already finished"}));
+    }
+    run.cancel.store(true, Ordering::Release);
+    Ok(json!({"ok": true}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poll_wait_clamps_both_ends_and_defaults_to_two_seconds() {
+        assert_eq!(poll_wait_ms(None).unwrap(), 2000);
+        for (input, expected) in [
+            (json!(-500), 0),
+            (json!(0), 0),
+            (json!(20_001), 20_001),
+            (json!(u64::MAX), 25_000),
+        ] {
+            assert_eq!(poll_wait_ms(Some(&input)).unwrap(), expected);
+        }
+        assert!(poll_wait_ms(Some(&json!("500"))).is_err());
+    }
+}
