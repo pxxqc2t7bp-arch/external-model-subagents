@@ -163,9 +163,8 @@ fn provider_isolated_and_version_preserving_routing() {
     assert_eq!(r_pt.model.as_deref(), Some("corp-qwen3-coder"));
 }
 
-#[test]
-fn three_axes_are_strictly_orthogonal() {
-    let dummy_req = RunRequest {
+fn dummy_request() -> RunRequest {
+    RunRequest {
         call_id: "t1".into(),
         prompt: "hi".into(),
         effective_prompt: "hi".into(),
@@ -177,6 +176,7 @@ fn three_axes_are_strictly_orthogonal() {
         provider: None,
         model: None,
         effort: None,
+        service_tier: None,
         session_id: None,
         keep_session: false,
         review_base: None,
@@ -184,7 +184,66 @@ fn three_axes_are_strictly_orthogonal() {
         timeout_ms: 30_000,
         idle_timeout_ms: 15_000,
         max_chars: 4000,
+    }
+}
+
+#[test]
+fn codex_service_tier_is_forwarded() {
+    let req = RunRequest {
+        service_tier: Some("fast".into()),
+        ..dummy_request()
     };
+    let spec = CodexAdapter::build_command(&req, "codex".into());
+    assert!(spec
+        .args
+        .windows(2)
+        .any(|pair| pair == ["-c", "service_tier=\"fast\""]));
+}
+
+#[test]
+fn progress_lines_are_compact_and_utf8_safe() {
+    use ext_models_mcp::events::{format_progress_line, AgentEvent::*, Steering, ToolKind};
+    let line = |event| format_progress_line("c1", &event, 65_999);
+    assert_eq!(
+        line(Started {
+            group_id: String::new(),
+            label: String::new(),
+            task: String::new(),
+            harness: "codex".into(),
+            model: Some("model".into()),
+            mode: "plan".into(),
+            steering: Steering::Live,
+            transport: "exec".into()
+        }),
+        "[c1 01:05] started codex/model (plan, exec)"
+    );
+    assert_eq!(
+        line(ToolCall {
+            id: String::new(),
+            kind: ToolKind::Command,
+            title: "cargo test".into(),
+            detail: String::new()
+        }),
+        "[c1 01:05] tool_call [command] cargo test"
+    );
+    assert_eq!(
+        line(Message {
+            text: format!("好\n\t{}", "中".repeat(100))
+        }),
+        format!("[c1 01:05] message 好 {}", "中".repeat(52))
+    );
+    assert_eq!(
+        line(Status {
+            state: "completed".into(),
+            duration_ms: 1234
+        }),
+        "[c1 01:05] status completed (1234ms)"
+    );
+}
+
+#[test]
+fn three_axes_are_strictly_orthogonal() {
+    let dummy_req = dummy_request();
 
     // Verify Claude `project_rules = Off` + `capabilities = Full` uses surgical env var, NOT `--setting-sources user`.
     let claude = ClaudeAdapter;

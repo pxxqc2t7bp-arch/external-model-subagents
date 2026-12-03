@@ -632,6 +632,10 @@
     border-radius: 4px;
     background: var(--bg-subtle);
   }
+  .prose .table-wrap { max-width: 100%; overflow-x: auto; margin: .5em 0; }
+  .prose table { border-collapse: collapse; font-size: .95em; }
+  .prose th, .prose td { padding: 4px 8px; border: 1px solid var(--line); }
+  .prose th { background: var(--bg-subtle); }
   .prose pre {
     margin: 6px 0;
     padding: 8px 10px;
@@ -908,6 +912,7 @@
         <div class="terminal-bar" id="terminal-bar" hidden>
           <button class="btn-subtle" id="view-artifact-btn"><span data-icon="file"></span>查看完整报告</button>
           <button class="btn-subtle" id="copy-reply-btn"><span data-icon="copy"></span>复制最终回复</button>
+          <button class="btn-subtle" id="copy-prompt-btn">复制跟进指令</button>
           <span class="terminal-note" id="terminal-note"></span>
         </div>
       </div>
@@ -1073,7 +1078,24 @@ function markdown(source) {
     para = [];
     if (list) { out.push('</' + list + '>'); list = ''; }
   }
-  for (const line of lines) {
+  const isRow = line => /^\s*\|.*\|\s*$/.test(line);
+  const cells = line => line.trim().slice(1, -1).split(/(?<!\\)\|/).map(cell => cell.trim().replace(/\\\|/g, '|'));
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    if (!fence && isRow(line) && isRow(lines[index + 1])) {
+      const header = cells(line), markers = cells(lines[index + 1]);
+      if (header.length === markers.length && markers.every(marker => /^:?-+:?$/.test(marker))) {
+        flush();
+        const align = markers.map(marker => marker.endsWith(':') ? (marker.startsWith(':') ? 'center' : 'right') : 'left');
+        const row = (values, tag) => '<tr>' + align.map((side, column) =>
+          `<${tag} style="text-align:${side}">${inline(values[column] || '')}</${tag}>`).join('') + '</tr>';
+        out.push('<div class="table-wrap"><table><thead>', row(header, 'th'), '</thead><tbody>');
+        index++;
+        while (isRow(lines[index + 1])) out.push(row(cells(lines[++index]), 'td'));
+        out.push('</tbody></table></div>');
+        continue;
+      }
+    }
     const m = line.match(/^\s*(`{3,})(.*)$/);
     if (fence) {
       if (m && m[1].length >= fence.length && !m[2].trim()) {
@@ -1646,6 +1668,7 @@ async function copyText(text, okMsg) {
   }
 }
 $('copy-id-btn').onclick = () => state.selectedId && copyText(state.selectedId, '已复制 ' + state.selectedId);
+$('copy-prompt-btn').onclick = () => copyText(`请查看子代理 ${state.selectedId} 的已完成结果（artifact 已落盘）并继续下一步。`, '已复制跟进指令');
 $('copy-reply-btn').onclick = () => {
   const view = state.views.get(state.selectedId);
   if (view?.lastMessage) copyText(view.lastMessage, '已复制最终回复');

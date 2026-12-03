@@ -13,37 +13,8 @@ use std::path::Path;
 
 pub struct CodexAdapter;
 
-impl HarnessAdapter for CodexAdapter {
-    fn steering(&self) -> Steering {
-        Steering::Live
-    }
-
-    fn id(&self) -> &str {
-        "codex"
-    }
-
-    fn strengths(&self) -> &str {
-        "Deep debugging, adversarial code review (`review_base`), root-cause analysis, complex algorithms"
-    }
-
-    fn is_available(&self) -> bool {
-        bins().codex.is_some()
-    }
-
-    fn binary_display(&self) -> String {
-        bins()
-            .codex
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "(not found)".into())
-    }
-
-    fn build_base(&self, req: &RunRequest) -> Result<CommandSpec, String> {
-        let bin = bins()
-            .codex
-            .clone()
-            .ok_or_else(|| "codex CLI not found".to_string())?;
-
+impl CodexAdapter {
+    pub fn build_command(req: &RunRequest, bin: std::path::PathBuf) -> CommandSpec {
         let out_file = artifact_dir()
             .ok()
             .map(|d| d.join(format!("{}-codex-last.txt", req.call_id)));
@@ -72,6 +43,9 @@ impl HarnessAdapter for CodexAdapter {
         }
         if let Some(ref eff) = req.effort {
             args.extend(["-c".into(), format!("model_reasoning_effort=\"{eff}\"")]);
+        }
+        if let Some(tier) = &req.service_tier {
+            args.extend(["-c".into(), format!("service_tier=\"{tier}\"")]);
         }
 
         args.push("--skip-git-repo-check".into());
@@ -117,7 +91,7 @@ impl HarnessAdapter for CodexAdapter {
             args.push("-".into());
         }
 
-        Ok(CommandSpec {
+        CommandSpec {
             program: bin,
             args,
             envs: Vec::new(),
@@ -129,7 +103,41 @@ impl HarnessAdapter for CodexAdapter {
             },
             cwd: req.cwd.clone(),
             output_file: out_file,
-        })
+        }
+    }
+}
+
+impl HarnessAdapter for CodexAdapter {
+    fn steering(&self) -> Steering {
+        Steering::Live
+    }
+
+    fn id(&self) -> &str {
+        "codex"
+    }
+
+    fn strengths(&self) -> &str {
+        "Deep debugging, adversarial code review (`review_base`), root-cause analysis, complex algorithms"
+    }
+
+    fn is_available(&self) -> bool {
+        bins().codex.is_some()
+    }
+
+    fn binary_display(&self) -> String {
+        bins()
+            .codex
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "(not found)".into())
+    }
+
+    fn build_base(&self, req: &RunRequest) -> Result<CommandSpec, String> {
+        let bin = bins()
+            .codex
+            .clone()
+            .ok_or_else(|| "codex CLI not found".to_string())?;
+        Ok(Self::build_command(req, bin))
     }
 
     fn apply_headless_guard(&self, spec: &mut CommandSpec) {

@@ -39,7 +39,12 @@ Users often run official subscriptions alongside custom Model Gateways (LiteLLM,
 - **Zero-copy handoff**: Every `dispatch` header returns `id=c...`. When chaining Agent A -> Agent B (e.g., implementer -> reviewer), pass `handoff_from: "c..."` plus a 1-sentence instruction so the Rust hub pipes the full artifact locally at **0 Master token copy cost**.
 - **Long async tasks (> 5 min)**: Run `"$HOME/.gemini/config/plugins/external-model-subagents/bin/ext-models-mcp" run --cwd "<dir>" -H <harness> -m <model> - <<'EOF'` via `run_command` in the background (`WaitMsBeforeAsync: 1000`) and wait for native task completion notification.
 
+- Do not add a `schedule` timer to a background `run_command`: `run` streams stderr to Background Task Output, and the host wakes the main conversation when the process exits.
+- If the subagent only launched a remote job (e.g. an ECS worker), wait with a background command that checks its status and prints periodic heartbeats. On terminal status, print the outcome and immediately `exit 0` to wake the conversation; do not use a silent `schedule` timer.
+
 ## 5. Observe, steer and cancel a running target
+
+After an automatic wake-up, start the first line with the completed subagent's `call_id` and its key conclusion.
 
 In Antigravity, call `dispatch` once with the desired `targets`. For a three-way review, use `[{"harness":"codex"},{"harness":"claude"},{"harness":"zcode"}]` after checking availability with `status`. ZCode 0.18 requires the dispatch-wide `keep_session: true` for fresh runs. An installed Trae CLI can also serve as a target. A host that negotiates MCP Apps displays the run view in the conversation. Select a target tab to inspect its call ID, replies, tool calls, file changes and status.
 

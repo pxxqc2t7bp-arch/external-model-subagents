@@ -103,6 +103,7 @@ pub fn tools_schema() -> Value {
                     "provider": { "type": "string", "description": "Optional provider override (e.g. 'openai' subscription vs 'litellm' gateway)." },
                     "model": { "type": "string", "description": "Model ID or shorthand (e.g. '5.4codex', 'sonnet-4.6', 'opus')." },
                     "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"] },
+                    "service_tier": { "type": "string", "description": "Optional Codex service tier (e.g. 'fast', 'default')." },
                     "mode": { "type": "string", "enum": ["plan", "write", "full"], "description": "Default 'plan' (read-only)." },
                     "project_rules": { "type": "string", "enum": ["smart", "on", "off"], "description": "AGENTS.md/CLAUDE.md handling (default 'smart')." },
                     "capabilities": { "type": "string", "enum": ["code", "full"], "description": "'code' (default: built-in+skills, 0 MCP) or 'full' (all plugins/MCPs)." },
@@ -115,7 +116,7 @@ pub fn tools_schema() -> Value {
                     "keep_session": { "type": "boolean", "description": "Persist session on disk for multi-turn reuse." },
                     "targets": {
                         "type": "array",
-                        "description": "Up to 4 parallel targets: [{harness, provider, model, effort, prompt}].",
+                        "description": "Up to 4 parallel targets: [{harness, provider, model, effort, service_tier, prompt}].",
                         "items": { "type": "object" }
                     },
                     "timeout_ms": { "type": "integer", "description": "Total timeout ms (default 300000)." },

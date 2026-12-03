@@ -140,6 +140,7 @@ fn cmd_run(args: &[String]) -> i32 {
     let mut mcps: Vec<Value> = Vec::new();
     let mut context_files: Vec<Value> = Vec::new();
     let mut positional_prompt: Vec<String> = Vec::new();
+    let mut quiet = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -156,6 +157,11 @@ fn cmd_run(args: &[String]) -> i32 {
             }
             "--model" | "-m" if next.is_some() => {
                 obj.insert("model".into(), json!(next.unwrap()));
+                i += 1;
+            }
+            "--quiet" | "-q" => quiet = true,
+            "--service-tier" if next.is_some() => {
+                obj.insert("service_tier".into(), json!(next.unwrap()));
                 i += 1;
             }
             "--effort" if next.is_some() => {
@@ -247,6 +253,7 @@ fn cmd_run(args: &[String]) -> i32 {
     obj.insert("prompt".into(), json!(prompt));
 
     let cancel = Arc::new(AtomicBool::new(false));
+    ext_models_mcp::events::set_stderr_mirror(!quiet);
     let (is_err, out) = execute_dispatch(&Value::Object(obj), cancel);
     println!("{out}");
     if is_err {
@@ -269,6 +276,8 @@ fn print_help() {
            -H, --harness <codex|claude|trae|zcode|auto>\n  \
            -P, --provider <id>       Provider override (e.g. 'openai' vs 'litellm')\n  \
            -m, --model <id>          Model ID or shorthand\n  \
+           -q, --quiet               Suppress live progress on stderr\n  \
+           --service-tier <fast|default>  Codex service tier\n  \
            -C, --cwd <dir>           Target project directory\n  \
            --mode <plan|write|full>  Permission mode (default: plan)\n  \
            --rules <smart|on|off>    Project AGENTS.md/CLAUDE.md policy (default: smart)\n  \

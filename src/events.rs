@@ -5,10 +5,16 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const LINE_LIMIT: usize = 16 * 1024;
+static STDERR_MIRROR: AtomicBool = AtomicBool::new(false);
+
+pub fn set_stderr_mirror(enabled: bool) {
+    STDERR_MIRROR.store(enabled, Ordering::Relaxed);
+}
 
 /// Category of an adapter's tool invocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +112,52 @@ pub enum AgentEvent {
         state: String,
         duration_ms: u64,
     },
+}
+
+pub fn format_progress_line(call_id: &str, ev: &AgentEvent, t_ms: u64) -> String {
+    use AgentEvent::*;
+    fn compact(text: &str) -> String {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        truncate_chars(&text, 160).to_owned()
+    }
+    let body = match ev {
+        Started {
+            harness,
+            model,
+            mode,
+            transport,
+            ..
+        } => format!(
+            "started {harness}{} ({mode}, {transport})",
+            model
+                .as_ref()
+                .map(|name| format!("/{name}"))
+                .unwrap_or_default()
+        ),
+        Transport {
+            steering,
+            transport,
+        } => format!("transport {transport} ({})", steering.as_str()),
+        Thinking { text } => format!("thinking {}", compact(text)),
+        Message { text } => format!("message {}", compact(text)),
+        Log { text } => format!("log {}", compact(text)),
+        ToolCall { kind, title, .. } => format!("tool_call [{}] {}", kind.as_str(), compact(title)),
+        ToolResult { ok, summary, .. } => format!(
+            "tool_result {} {}",
+            if *ok { "ok" } else { "error" },
+            compact(summary)
+        ),
+        FileChange { path, change } => format!("file_change {change} {path}"),
+        Steer { delivery, text } => format!("steer {delivery} {}", compact(text)),
+        Turn { turn, state } => format!("turn {turn} {state}"),
+        Status { state, duration_ms } => format!("status {state} ({duration_ms}ms)"),
+    };
+    format!(
+        "[{call_id} {:02}:{:02}] {}",
+        t_ms / 60000,
+        t_ms / 1000 % 60,
+        body.split_whitespace().collect::<Vec<_>>().join(" ")
+    )
 }
 
 impl AgentEvent {
@@ -292,6 +344,7 @@ pub fn follow_events(
 
 /// Single writer for a private append-only JSONL transcript.
 pub struct Journal {
+    call_id: String,
     file: File,
     path: PathBuf,
     seq: u64,
@@ -312,6 +365,7 @@ impl Journal {
             .mode(0o600)
             .open(&path)?;
         Ok(Self {
+            call_id: call_id.into(),
             file,
             path,
             seq: 0,
@@ -348,6 +402,11 @@ impl Journal {
             Ok(()) => {
                 self.seq += 1;
                 self.last_event_ms = elapsed;
+                if STDERR_MIRROR.load(Ordering::Relaxed) {
+                    let mut err = io::stderr().lock();
+                    let _ = writeln!(err, "{}", format_progress_line(&self.call_id, ev, elapsed));
+                    let _ = err.flush();
+                }
                 if let AgentEvent::Status { duration_ms, .. } = ev {
                     self.duration_ms = Some(*duration_ms);
                 }

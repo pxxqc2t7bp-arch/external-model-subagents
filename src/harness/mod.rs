@@ -95,6 +95,7 @@ impl CapabilityMode {
 
 #[derive(Clone, Debug)]
 pub struct DispatchTarget {
+    pub service_tier: Option<String>,
     pub harness: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -104,6 +105,7 @@ pub struct DispatchTarget {
 
 #[derive(Clone, Debug)]
 pub struct RunRequest {
+    pub service_tier: Option<String>,
     pub call_id: String,
     pub prompt: String,
     pub effective_prompt: String,
@@ -820,6 +822,7 @@ fn prepare(plan: TargetPlan, deps: &Deps) -> Result<Prepared<'_>, String> {
         provider: route.provider.clone(),
         model: route.model.clone(),
         effort: target.effort,
+        service_tier: target.service_tier,
         session_id: resolved_sid,
         keep_session,
         review_base,
@@ -1218,11 +1221,23 @@ fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, S
 }
 
 fn parse_targets(args: &Value) -> Vec<DispatchTarget> {
+    fn tier(value: &Value) -> Option<String> {
+        value
+            .get("service_tier")?
+            .as_str()
+            .filter(|s| {
+                (1..=32).contains(&s.len())
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
+            .map(String::from)
+    }
     if let Some(arr) = args.get("targets").and_then(Value::as_array) {
         if !arr.is_empty() {
             return arr
                 .iter()
                 .map(|t| DispatchTarget {
+                    service_tier: tier(t).or_else(|| tier(args)),
                     harness: t
                         .get("harness")
                         .and_then(Value::as_str)
@@ -1236,6 +1251,7 @@ fn parse_targets(args: &Value) -> Vec<DispatchTarget> {
         }
     }
     vec![DispatchTarget {
+        service_tier: tier(args),
         harness: args
             .get("harness")
             .and_then(Value::as_str)
