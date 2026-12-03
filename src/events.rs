@@ -2,11 +2,11 @@
 use crate::stream::{artifact_dir, read_bounded_line, safe_call_id, truncate_chars};
 use serde_json::{json, Value};
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const LINE_LIMIT: usize = 16 * 1024;
 
@@ -57,6 +57,9 @@ impl Steering {
 #[derive(Debug)]
 pub enum AgentEvent {
     Started {
+        group_id: String,
+        label: String,
+        task: String,
         harness: String,
         model: Option<String>,
         mode: String,
@@ -113,13 +116,16 @@ impl AgentEvent {
         }
         let mut v = match self {
             Self::Started {
+                group_id,
+                label,
+                task,
                 harness,
                 model,
                 mode,
                 steering,
                 transport,
             } => {
-                json!({"type": "started", "harness": field(harness), "model": model.as_deref().map(field), "mode": field(mode), "steering": steering.as_str(), "transport": field(transport)})
+                json!({"type": "started", "group_id": field(group_id), "label": field(label), "task": field(task), "harness": field(harness), "model": model.as_deref().map(field), "mode": field(mode), "steering": steering.as_str(), "transport": field(transport)})
             }
             Self::Thinking { text } => json!({"type": "thinking", "text": field(text)}),
             Self::Transport {
@@ -160,12 +166,90 @@ impl AgentEvent {
     }
 }
 
-fn journal_path(id: &str) -> io::Result<PathBuf> {
+pub(crate) fn journal_path(id: &str) -> io::Result<PathBuf> {
     let id = safe_call_id(id);
     if id.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty call ID"));
     }
     Ok(artifact_dir()?.join(format!("{id}.events.jsonl")))
+}
+
+pub struct DiskRunSummary {
+    pub call_id: String,
+    pub group_id: String,
+    pub label: String,
+    pub task: String,
+    pub harness: String,
+    pub model: Option<String>,
+    pub mode: String,
+    pub steering: String,
+    pub transport: String,
+    pub status: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub seq: u64,
+    pub updated_ms: u64,
+}
+
+pub fn read_disk_summary(path: &Path) -> Option<DiskRunSummary> {
+    let call_id = path.file_name()?.to_str()?.strip_suffix(".events.jsonl")?;
+    let file = File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    let updated = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut bytes = Vec::new();
+    (&mut reader)
+        .take((LINE_LIMIT + 1) as u64)
+        .read_until(b'\n', &mut bytes)
+        .ok()?;
+    let first: Value = serde_json::from_slice(&bytes).ok()?;
+    if first["type"] != "started" {
+        return None;
+    }
+    let field = |key: &str| first[key].as_str().unwrap_or_default().to_owned();
+    let mut summary = DiskRunSummary {
+        call_id: call_id.into(),
+        group_id: first["group_id"].as_str().unwrap_or(call_id).into(),
+        label: field("label"),
+        task: field("task"),
+        harness: field("harness"),
+        model: first["model"].as_str().map(str::to_owned),
+        mode: field("mode"),
+        steering: field("steering"),
+        transport: field("transport"),
+        status: None,
+        duration_ms: None,
+        seq: first["seq"].as_u64().unwrap_or_default(),
+        updated_ms: updated.as_millis() as u64,
+    };
+    let tail = metadata.len().min(16384);
+    reader.seek(SeekFrom::End(-(tail as i64))).ok()?;
+    bytes.clear();
+    reader.take(tail).read_to_end(&mut bytes).ok()?;
+    for line in bytes.split(|&byte| byte == b'\n') {
+        let Ok(event) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let (Some(kind), Some(seq)) = (event["type"].as_str(), event["seq"].as_u64()) else {
+            continue;
+        };
+        summary.seq = seq;
+        match kind {
+            "status" => {
+                summary.status = event["state"].as_str().map(str::to_owned);
+                summary.duration_ms = event["duration_ms"].as_u64();
+            }
+            "transport" => {
+                if let Some(value) = event["transport"].as_str() {
+                    summary.transport = value.into();
+                }
+                if let Some(value) = event["steering"].as_str() {
+                    summary.steering = value.into();
+                }
+            }
+            _ => (),
+        }
+    }
+    Some(summary)
 }
 
 /// Replay a transcript from the start, then tail complete records until its final status.
@@ -212,6 +296,8 @@ pub struct Journal {
     path: PathBuf,
     seq: u64,
     start: Instant,
+    pub(crate) last_event_ms: u64,
+    pub(crate) duration_ms: Option<u64>,
     error: Option<io::Error>,
 }
 
@@ -230,6 +316,8 @@ impl Journal {
             path,
             seq: 0,
             start: Instant::now(),
+            last_event_ms: 0,
+            duration_ms: None,
             error: None,
         })
     }
@@ -239,7 +327,8 @@ impl Journal {
         if self.error.is_some() {
             return self.seq;
         }
-        let mut value = ev.to_json(self.seq + 1, self.start.elapsed().as_millis() as u64);
+        let elapsed = self.start.elapsed().as_millis() as u64;
+        let mut value = ev.to_json(self.seq + 1, elapsed);
         let mut line = value.to_string();
         // JSON escaping can expand a text byte sixfold. Shorten the longest string
         // field until even a control-character-heavy event fits the reader's limit.
@@ -256,7 +345,13 @@ impl Journal {
         }
         line.push('\n');
         match self.file.write_all(line.as_bytes()) {
-            Ok(()) => self.seq += 1,
+            Ok(()) => {
+                self.seq += 1;
+                self.last_event_ms = elapsed;
+                if let AgentEvent::Status { duration_ms, .. } = ev {
+                    self.duration_ms = Some(*duration_ms);
+                }
+            }
             Err(err) => self.error = Some(err),
         }
         self.seq

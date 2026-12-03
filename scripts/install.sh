@@ -21,7 +21,7 @@ if [[ "$(uname -s)" == "Darwin" ]] && command -v codesign >/dev/null 2>&1; then
 fi
 
 echo "[2/3] Staging clean plugin bundle to: $DEST_DIR"
-mkdir -p "$DEST_DIR/bin" "$DEST_DIR/skills/external-model-subagents" "$DEST_DIR/scripts"
+mkdir -p "$DEST_DIR/bin" "$DEST_DIR/skills/external-model-subagents" "$DEST_DIR/scripts" "$DEST_DIR/sidecars/run-view"
 
 # Remove legacy v1.x Node MCP servers and redundant subagent markdowns if upgrading
 rm -rf "$DEST_DIR/agents" \
@@ -39,6 +39,7 @@ if [[ "$(uname -s)" == "Darwin" ]] && command -v codesign >/dev/null 2>&1; then
 fi
 cp "$SRC_DIR/plugin.json" "$DEST_DIR/plugin.json"
 cp "$SRC_DIR/mcp_config.json" "$DEST_DIR/mcp_config.json"
+cp "$SRC_DIR/sidecars/run-view/sidecar.json" "$DEST_DIR/sidecars/run-view/sidecar.json"
 cp "$SRC_DIR/harnesses.example.json" "$DEST_DIR/harnesses.example.json"
 cp "$SRC_DIR/models.example.json" "$DEST_DIR/models.example.json"
 cp "$SRC_DIR/README.md" "$DEST_DIR/README.md"

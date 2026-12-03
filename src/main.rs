@@ -24,6 +24,7 @@ fn main() {
         None | Some("mcp") => serve_stdio(),
         Some("status") => cmd_status(&args[1..]),
         Some("run") => cmd_run(&args[1..]),
+        Some("ui") => cmd_ui(&args[1..]),
         Some("watch") => cmd_watch(&args[1..]),
         Some("-h") | Some("--help") | Some("help") => {
             print_help();
@@ -39,6 +40,24 @@ fn main() {
         }
     };
     process::exit(code);
+}
+
+fn cmd_ui(args: &[String]) -> i32 {
+    let port = match args {
+        [] => env::var("ANTIGRAVITY_SIDECAR_WEB_PORT").ok(),
+        [flag, port] if flag == "--port" => Some(port.clone()),
+        _ => {
+            eprintln!("Usage: ext-models-mcp ui [--port <N>]");
+            return 2;
+        }
+    };
+    match port.as_deref().unwrap_or("0").parse() {
+        Ok(port) => ext_models_mcp::ui_server::serve(port),
+        Err(_) => {
+            eprintln!("ui port must be an integer from 0 to 65535");
+            2
+        }
+    }
 }
 
 fn cmd_watch(args: &[String]) -> i32 {
@@ -116,6 +135,7 @@ fn cmd_status(args: &[String]) -> i32 {
 }
 
 fn cmd_run(args: &[String]) -> i32 {
+    let _ctl = ext_models_mcp::control::start_server();
     let mut obj = Map::new();
     let mut mcps: Vec<Value> = Vec::new();
     let mut context_files: Vec<Value> = Vec::new();
@@ -241,6 +261,7 @@ fn print_help() {
         "ext-models-mcp {} — Heap-bounded Rust MCP hub for external CLI coding harnesses\n\n\
          USAGE:\n  \
            ext-models-mcp [mcp]                       Start stdio MCP server\n  \
+           ext-models-mcp ui [--port <N>]             Start the local sidecar dashboard\n  \
            ext-models-mcp status [--probe] [--cwd D]  Inspect harnesses, providers, models & heap\n  \
            ext-models-mcp run [OPTIONS] [PROMPT|-]    Run a task directly (reads stdin if '-')\n  \
            ext-models watch <call_id>                 Follow a target's transcript until it ends\n\n\

@@ -84,7 +84,7 @@ pub(super) fn events(args: &Value, cancelled: &AtomicBool) -> Result<Value, Stri
     }
 }
 
-pub(super) fn steer(args: &Value) -> Result<Value, String> {
+pub(crate) fn steer(args: &Value) -> Result<Value, String> {
     let run = target(args)?;
     let text = args["text"].as_str().ok_or("text must be a string")?;
     if text.trim().is_empty() {
@@ -131,7 +131,7 @@ pub(super) fn steer(args: &Value) -> Result<Value, String> {
     Ok(json!({"ok": true, "delivery": "queued"}))
 }
 
-pub(super) fn cancel(args: &Value) -> Result<Value, String> {
+pub(crate) fn cancel(args: &Value) -> Result<Value, String> {
     let run = target(args)?;
     let status = run.status.lock().unwrap_or_else(|e| e.into_inner());
     if *status != RunStatus::Running {

@@ -58,6 +58,10 @@ pub struct RunHandle {
     pub model: Option<String>,
     /// One-based target label.
     pub label: String,
+    pub task: String,
+    pub mode: String,
+    pub transport: Mutex<String>,
+    pub started_epoch_ms: u64,
     /// Advertised steering capability.
     pub steering: Steering,
     /// Whether the active turn supports interruption.
@@ -116,7 +120,9 @@ impl RunHandle {
     /// Update the capability visible to both concurrent senders and journal readers.
     pub fn set_steering(&self, mode: Steering, transport: &str) {
         let mut queue = self.steer.lock().unwrap_or_else(|e| e.into_inner());
-        if queue.mode.unwrap_or(self.steering) != mode {
+        let mut current = self.transport.lock().unwrap_or_else(|e| e.into_inner());
+        if queue.mode.unwrap_or(self.steering) != mode || *current != transport {
+            transport.clone_into(&mut current);
             queue.mode = Some(mode);
             if let Some(events) = &self.events {
                 events.emit(AgentEvent::Transport {
@@ -212,6 +218,16 @@ pub fn registry() -> &'static RunRegistry {
 }
 
 impl RunRegistry {
+    pub fn list(&self) -> Vec<Arc<RunHandle>> {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries
+            .order
+            .iter()
+            .rev()
+            .map(|id| entries.runs[id].clone())
+            .collect()
+    }
+
     /// Register a target under its dispatch group.
     pub fn register(&self, h: Arc<RunHandle>) {
         self.register_group(std::iter::once(h));

@@ -1,6 +1,6 @@
 //! Stdio JSON-RPC 2.0 loop with cancellable dispatch and transcript workers.
 
-mod app_tools;
+pub(crate) mod app_tools;
 
 use crate::harness::{build_status_report, execute_dispatch};
 use crate::protocol::{
@@ -72,6 +72,7 @@ struct ToolCtx {
 
 /// Serve one MCP session until the host closes stdin.
 pub fn serve_stdio() -> i32 {
+    let _ctl = crate::control::start_server();
     static CAPS: OnceLock<ClientCaps> = OnceLock::new();
     let ctx = ToolCtx {
         writer: RpcWriter::default(),

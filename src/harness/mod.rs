@@ -428,6 +428,7 @@ pub fn execute_dispatch(args: &Value, cancel: Arc<AtomicBool>) -> (bool, String)
     let group_id = next_call_id();
     let registration = Registration {
         args,
+        prompt: raw_prompt,
         group_id: &group_id,
         mode,
         review: review_base.is_some(),
@@ -512,6 +513,7 @@ pub fn execute_dispatch(args: &Value, cancel: Arc<AtomicBool>) -> (bool, String)
 
 struct Registration<'a> {
     args: &'a Value,
+    prompt: &'a str,
     group_id: &'a str,
     mode: WorkMode,
     review: bool,
@@ -556,6 +558,32 @@ impl Registration<'_> {
         let journal =
             Journal::create(&call_id).map_err(|e| format!("Failed to create transcript: {e}"))?;
         let events = EventSink::new(journal);
+        let prompt = target
+            .prompt_override
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or(self.prompt);
+        let mut task = String::new();
+        for word in prompt.split_whitespace() {
+            if !task.is_empty() {
+                task.push(' ');
+            }
+            let part = crate::stream::truncate_chars(word, 200 - task.len());
+            task.push_str(part);
+            if part.len() < word.len() || task.len() == 200 {
+                break;
+            }
+        }
+        let mode = match self.mode {
+            WorkMode::Plan => "plan",
+            WorkMode::Write => "write",
+            WorkMode::Full => "full",
+        };
+        let transport = if use_app_server {
+            "codex app-server"
+        } else {
+            "cli"
+        };
         let handle = Arc::new(RunHandle {
             call_id,
             group_id: self.group_id.to_owned(),
@@ -563,6 +591,13 @@ impl Registration<'_> {
             harness: route.harness.clone(),
             model: route.model.clone(),
             label: format!("Target #{}", index + 1),
+            task,
+            mode: mode.into(),
+            transport: Mutex::new(transport.into()),
+            started_epoch_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
             steering,
             live_interrupt: false,
             events: Some(events.clone()),
@@ -578,21 +613,14 @@ impl Registration<'_> {
             ..Default::default()
         };
         state.emit(AgentEvent::Started {
+            group_id: handle.group_id.clone(),
+            label: handle.label.clone(),
+            task: handle.task.clone(),
             harness: route.harness.clone(),
             model: route.model.clone(),
-            mode: match self.mode {
-                WorkMode::Plan => "plan",
-                WorkMode::Write => "write",
-                WorkMode::Full => "full",
-            }
-            .into(),
+            mode: mode.into(),
             steering,
-            transport: if use_app_server {
-                "codex app-server"
-            } else {
-                "cli"
-            }
-            .into(),
+            transport: transport.into(),
         });
         Ok((
             route,
