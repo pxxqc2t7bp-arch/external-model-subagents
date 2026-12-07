@@ -153,6 +153,11 @@ pub(super) fn execute(
                     states[index] = State::pruned(env, index, node, reason);
                     propagate = true;
                 } else if running < limit && node.parents & !done == 0 {
+                    if let Err(err) = env.reserve(index, &node.id) {
+                        states[index] = State::Pruned(err.to_string());
+                        propagate = true;
+                        continue;
+                    }
                     let prompt = prompt(&nodes, &states, node, task);
                     let bits = &completions;
                     let scheduler = thread::current();
@@ -172,7 +177,7 @@ pub(super) fn execute(
                                     "dispatch cancelled".into(),
                                 );
                             }
-                            finish(env.run_target(
+                            finish(env.run_reserved_target(
                                 (index, &node.id, &node.target),
                                 &prompt,
                                 if node.parents == 0 { handoff } else { None },

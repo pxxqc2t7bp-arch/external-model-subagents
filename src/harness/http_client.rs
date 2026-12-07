@@ -305,6 +305,7 @@ impl HarnessAdapter for HttpHarnessAdapter {
         let line = line.trim();
         if let Some(status) = line.strip_prefix(STATUS) {
             let code = status.parse::<u16>().unwrap_or(0);
+            state.http_429 = code == 429;
             if !(200..=299).contains(&code) {
                 if !state.is_error {
                     state.last_message = Some(format!("HTTP status {code}"));
@@ -323,13 +324,7 @@ impl HarnessAdapter for HttpHarnessAdapter {
             return;
         };
         if let Some(error) = v.get("error").filter(|e| !e.is_null()) {
-            state.is_error = true;
-            state.last_message = Some(
-                error["message"]
-                    .as_str()
-                    .or_else(|| error.as_str())
-                    .map_or_else(|| error.to_string(), String::from),
-            );
+            state.adapter_error(error);
             return;
         }
         if state.is_error {

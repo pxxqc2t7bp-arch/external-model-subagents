@@ -1,0 +1,13 @@
+{
+  "prompt": "Review the current changes and recommend whether to merge.",
+  "mode": "plan",
+  "budget": { "max_starts": 3 },
+  "swarm": {
+    "type": "dag",
+    "nodes": [
+      { "id": "behavior", "harness": "codex", "role": "behavior analyst" },
+      { "id": "coverage", "harness": "claude", "role": "test coverage analyst" },
+      { "id": "summary", "harness": "codex", "role": "synthesize both analyses into a merge recommendation", "depends_on": ["behavior", "coverage"] }
+    ]
+  }
+}

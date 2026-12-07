@@ -90,13 +90,15 @@ ext-models-mcp debug c12345_1
 ext-models-mcp replay c12345_1
 ```
 
+`examples/swarm/review.json`（并行评审）和 `examples/swarm/fan-in.json`（两路分析汇入一个综合节点）都是完整的 `dispatch` 参数。配方可离线解析；执行时需要对应的 harness。`budget.max_starts` 硬性限制可预留的 worker 数；一旦已完成调用的 token 达到 `budget.soft_total_tokens`，只阻止后续启动。报告列出总用量与估算占比，不中断在途调用，也不承诺 token 或费用硬上限。
+
 ## 安全边界与扩展配置说明
 
 当显式开启 `capabilities="full"` 时，子代理可调用用户已配置的外部 MCP 服务与插件（携带各自的凭据与外部副作用权限，可能读写 Git worktree 之外的资源），因此仅应在受信任的配置与任务下启用；默认 `capabilities="code"` 不挂载任何外部 MCP。`codex`、`claude` 和 Trae Next 会自动屏蔽本中枢自身的递归 MCP 与桌面控制类 MCP。Trae Next 通过 `project_doc_max_bytes=0` 实现 `project_rules="off"`，旧版 Trae（`coco`）则通过提示词传达该设置。
 
 | 配置文件 | 支持字段契约 |
 | :--- | :--- |
-| `harnesses.json` | 每个 CLI 条目必填 `id` 与 `binary`；可选字段为 `strengths`、`args`、`plan_flags`、`write_flags`、`full_flags`、`prompt_via_stdin`、`json_result_field`。参数模板单遍展开 `{cwd}`、`{model}` 与 `{prompt}`。 |
+| `harnesses.json` | 每个 CLI 条目必填 `id` 与 `binary`；可选 `strengths`、`args`、`resume_args`（提供会话 ID 时替代 `args`）、`plan_flags`、`write_flags`、`full_flags`、`prompt_via_stdin`、`json_result_field`。模板单遍展开 `{cwd}`、`{model}`、`{effort}`、`{session_id}`、`{prompt}`。`{?effort:--effort}` 展开为两个参数；`{?model:--model={model}}` 展开为一个参数。值为空或缺失时整项省略，参见 `harnesses.example.json`。 |
 | `http-harnesses.json` | 每个条目必填 `id`、`endpoint`、`api_key_env` 与 `default_model`；可选字段为 `strengths`、`models`、`extra_headers` 与 `response_format`（别名 `format`，支持 `openai_sse` 或 `anthropic_sse`）。 对于 `openai_sse` 端点，可设置 `"include_usage": true` 请求流式用量数据。 |
 | `models.json` | 顶层按 harness 名称映射为 `{provider名称: [模型ID数组]}`。 |
 
@@ -107,6 +109,7 @@ ext-models-mcp replay c12345_1
 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `EXT_MODELS_MAX_HEAP_MB` | `16` | Rust 进程硬堆内存上限（MiB，范围 `4..=256`） |
+| `EXT_MODELS_COOLDOWN_SECS` | `300` | 确认 429 或结构化配额错误后，自动路由跳过该 harness/provider；设为 `0` 可关闭。`status` 显示剩余秒数；显式路由不受影响。 |
 | `EXT_MODELS_MAX_JOBS` | `3` | 最大并发外部 CLI / HTTP 子进程数（`1..=12`） |
 | `EXT_MODELS_ARTIFACT_TTL_DAYS` | `7` | 自动清理 `/tmp/ext-models` 过期产物的天数（`0` = 禁用） |
 | `EXT_MODELS_DEFAULT_RULES` | `smart` | 默认 `project_rules` 策略（`smart` \| `on` \| `off`） |

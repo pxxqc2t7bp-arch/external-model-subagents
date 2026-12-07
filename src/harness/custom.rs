@@ -15,6 +15,7 @@ pub struct CustomCliAdapter {
     binary_name: String,
     strengths: String,
     args_template: Vec<String>,
+    resume_args: Option<Vec<String>>,
     plan_flags: Vec<String>,
     write_flags: Vec<String>,
     full_flags: Vec<String>,
@@ -92,6 +93,7 @@ fn parse_adapter(item: &Value) -> Option<CustomCliAdapter> {
                 | "binary"
                 | "strengths"
                 | "args"
+                | "resume_args"
                 | "plan_flags"
                 | "write_flags"
                 | "full_flags"
@@ -119,6 +121,19 @@ fn parse_adapter(item: &Value) -> Option<CustomCliAdapter> {
             .map(|v| v.as_str().map(String::from))
             .collect(),
     };
+    let args_template = strings("args")?;
+    let resume_args = match item.get("resume_args") {
+        Some(_) => Some(strings("resume_args")?),
+        None => None,
+    };
+    for template in args_template.iter().chain(resume_args.iter().flatten()) {
+        if template.starts_with("{?") {
+            let (key, flag) = condition(template)?;
+            if !matches!(key, "model" | "effort" | "session_id") || flag.is_empty() {
+                return None;
+            }
+        }
+    }
     Some(CustomCliAdapter {
         id: super::catalog::canonical_harness_id(id),
         binary_name: binary.into(),
@@ -126,7 +141,8 @@ fn parse_adapter(item: &Value) -> Option<CustomCliAdapter> {
             .get("strengths")
             .map_or(Some("Custom external CLI harness"), Value::as_str)?
             .into(),
-        args_template: strings("args")?,
+        args_template,
+        resume_args,
         plan_flags: strings("plan_flags")?,
         write_flags: strings("write_flags")?,
         full_flags: strings("full_flags")?,
@@ -138,6 +154,13 @@ fn parse_adapter(item: &Value) -> Option<CustomCliAdapter> {
             None => None,
         },
     })
+}
+
+fn condition(template: &str) -> Option<(&str, &str)> {
+    template
+        .strip_prefix("{?")?
+        .strip_suffix('}')?
+        .split_once(':')
 }
 
 impl HarnessAdapter for CustomCliAdapter {
@@ -181,9 +204,22 @@ impl HarnessAdapter for CustomCliAdapter {
 
         let mut used_prompt_placeholder = false;
         let cwd = req.cwd.to_string_lossy();
-        let mut templates = self.args_template.iter().peekable();
+        let optional = |key: &str| {
+            match key {
+                "model" => req.model.as_deref(),
+                "effort" => req.effort.as_deref(),
+                "session_id" => req.session_id.as_deref(),
+                _ => None,
+            }
+            .filter(|value| !value.is_empty())
+        };
+        let mut templates = optional("session_id")
+            .and(self.resume_args.as_ref())
+            .unwrap_or(&self.args_template)
+            .iter()
+            .peekable();
         while let Some(tpl) = templates.next() {
-            if req.model.is_none()
+            if optional("model").is_none()
                 && matches!(tpl.as_str(), "--model" | "-m")
                 && templates
                     .next_if(|next| next.as_str() == "{model}")
@@ -191,6 +227,17 @@ impl HarnessAdapter for CustomCliAdapter {
             {
                 continue;
             }
+            let tpl = if let Some((key, flag)) = condition(tpl) {
+                let Some(value) = optional(key) else { continue };
+                if !flag.contains('{') {
+                    args.push(flag.into());
+                    args.push(value.into());
+                    continue;
+                }
+                flag
+            } else {
+                tpl
+            };
             let mut expanded = String::new();
             for chunk in tpl.split_inclusive('}') {
                 let Some((prefix, key)) = chunk.strip_suffix('}').and_then(|s| s.rsplit_once('{'))
@@ -200,7 +247,7 @@ impl HarnessAdapter for CustomCliAdapter {
                 };
                 let value = match key {
                     "cwd" => cwd.as_ref(),
-                    "model" => req.model.as_deref().unwrap_or(""),
+                    "model" | "effort" | "session_id" => optional(key).unwrap_or(""),
                     "prompt" => {
                         used_prompt_placeholder = true;
                         &prompt
@@ -259,6 +306,10 @@ impl HarnessAdapter for CustomCliAdapter {
                         }
                         state.observe(crate::turn::UiEvent::ReplyReplace(txt));
                         state.record_result(txt);
+                        return;
+                    }
+                    if self.json_result_field.is_some() && v["error"].is_object() {
+                        state.adapter_error(&v["error"]);
                         return;
                     }
                     if self.json_result_field.is_some()

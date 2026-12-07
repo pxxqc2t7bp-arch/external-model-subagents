@@ -1,0 +1,13 @@
+{
+  "prompt": "Review the current changes. Cite file locations for findings and propose a focused test for each.",
+  "mode": "plan",
+  "budget": { "max_starts": 2 },
+  "swarm": {
+    "type": "panel",
+    "parallel": true,
+    "agents": [
+      { "harness": "codex", "role": "correctness reviewer" },
+      { "harness": "claude", "role": "maintainability reviewer" }
+    ]
+  }
+}

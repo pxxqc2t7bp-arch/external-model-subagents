@@ -1,4 +1,5 @@
 //! Per-call token accounting and bounded local history.
+use crate::error::{ErrorKind, RichError};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -6,6 +7,7 @@ use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -139,7 +141,7 @@ impl CallMetrics {
             raw.output_tokens = estimate_tokens(output_text);
         }
         let out = raw.output_tokens;
-        let sum = raw.input_tokens + out;
+        let sum = raw.input_tokens.saturating_add(out);
         raw.total_tokens = if estimated {
             sum
         } else {
@@ -210,6 +212,94 @@ impl CallMetrics {
     }
 }
 
+pub struct Budget {
+    max_starts: u32,
+    soft_total_tokens: Option<u64>,
+    starts: AtomicU32,
+    tokens: Mutex<(u64, u64)>, // completed total, estimated subset
+}
+
+impl Budget {
+    pub fn parse(value: &Value) -> Result<Self, RichError> {
+        let invalid = |msg| RichError::new(ErrorKind::InvalidInput, msg);
+        let fields = value
+            .as_object()
+            .ok_or_else(|| invalid("budget must be an object"))?;
+        let mut max_starts = u32::MAX;
+        let mut soft_total_tokens = None;
+        for (key, value) in fields {
+            match key.as_str() {
+                "max_starts" => {
+                    max_starts = value
+                        .as_u64()
+                        .and_then(|n| n.try_into().ok())
+                        .ok_or_else(|| invalid("budget.max_starts must be a u32"))?
+                }
+                "soft_total_tokens" => {
+                    soft_total_tokens = Some(
+                        value
+                            .as_u64()
+                            .ok_or_else(|| invalid("budget.soft_total_tokens must be a u64"))?,
+                    )
+                }
+                _ => return Err(invalid("unknown budget field")),
+            }
+        }
+        Ok(Self {
+            max_starts,
+            soft_total_tokens,
+            starts: AtomicU32::new(0),
+            tokens: Mutex::default(),
+        })
+    }
+
+    pub fn reserve(&self) -> Result<(), RichError> {
+        let spent = self
+            .soft_total_tokens
+            .map(|limit| (self.tokens.lock().unwrap(), limit));
+        if let Some((tokens, limit)) = &spent {
+            if tokens.0 >= *limit {
+                return Err(RichError::new(
+                    ErrorKind::ExecutionFailed,
+                    format!(
+                        "budget.soft_total_tokens={limit} reached (used={})",
+                        tokens.0
+                    ),
+                ));
+            }
+        }
+        self.starts
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < self.max_starts).then(|| n + 1)
+            })
+            .map(|_| ())
+            .map_err(|_| {
+                RichError::new(
+                    ErrorKind::ExecutionFailed,
+                    format!("budget.max_starts={} exhausted", self.max_starts),
+                )
+            })
+    }
+
+    pub fn complete(&self, metrics: &CallMetrics) {
+        let mut tokens = self.tokens.lock().unwrap();
+        let count = metrics.usage.total_tokens;
+        tokens.0 = tokens.0.saturating_add(count);
+        if metrics.estimated {
+            tokens.1 = tokens.1.saturating_add(count);
+        }
+    }
+
+    pub fn report(&self) -> String {
+        let (used, estimated) = *self.tokens.lock().unwrap();
+        format!(
+            "[budget: starts_reserved={} | used_tokens={used} | estimated={estimated} ({:.1}%)]",
+            self.starts.load(Ordering::Relaxed),
+            100.0 * estimated as f64 / used.max(1) as f64
+        )
+    }
+}
+
 #[derive(Default)]
 pub struct UsageAccumulator {
     calls: u64,
@@ -222,10 +312,10 @@ pub struct UsageAccumulator {
 impl UsageAccumulator {
     pub fn add(&mut self, m: &CallMetrics) {
         self.calls += 1;
-        self.in_tok += m.usage.input_tokens;
-        self.out_tok += m.usage.output_tokens;
-        self.tot_tok += m.usage.total_tokens;
-        self.cache_tok += m.usage.cached_tokens;
+        self.in_tok = self.in_tok.saturating_add(m.usage.input_tokens);
+        self.out_tok = self.out_tok.saturating_add(m.usage.output_tokens);
+        self.tot_tok = self.tot_tok.saturating_add(m.usage.total_tokens);
+        self.cache_tok = self.cache_tok.saturating_add(m.usage.cached_tokens);
         self.estimated += u64::from(m.estimated);
     }
     pub fn format_banner(&self, prefix: &str, wall_ms: u64) -> String {

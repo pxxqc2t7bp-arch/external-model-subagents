@@ -266,7 +266,8 @@ fn spawn_tool_call(
                             let explicit =
                                 args.get("view").is_some() || args.get("turn_id").is_some();
                             match crate::turn::status(&args, &cwd) {
-                                Ok((data, text)) => {
+                                Ok((mut data, text)) => {
+                                    crate::harness::catalog::add_cooldowns(&mut data);
                                     structured = Some(data);
                                     if explicit {
                                         return (false, text);

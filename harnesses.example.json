@@ -4,7 +4,7 @@
       "id": "deepseek",
       "binary": "deepseek-cli",
       "strengths": "DeepSeek R1 reasoning, math, and algorithm synthesis",
-      "args": ["chat", "--model", "{model}"],
+      "args": ["chat", "{?model:--model}"],
       "plan_flags": [],
       "write_flags": [],
       "full_flags": [],
@@ -14,7 +14,7 @@
       "id": "kimi",
       "binary": "kimi",
       "strengths": "Long-context repository comprehension and multi-file analysis",
-      "args": ["--quiet", "--model", "{model}"],
+      "args": ["--quiet", "{?model:--model}"],
       "plan_flags": [],
       "write_flags": ["--yolo"],
       "full_flags": ["--yolo"],
@@ -24,11 +24,18 @@
       "id": "opencode",
       "binary": "opencode",
       "strengths": "OpenCode headless CLI agent",
-      "args": ["run", "--model", "{model}"],
+      "args": ["run", "{?model:--model}", "{?effort:--variant}"],
+      "resume_args": ["run", "--session", "{session_id}", "{?model:--model}", "{?effort:--variant}"],
       "plan_flags": [],
       "write_flags": [],
       "full_flags": [],
       "prompt_via_stdin": false
+    },
+    {
+      "id": "gemini",
+      "binary": "gemini",
+      "args": ["{?model:--model={model}}", "--prompt", "{prompt}"],
+      "resume_args": ["--resume", "{session_id}", "{?model:--model={model}}", "--prompt", "{prompt}"]
     },
     {
       "id": "aider",

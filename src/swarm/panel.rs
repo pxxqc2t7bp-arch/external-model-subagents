@@ -30,7 +30,7 @@ pub fn execute_panel(
             "swarm_panel_agent_started",
             || serde_json::json!({ "agent_id": id, "parallel": parallel }),
         );
-        let res = env.run_target(
+        let res = env.run_reserved_target(
             (index, &agent.role, &agent_to_target(agent)),
             &format!("You are {}.\n\n{prompt}", agent.role),
             handoff_from,
@@ -52,10 +52,12 @@ pub fn execute_panel(
             .map(|(i, agent)| {
                 let id = format!("panel_{}", i + 1);
                 let worker = parallel.then(|| {
+                    env.reserve(i, &agent.role)?;
                     let worker_id = id.clone();
                     thread::Builder::new()
                         .stack_size(256 * 1024)
                         .spawn_scoped(scope, move || run(i, &worker_id, agent))
+                        .map_err(|err| RichError::new(ErrorKind::ExecutionFailed, err.to_string()))
                 });
                 (i, id, agent, worker)
             })
@@ -65,12 +67,12 @@ pub fn execute_panel(
                 Some(Ok(worker)) => worker
                     .join()
                     .map_err(|payload| record_worker_panic(&id, payload.as_ref())),
-                Some(Err(err)) => Err(RichError::new(ErrorKind::ExecutionFailed, err.to_string())),
+                Some(Err(err)) => Err(err),
                 None if is_cancelled(&env.cancel) => Err(RichError::new(
                     ErrorKind::ExecutionFailed,
                     "Panel agent cancelled",
                 )),
-                None => Ok(run(i, &id, agent)),
+                None => env.reserve(i, &agent.role).map(|()| run(i, &id, agent)),
             };
             let (vote, output) = match result {
                 Ok((vote, output, metrics)) => {

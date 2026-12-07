@@ -90,13 +90,15 @@ ext-models-mcp debug c12345_1
 ext-models-mcp replay c12345_1
 ```
 
+`examples/swarm/review.json` (parallel panel) and `examples/swarm/fan-in.json` (two analyses feeding one synthesis) are complete `dispatch` arguments. They can be parsed offline; execution needs the named harnesses. Set `budget.max_starts` to cap worker reservations or `budget.soft_total_tokens` to stop admitting workers once completed calls reach the threshold. The budget report gives total tokens and the estimated share. In-flight work finishes, so this is not a hard token or dollar cap.
+
 ## Harness configuration and trust
 
 With `capabilities="full"`, the worker can invoke configured MCP servers and plugins with their own credentials and permissions. Those tools can read, change, or transmit data outside a Git worktree. Enable full access only for trusted user and project configurations. Codex, Claude, and Trae Next filter the hub's recursive and computer-use MCP names. Trae Next uses `project_doc_max_bytes=0` for `project_rules="off"`. Legacy Trae (`coco`) supplies prompt guidance for this setting.
 
 | File | Supported fields |
 | --- | --- |
-| `harnesses.json` | Each CLI entry requires `id` and `binary`. Optional fields are `strengths`, `args`, `plan_flags`, `write_flags`, `full_flags`, `prompt_via_stdin` and `json_result_field`. Argument templates expand `{cwd}`, `{model}` and `{prompt}` once. |
+| `harnesses.json` | Each CLI entry requires `id` and `binary`. Optional fields include `strengths`, `args`, `resume_args` (used instead of `args` with a session ID), `plan_flags`, `write_flags`, `full_flags`, `prompt_via_stdin` and `json_result_field`. Templates expand `{cwd}`, `{model}`, `{effort}`, `{session_id}` and `{prompt}` once. `{?effort:--effort}` emits two arguments; `{?model:--model={model}}` emits one. An absent or empty value omits the entire option. See `harnesses.example.json`. |
 | `http-harnesses.json` | Each entry requires `id`, `endpoint`, `api_key_env` and `default_model`. Optional fields are `strengths`, `models`, `extra_headers` and `response_format` (alias `format`), which accepts `openai_sse` or `anthropic_sse`. Set `"include_usage": true` to request streamed usage from an `openai_sse` endpoint. |
 | `models.json` | Maps each harness name to an object of provider names and their arrays of model ID strings. |
 
@@ -107,6 +109,7 @@ The two harness files accept an array of entries or an object containing a `harn
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `EXT_MODELS_MAX_HEAP_MB` | `16` | Hard heap ceiling in MiB (`4..=256`) |
+| `EXT_MODELS_COOLDOWN_SECS` | `300` | Skip a harness/provider in auto routing after a confirmed 429 or quota error. `0` disables cooldown. `status` lists active entries with seconds remaining; explicit routes bypass the table. |
 | `EXT_MODELS_MAX_JOBS` | `3` | Max concurrent child CLI/HTTP processes (`1..=12`) |
 | `EXT_MODELS_ARTIFACT_TTL_DAYS` | `7` | Auto-clean expired `/tmp/ext-models` artifacts (`0` = disable) |
 | `EXT_MODELS_DEFAULT_RULES` | `smart` | Default `project_rules` policy (`smart` \| `on` \| `off`) |

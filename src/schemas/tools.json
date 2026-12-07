@@ -10,6 +10,15 @@
           },
           "type": "array"
         },
+        "budget": {
+          "additionalProperties": false,
+          "description": "Hard starts; soft tokens stop new starts only.",
+          "properties": {
+            "max_starts": {"maximum": 4294967295, "minimum": 0, "type": "integer"},
+            "soft_total_tokens": {"minimum": 0, "type": "integer"}
+          },
+          "type": "object"
+        },
         "capabilities": {
           "description": "'code' (default: built-in+skills, 0 MCP) or 'full' (all plugins/MCPs).",
           "enum": [

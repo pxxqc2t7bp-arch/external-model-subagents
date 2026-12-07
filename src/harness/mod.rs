@@ -30,6 +30,7 @@ use crate::stream::{
 };
 use crate::swarm::types::SwarmSpec;
 use crate::turn::{SlotTracker, Turn, UiEvent};
+use crate::usage::Budget;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -194,6 +195,8 @@ pub struct ParseState {
     pub used_model: Option<String>,
     pub last_message: Option<String>,
     pub is_error: bool,
+    quota_limited: bool,
+    http_429: bool,
     pub raw_tail: TailBuffer,
     http_reasoning_seen: bool,
     http_reasoning_end: Option<usize>,
@@ -206,6 +209,29 @@ impl Default for ParseState {
 }
 
 impl ParseState {
+    fn adapter_error(&mut self, error: &Value) {
+        self.is_error = true;
+        self.quota_limited |= error["code"] == 429
+            || error["status"] == 429
+            || ["code", "type", "status"].iter().any(|key| {
+                matches!(
+                    error[key].as_str(),
+                    Some(
+                        "rate_limit_error"
+                            | "rate_limit_exceeded"
+                            | "quota_exceeded"
+                            | "insufficient_quota"
+                            | "RESOURCE_EXHAUSTED"
+                    )
+                )
+            });
+        self.last_message = Some(
+            error["message"]
+                .as_str()
+                .or_else(|| error.as_str())
+                .map_or_else(|| error.to_string(), String::from),
+        );
+    }
     fn record_result(&mut self, text: &str) {
         if self.last_message.as_deref() != Some(text) {
             self.emit(AgentEvent::Message { text: text.into() });
@@ -243,6 +269,8 @@ impl ParseState {
             used_model: None,
             last_message: None,
             is_error: false,
+            quota_limited: false,
+            http_429: false,
             raw_tail: TailBuffer::new(32 * 1024),
             first_output_at: None,
             last_output_at: None,
@@ -608,6 +636,17 @@ fn dispatch_inner(
     if !args["worktree"].is_null() && !args["worktree"].is_boolean() {
         return invalid("worktree must be a boolean");
     }
+    let budget = match args.get("budget").map(Budget::parse).transpose() {
+        Ok(budget) => budget.map(Arc::new),
+        Err(err) => return (true, err.to_string()),
+    };
+    let cooldown = match std::env::var_os("EXT_MODELS_COOLDOWN_SECS") {
+        None => Duration::from_secs(300),
+        Some(value) => match value.to_str().and_then(|s| s.parse().ok()) {
+            Some(secs) => Duration::from_secs(secs),
+            None => return invalid("EXT_MODELS_COOLDOWN_SECS must be a nonnegative integer"),
+        },
+    };
     if !args["swarm"].is_null() && !args["swarm"].is_object() {
         return invalid("swarm must be an object");
     }
@@ -752,6 +791,8 @@ fn dispatch_inner(
     let inventories = cached_inventories(&cwd, &adapters);
 
     let env = DispatchEnv {
+        budget,
+        cooldown,
         policy,
         fingerprint: Arc::new(args.clone()),
         turn_id: turn.id.clone().into(),
@@ -796,6 +837,10 @@ fn dispatch_inner(
         let header_end = text.find('\n').unwrap_or(text.len());
         text.insert_str(header_end, &format!(" [turn={}]", turn.id));
     }
+    if let Some(budget) = &env.budget {
+        text.push('\n');
+        text.push_str(&budget.report());
+    }
     let verdict = verdict
         .as_deref()
         .map(|text| crate::debug_cli::redact_str(text, &env.secrets));
@@ -839,6 +884,10 @@ fn run_targets(
     // Multi-target parallel execution on compact 256 KiB-stack worker threads.
     let mut handles = Vec::with_capacity(targets.len());
     for (index, t) in targets.into_iter().enumerate() {
+        if let Err(err) = env.reserve(index, "worker") {
+            handles.push(Err(err.to_string()));
+            continue;
+        }
         let env_c = env.clone();
         let prompt_base = raw_prompt.to_string();
         let hf_c = handoff_from.map(String::from);
@@ -847,7 +896,7 @@ fn run_targets(
             .name("ext-target".into())
             .stack_size(256 * 1024)
             .spawn(move || {
-                let res = env_c.run_target(
+                let res = env_c.run_reserved_target(
                     (index, "worker", &t),
                     &prompt_base,
                     hf_c.as_deref(),
@@ -857,13 +906,13 @@ fn run_targets(
                 );
                 (res.failed, res.formatted, res.metrics)
             });
-        handles.push(handle);
+        handles.push(handle.map_err(|err| err.to_string()));
     }
 
     let mut all_failed = true;
     let mut blocks = Vec::with_capacity(handles.len());
     for (idx, h) in handles.into_iter().enumerate() {
-        match h.map_err(|err| err.to_string()).and_then(|handle| {
+        match h.and_then(|handle| {
             handle.join().map_err(|payload| {
                 record_worker_panic(&format!("target_{}", idx + 1), payload.as_ref()).to_string()
             })
@@ -889,6 +938,8 @@ fn run_targets(
 
 #[derive(Clone)]
 pub struct DispatchEnv {
+    budget: Option<Arc<Budget>>,
+    cooldown: Duration,
     policy: DeliveryPolicy,
     fingerprint: Arc<Value>,
     turn_id: Arc<str>,
@@ -940,6 +991,15 @@ impl TargetRunResult {
 }
 
 impl DispatchEnv {
+    pub(crate) fn reserve(&self, index: usize, role: &str) -> Result<(), RichError> {
+        if let Some(budget) = &self.budget {
+            if let Err(err) = budget.reserve() {
+                self.prune_slot(index, role, &err.to_string())?;
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn prune_slot(&self, index: usize, id: &str, reason: &str) -> Result<(), RichError> {
         SlotTracker::pruned(
             &self.turn_id,
@@ -953,6 +1013,21 @@ impl DispatchEnv {
         Ok(())
     }
     pub fn run_target(
+        &self,
+        slot: (usize, &str, &DispatchTarget),
+        prompt: &str,
+        handoff: Option<&str>,
+        session: Option<String>,
+        keep_session: bool,
+        chars: usize,
+    ) -> TargetRunResult {
+        if let Err(err) = self.reserve(slot.0, slot.1) {
+            return TargetRunResult::error(String::new(), err.to_string());
+        }
+        self.run_reserved_target(slot, prompt, handoff, session, keep_session, chars)
+    }
+
+    pub(crate) fn run_reserved_target(
         &self,
         (index, role, target): (usize, &str, &DispatchTarget),
         base_prompt: &str,
@@ -1261,10 +1336,22 @@ impl DispatchEnv {
                         || crate::sandbox::is_cancelled(&self.cancel)
                 })
             };
+            let turns = run_turns(&mut prep, deadline, self.cancel.clone());
+            if state.quota_limited || state.http_429 {
+                catalog::record_quota(
+                    &route.harness,
+                    route
+                        .provider
+                        .as_deref()
+                        .or(inv.default_provider.as_deref())
+                        .unwrap_or("default"),
+                    self.cooldown,
+                );
+            }
             let TurnsOutcome {
                 exec: mut outcome,
                 reply,
-            } = match run_turns(&mut prep, deadline, self.cancel.clone()) {
+            } = match turns {
                 Ok(result) => result,
                 Err(mut e) => {
                     if let Some(ws) = wt_session {
@@ -1290,9 +1377,16 @@ impl DispatchEnv {
                     }
                     crate::debug_cli::save_meta(&call_id, metadata, adapter.response_key_env());
                     let error = crate::debug_cli::redact_str(&e, &self.secrets);
+                    let status_label = if crate::sandbox::is_cancelled(&self.cancel)
+                        || handle.cancel.load(Ordering::Acquire)
+                    {
+                        "cancelled"
+                    } else {
+                        "failed"
+                    };
                     return TargetRunResult {
                         receipt: None,
-                        formatted: format!("[id={call_id} | status=failed]\n{error}"),
+                        formatted: format!("[id={call_id} | status={status_label}]\n{error}"),
                         metrics: Default::default(),
                         call_id,
                         failed: true,
@@ -1358,6 +1452,9 @@ impl DispatchEnv {
                 spec.stdin_data.as_deref().unwrap_or(&req.effective_prompt),
                 &raw_reply,
             );
+            if let Some(budget) = &self.budget {
+                budget.complete(&metrics);
+            }
             crate::metrics::record_usage(&metrics);
             let (timing, usage) = metrics.to_meta_json();
             put_fields!(metadata; "timing": timing,
@@ -1966,6 +2063,7 @@ pub fn build_status_report_with_options(
         },
         "harnesses": harnesses_json,
     });
+    catalog::add_cooldowns(&mut report);
     if include_metrics {
         report["metrics"] = crate::metrics::snapshot();
         report["metrics"]["usage_history"] = crate::usage::summary_json(&crate::usage::summarize(

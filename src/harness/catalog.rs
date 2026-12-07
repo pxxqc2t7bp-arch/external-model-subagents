@@ -13,7 +13,73 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
+
+#[derive(Default)]
+pub struct Cooldowns(Vec<(String, String, Duration)>);
+
+impl Cooldowns {
+    pub fn record_at(&mut self, harness: &str, provider: &str, now: Duration, ttl: Duration) {
+        self.0.retain(|(h, p, end)| {
+            *end > now && !(h == harness && p.eq_ignore_ascii_case(provider))
+        });
+        if ttl.is_zero() {
+            return;
+        }
+        if self.0.len() == 32 {
+            let (index, _) = self
+                .0
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, entry)| entry.2)
+                .unwrap();
+            self.0.remove(index);
+        }
+        self.0
+            .push((harness.into(), provider.into(), now.saturating_add(ttl)));
+    }
+
+    pub fn active_at(&self, now: Duration) -> impl Iterator<Item = (&str, &str, u64)> {
+        self.0
+            .iter()
+            .filter(move |entry| entry.2 > now)
+            .map(move |(h, p, end)| {
+                let left = *end - now;
+                (
+                    h.as_str(),
+                    p.as_str(),
+                    left.as_secs()
+                        .saturating_add(u64::from(left.subsec_nanos() != 0)),
+                )
+            })
+    }
+}
+
+static COOLDOWNS: Mutex<Cooldowns> = Mutex::new(Cooldowns(Vec::new()));
+fn clock() -> Duration {
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    ORIGIN.get_or_init(Instant::now).elapsed()
+}
+
+pub(super) fn record_quota(harness: &str, provider: &str, ttl: Duration) {
+    COOLDOWNS
+        .lock()
+        .unwrap()
+        .record_at(harness, provider, clock(), ttl);
+}
+
+pub(crate) fn add_cooldowns(report: &mut Value) {
+    let entries: Vec<_> = COOLDOWNS
+        .lock()
+        .unwrap()
+        .active_at(clock())
+        .map(|(h, p, left)| object!("harness": h, "provider": p, "remaining_secs": left))
+        .collect();
+    if !entries.is_empty() {
+        report["cooldowns"] = Value::Array(entries);
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct HarnessInventory {
@@ -140,20 +206,67 @@ pub fn resolve_route_rich(
         }
     }
 
+    let table = norm_harness.is_none().then(|| COOLDOWNS.lock().unwrap());
+    let now = clock();
+    let mut blocked = BTreeSet::new();
+    let mut eligible = |h: &str, provider: &str| {
+        if let Some((_, p, left)) = table.as_ref().and_then(|table| {
+            table
+                .active_at(now)
+                .find(|(id, p, _)| *id == h && p.eq_ignore_ascii_case(provider))
+        }) {
+            blocked.insert(format!("{h}/{p} ({left}s)"));
+            return false;
+        }
+        true
+    };
+    let cooling = |items: BTreeSet<String>| {
+        RichError::new(
+            ErrorKind::HarnessUnavailable,
+            format!(
+                "all eligible auto routes are cooling down: {}",
+                items.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+        )
+    };
+
     // Case 1: No specific model requested -> pick requested harness or best default harness.
     let Some(query_model) = model_opt else {
-        let h = norm_harness.unwrap_or_else(|| {
-            if is_review && available_harnesses.contains("codex") {
-                "codex".into()
-            } else {
-                ["codex", "claude", "trae", "zcode", "deepseek", "kimi", "pi"]
-                    .into_iter()
-                    .find(|id| available_harnesses.contains(*id))
-                    .or_else(|| available_harnesses.first().map(String::as_str))
-                    .unwrap_or("codex")
-                    .to_string()
+        let h = if let Some(h) = norm_harness {
+            h
+        } else {
+            let order = ["codex", "claude", "trae", "zcode", "deepseek", "kimi", "pi"];
+            let selected = order
+                .into_iter()
+                .chain(available_harnesses.iter().map(String::as_str))
+                .find(|id| {
+                    if !available_harnesses.contains(*id) {
+                        return false;
+                    }
+                    let inventory = inventories.get(*id);
+                    let default = inventory.and_then(|inv| inv.default_provider.as_deref());
+                    match prov_opt.as_deref() {
+                        Some(provider) => {
+                            inventory.is_some_and(|inv| {
+                                inv.providers
+                                    .keys()
+                                    .any(|p| p.eq_ignore_ascii_case(provider))
+                            }) && eligible(id, provider)
+                        }
+                        None => eligible(id, default.unwrap_or("default")),
+                    }
+                });
+            match selected {
+                Some(id) => id.into(),
+                None if !blocked.is_empty() => return Err(cooling(blocked)),
+                None => {
+                    return Err(RichError::new(
+                        ErrorKind::HarnessUnavailable,
+                        "no ready harness for auto route",
+                    ))
+                }
             }
-        });
+        };
         return Ok(ResolvedRoute {
             harness: h,
             provider: prov_opt,
@@ -173,8 +286,13 @@ pub fn resolve_route_rich(
             });
         };
         if let Some((matched_prov, matched_model)) =
-            match_in_inventory(inv, prov_opt.as_deref(), &query_model)
+            match_in_inventory(inv, prov_opt.as_deref(), &query_model, &mut |_| true)
         {
+            let model = if prov_opt.is_some() {
+                query_model
+            } else {
+                matched_model
+            };
             let final_prov = prov_opt.or_else(|| {
                 if inv.default_provider.as_deref() != Some(matched_prov.as_str()) && h == "codex" {
                     Some(matched_prov)
@@ -185,7 +303,7 @@ pub fn resolve_route_rich(
             return Ok(ResolvedRoute {
                 harness: h,
                 provider: final_prov,
-                model: Some(matched_model),
+                model: Some(model),
                 note: None,
             });
         }
@@ -250,7 +368,18 @@ pub fn resolve_route_rich(
             continue;
         }
         if let Some(inv) = inventories.get(h) {
-            if let Some((mp, mm)) = match_in_inventory(inv, prov_opt.as_deref(), &query_model) {
+            if let Some((mp, mm)) =
+                match_in_inventory(inv, prov_opt.as_deref(), &query_model, &mut |provider| {
+                    let effective = prov_opt.as_deref().unwrap_or_else(|| {
+                        if h == "codex" {
+                            provider
+                        } else {
+                            inv.default_provider.as_deref().unwrap_or("default")
+                        }
+                    });
+                    eligible(h, effective)
+                })
+            {
                 let mut score = score_candidate(h, &mm, &query_model, is_review);
                 if inv.default_provider.as_deref() == Some(mp.as_str()) {
                     score += 5;
@@ -287,6 +416,9 @@ pub fn resolve_route_rich(
         });
     }
 
+    if !blocked.is_empty() {
+        return Err(cooling(blocked));
+    }
     let near_misses: Vec<String> = available_harnesses
         .iter()
         .filter(|h| h.as_str() != "zcode")
@@ -399,6 +531,7 @@ fn match_in_inventory(
     inv: &HarnessInventory,
     prov_filter: Option<&str>,
     query: &str,
+    eligible: &mut dyn FnMut(&str) -> bool,
 ) -> Option<(String, String)> {
     let q_lower = query.to_ascii_lowercase();
     let (q_nums, q_words, q_max) = split_version_and_words(query);
@@ -413,7 +546,10 @@ fn match_in_inventory(
         let (_, prov_words, _) = split_version_and_words(prov);
         for m in models {
             if m.eq_ignore_ascii_case(&q_lower) {
-                return Some((prov.clone(), m.clone()));
+                if eligible(prov) {
+                    return Some((prov.clone(), m.clone()));
+                }
+                break;
             }
             let (m_nums, m_words, m_max) = split_version_and_words(m);
             // Strict version rule: if query specifies numbers (e.g. [5, 4]), candidate MUST match them exactly!
@@ -443,6 +579,9 @@ fn match_in_inventory(
                 .count();
             if extra_core > 0 && q_nums.is_empty() {
                 continue;
+            }
+            if !eligible(prov) {
+                break;
             }
 
             let mut score = 100 - (extra_core as i32 * 10);
@@ -507,7 +646,7 @@ fn find_exact_across_all(
 ) -> Option<(String, String, String)> {
     for h in available {
         if let Some(inv) = inventories.get(h) {
-            if let Some((p, m)) = match_in_inventory(inv, None, query) {
+            if let Some((p, m)) = match_in_inventory(inv, None, query, &mut |_| true) {
                 return Some((h.clone(), p, m));
             }
         }
