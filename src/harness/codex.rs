@@ -1,5 +1,6 @@
 //! OpenAI Codex CLI adapter (`codex exec`, `codex exec resume`, `codex exec review`).
 
+use crate::events::{AgentEvent, ToolKind};
 use crate::harness::catalog::HarnessInventory;
 use crate::harness::discovery::bins;
 use crate::harness::{
@@ -94,8 +95,15 @@ impl HarnessAdapter for CodexAdapter {
         match caps {
             CapabilityMode::Code => {
                 flags.extend(
-                    ["--disable", "apps", "-c", "mcp_servers={}", "-c", "plugins={}"]
-                        .map(String::from),
+                    [
+                        "--disable",
+                        "apps",
+                        "-c",
+                        "mcp_servers={}",
+                        "-c",
+                        "plugins={}",
+                    ]
+                    .map(String::from),
                 );
             }
             CapabilityMode::Selective(allowed) => {
@@ -151,17 +159,44 @@ pub(super) fn parse_exec_event(v: &Value, state: &mut ParseState) {
     use crate::turn::UiEvent::*;
     let ty = v["type"].as_str();
     let item = &v["item"];
-    if matches!(ty,Some("item.started"|"item.updated"|"item.completed")) {
+    if matches!(ty, Some("item.started" | "item.completed")) {
+        emit_item(item, ty == Some("item.completed"), state);
+    }
+    if matches!(ty, Some("item.started" | "item.updated" | "item.completed")) {
         match item["type"].as_str() {
-            Some("command_execution") => if let (Some(id),Some(cmd)) = (item["id"].as_str(),item["command"].as_str()) {
-                state.observe(if ty == Some("item.completed") { CommandEnd{id,cmd,exit_code:item["exit_code"].as_i64()} } else { CommandStart{id,cmd} });
-            },
-            Some("file_change") if ty == Some("item.completed") => if let Some(files) = item["changes"].as_array() {
-                for path in files.iter().filter_map(|change|change["path"].as_str()) { state.observe(Edit(path)); }
-            },
-            Some("web_search") if ty == Some("item.completed") => state.observe(Search(item["query"].as_str().unwrap_or("Web search"))),
-            Some("agent_message") => if let Some(text) = item["text"].as_str() { state.observe(ReplyReplace(text)); },
-            Some("error") => if let Some(message) = item["message"].as_str() { state.observe(Error(message)); },
+            Some("command_execution") => {
+                if let (Some(id), Some(cmd)) = (item["id"].as_str(), item["command"].as_str()) {
+                    state.observe(if ty == Some("item.completed") {
+                        CommandEnd {
+                            id,
+                            cmd,
+                            exit_code: item["exit_code"].as_i64(),
+                        }
+                    } else {
+                        CommandStart { id, cmd }
+                    });
+                }
+            }
+            Some("file_change") if ty == Some("item.completed") => {
+                if let Some(files) = item["changes"].as_array() {
+                    for path in files.iter().filter_map(|change| change["path"].as_str()) {
+                        state.observe(Edit(path));
+                    }
+                }
+            }
+            Some("web_search") if ty == Some("item.completed") => {
+                state.observe(Search(item["query"].as_str().unwrap_or("Web search")))
+            }
+            Some("agent_message") => {
+                if let Some(text) = item["text"].as_str() {
+                    state.observe(ReplyReplace(text));
+                }
+            }
+            Some("error") => {
+                if let Some(message) = item["message"].as_str() {
+                    state.observe(Error(message));
+                }
+            }
             _ => {}
         }
     }
@@ -172,9 +207,13 @@ pub(super) fn parse_exec_event(v: &Value, state: &mut ParseState) {
             }
         }
         Some("turn.completed") => crate::usage::absorb_codex_turn_usage(&mut state.usage, v),
-        Some("item.started" | "item.updated") if v["item"]["type"] != "error" => state.note_output(),
+        Some("item.started" | "item.updated") if v["item"]["type"] != "error" => {
+            state.note_output()
+        }
         Some("item.completed") => {
-            if v["item"]["type"] != "error" { state.note_output(); }
+            if v["item"]["type"] != "error" {
+                state.note_output();
+            }
             let item = &v["item"];
             match item["type"].as_str() {
                 Some("agent_message") => {
@@ -235,6 +274,12 @@ pub(super) fn build_exec(
         args.extend(["-c".into(), format!("model_reasoning_effort=\"{escaped}\"")]);
     }
 
+    if let Some(tier) = &req.service_tier {
+        args.extend([
+            "-c".into(),
+            format!("service_tier=\"{}\"", escape_toml_str(tier)),
+        ]);
+    }
     args.push("--skip-git-repo-check".into());
     if !req.keep_session && req.session_id.is_none() {
         args.push("--ephemeral".into());
@@ -349,4 +394,87 @@ fn escape_toml_str(s: &str) -> String {
         }
     }
     out
+}
+
+pub(super) fn emit_item(item: &Value, completed: bool, state: &mut ParseState) {
+    let id = || item["id"].as_str().unwrap_or_default().to_owned();
+    let call = |kind, title, detail| AgentEvent::ToolCall {
+        id: id(),
+        kind,
+        title,
+        detail,
+    };
+    let event = match (item["type"].as_str(), completed) {
+        (Some("agent_message"), true) => {
+            let Some(text) = item["text"].as_str() else {
+                return;
+            };
+            state.last_message = Some(text.into());
+            AgentEvent::Message { text: text.into() }
+        }
+        (Some("reasoning"), true) => {
+            let Some(text) = item["text"].as_str() else {
+                return;
+            };
+            AgentEvent::Thinking { text: text.into() }
+        }
+        (Some("command_execution"), false) => call(
+            ToolKind::Command,
+            item["command"].as_str().unwrap_or_default().into(),
+            String::new(),
+        ),
+        (Some("command_execution"), true) => {
+            let output = item["aggregated_output"].as_str().unwrap_or_default();
+            AgentEvent::ToolResult {
+                id: id(),
+                ok: item["exit_code"].as_i64() == Some(0),
+                summary: output.into(),
+            }
+        }
+        (Some("file_change"), true) => {
+            if let Some(changes) = item["changes"].as_array() {
+                for entry in changes {
+                    if let (Some(path), Some(change)) =
+                        (entry["path"].as_str(), entry["kind"].as_str())
+                    {
+                        state.emit(AgentEvent::FileChange {
+                            path: path.into(),
+                            change: change.into(),
+                        });
+                    }
+                }
+            }
+            return;
+        }
+        (Some("mcp_tool_call"), false) => {
+            let server = item["server"].as_str().unwrap_or_default();
+            let tool = item["tool"].as_str().unwrap_or_default();
+            call(
+                ToolKind::Mcp,
+                format!("{server}.{tool}"),
+                item["arguments"].to_string(),
+            )
+        }
+        (Some("mcp_tool_call"), true) => AgentEvent::ToolResult {
+            id: id(),
+            ok: item["status"] == "completed" && item["error"].is_null(),
+            summary: item["error"]["message"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| item["result"].to_string()),
+        },
+        (Some("web_search"), false) => call(
+            ToolKind::Web,
+            "web search".into(),
+            item["query"].as_str().unwrap_or_default().into(),
+        ),
+        (Some("todo_list"), false) => {
+            call(ToolKind::Todo, "plan".into(), item["items"].to_string())
+        }
+        (Some("error"), true) => AgentEvent::Log {
+            text: item["message"].as_str().unwrap_or("error").into(),
+        },
+        _ => return,
+    };
+    state.emit(event);
 }

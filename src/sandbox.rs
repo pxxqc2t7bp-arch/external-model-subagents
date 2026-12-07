@@ -4,11 +4,17 @@
 use crate::stream::{
     artifact_dir, open_artifact_writer, read_bounded_line, TailBuffer, MAX_LINE_BYTES,
 };
+use std::collections::VecDeque;
 use std::fs;
+use std::io;
 use std::io::{BufReader, Read, Write};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::path::{Component, Path, PathBuf};
+use std::process::{ChildStdin, ChildStdout};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -50,6 +56,49 @@ pub fn is_cancelled(cancel: &AtomicBool) -> bool {
     cancel.load(Ordering::Acquire) || cli_signal_received().is_some()
 }
 
+fn env_depth(name: &str) -> io::Result<u32> {
+    match std::env::var(name) {
+        Ok(value) => value.parse().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid {name}: expected nonnegative integer"),
+            )
+        }),
+        Err(std::env::VarError::NotPresent) => Ok(0),
+        Err(err) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name}: {err}"),
+        )),
+    }
+}
+pub(crate) fn check_depth() -> Result<(), crate::error::RichError> {
+    use crate::error::{ErrorKind::InvalidInput, RichError};
+    let depth = env_depth("EXT_MODELS_NESTED_DEPTH")
+        .map_err(|e| RichError::new(InvalidInput, e.to_string()))?;
+    let max = env_depth("EXT_MODELS_MAX_DEPTH")
+        .map_err(|e| RichError::new(InvalidInput, e.to_string()))?;
+    if depth > max {
+        return Err(RichError::new(InvalidInput,format!("nested dispatch blocked: EXT_MODELS_NESTED_DEPTH={depth} exceeds EXT_MODELS_MAX_DEPTH={max}")));
+    }
+    Ok(())
+}
+fn host_only(key: &std::ffi::OsStr) -> bool {
+    let key = key.as_encoded_bytes();
+    key.get(..12)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"ANTIGRAVITY_"))
+        || key.eq_ignore_ascii_case(b"AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP")
+}
+pub(crate) fn child_command(program: impl AsRef<std::ffi::OsStr>) -> io::Result<Command> {
+    let mut cmd = Command::new(program);
+    for (key, _) in std::env::vars_os() {
+        if host_only(&key) {
+            cmd.env_remove(key);
+        }
+    }
+    let depth = u64::from(env_depth("EXT_MODELS_NESTED_DEPTH")?) + 1;
+    cmd.env("EXT_MODELS_NESTED_DEPTH", depth.to_string());
+    Ok(cmd)
+}
 const SMALL_STACK: usize = 256 * 1024;
 const STDERR_CAP: usize = 4 * 1024;
 
@@ -79,7 +128,9 @@ mod sys {
             let _ = libc::kill(-pgid, libc::SIGTERM);
         }
         for _ in 0..25 {
-            if unsafe { libc::kill(-pgid, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            if unsafe { libc::kill(-pgid, 0) } != 0
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
                 return;
             }
             thread::sleep(Duration::from_millis(80));
@@ -89,7 +140,9 @@ mod sys {
 
     pub fn kill_group(pid: u32) {
         // The child is the process group leader established by configure_group.
-        unsafe { libc::kill(-(pid as i32), libc::SIGKILL); }
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
     }
 
     pub fn bytes_to_path_buf(bytes: &[u8]) -> PathBuf {
@@ -108,7 +161,10 @@ mod sys {
         if pid == 0 {
             return;
         }
-        let _ = Command::new("taskkill")
+        let Ok(mut command) = super::child_command("taskkill") else {
+            return;
+        };
+        let _ = command
             .args(["/F", "/T", "/PID", &pid.to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -141,8 +197,8 @@ fn job_limiter() -> &'static (Mutex<usize>, Condvar, usize) {
     })
 }
 
-fn check_pending(cancel: &AtomicBool, deadline: Option<Instant>) -> Result<(), String> {
-    if is_cancelled(cancel) {
+fn check_pending(cancel: bool, deadline: Option<Instant>) -> Result<(), String> {
+    if cancel {
         return Err("[status=cancelled] request cancelled before spawn".into());
     }
     if deadline.is_some_and(|end| Instant::now() >= end) {
@@ -155,18 +211,28 @@ pub fn acquire_job_permit(
     cancel: &AtomicBool,
     deadline: Option<Instant>,
 ) -> Result<JobPermit, String> {
+    permit_until(&|| is_cancelled(cancel), deadline)
+}
+
+fn permit_until(
+    cancelled: &dyn Fn() -> bool,
+    deadline: Option<Instant>,
+) -> Result<JobPermit, String> {
     let (lock, cvar, max_jobs) = job_limiter();
     let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        check_pending(cancel, deadline)?;
+        check_pending(cancelled(), deadline)?;
         if *active < *max_jobs {
             *active += 1;
             return Ok(JobPermit);
         }
         let poll = Duration::from_millis(80);
-        let wait =
-            deadline.map_or(poll, |end| poll.min(end.saturating_duration_since(Instant::now())));
-        (active, _) = cvar.wait_timeout(active, wait).unwrap_or_else(|e| e.into_inner());
+        let wait = deadline.map_or(poll, |end| {
+            poll.min(end.saturating_duration_since(Instant::now()))
+        });
+        (active, _) = cvar
+            .wait_timeout(active, wait)
+            .unwrap_or_else(|e| e.into_inner());
     }
 }
 
@@ -176,6 +242,126 @@ impl Drop for JobPermit {
         let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
         *active = active.saturating_sub(1);
         cvar.notify_one();
+    }
+}
+
+/// The worker owns the write side of a live subprocess. Nonblocking writes let it
+/// continue draining stdout even if both OS pipes fill at the same time.
+pub struct StdinHandle {
+    pipe: Option<ChildStdin>,
+    pending: Vec<u8>,
+    offset: usize,
+    closing: bool,
+    bytes_written: u64,
+    receipts: VecDeque<WriteReceipt>,
+}
+
+struct WriteReceipt {
+    end: u64,
+    notify: Box<dyn FnOnce(bool)>,
+}
+
+impl StdinHandle {
+    fn new(pipe: Option<ChildStdin>) -> Result<Self, String> {
+        #[cfg(unix)]
+        if let Some(stdin) = &pipe {
+            let fd = stdin.as_raw_fd();
+            // SAFETY: fd is borrowed from a live ChildStdin for both calls.
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+            {
+                return Err(format!(
+                    "setting live stdin nonblocking: {}",
+                    io::Error::last_os_error()
+                ));
+            }
+        }
+        Ok(Self {
+            pipe,
+            pending: Vec::new(),
+            offset: 0,
+            closing: false,
+            bytes_written: 0,
+            receipts: VecDeque::new(),
+        })
+    }
+
+    /// Enqueue one already-framed message and immediately write as much as the pipe accepts.
+    pub fn send(&mut self, frame: &str) -> Result<(), String> {
+        if self.closing || self.pipe.is_none() {
+            return Err("live stdin is closed".into());
+        }
+        // A child that stops reading must not collect an unbounded stream of steers.
+        if !self.pending.is_empty() && self.pending.len() - self.offset + frame.len() > 1024 * 1024
+        {
+            return Err("live stdin buffer is full".into());
+        }
+        if self.offset > 0 {
+            self.pending.drain(..self.offset);
+            self.offset = 0;
+        }
+        self.pending.extend_from_slice(frame.as_bytes());
+        self.flush_pending()
+    }
+
+    /// Report whether the complete frame most recently submitted reached the OS pipe.
+    pub(crate) fn when_written(&mut self, notify: impl FnOnce(bool) + 'static) {
+        let remaining = self.pending.len() - self.offset;
+        if remaining == 0 {
+            notify(true);
+        } else {
+            self.receipts.push_back(WriteReceipt {
+                end: self.bytes_written + remaining as u64,
+                notify: Box::new(notify),
+            });
+        }
+    }
+
+    fn flush_pending(&mut self) -> Result<(), String> {
+        if let Some(pipe) = &mut self.pipe {
+            while self.offset < self.pending.len() {
+                match pipe.write(&self.pending[self.offset..]) {
+                    Ok(0) => return Err("live stdin write returned zero bytes".into()),
+                    Ok(n) => {
+                        self.offset += n;
+                        self.bytes_written += n as u64;
+                        while self
+                            .receipts
+                            .front()
+                            .is_some_and(|r| r.end <= self.bytes_written)
+                        {
+                            let receipt = self.receipts.pop_front().unwrap();
+                            (receipt.notify)(true);
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(format!("writing live stdin: {e}")),
+                }
+            }
+            self.pending.clear();
+            self.offset = 0;
+            if self.closing {
+                self.pipe.take();
+            }
+        }
+        Ok(())
+    }
+
+    /// Deliver EOF after all previously accepted bytes.
+    pub fn close(&mut self) {
+        self.closing = true;
+        if self.pending.is_empty() {
+            self.pipe.take();
+        }
+    }
+}
+
+impl Drop for StdinHandle {
+    fn drop(&mut self) {
+        for receipt in self.receipts.drain(..) {
+            (receipt.notify)(false);
+        }
     }
 }
 
@@ -197,6 +383,52 @@ impl Drop for CommandSpec {
             let _ = fs::remove_file(path);
         }
     }
+}
+
+type LiveTick<'a> = dyn FnMut(Option<(&str, bool)>, &mut StdinHandle) -> Result<(), String> + 'a;
+
+fn read_live(
+    stdout: ChildStdout,
+    mut input: StdinHandle,
+    line_cap: usize,
+    tick: &mut LiveTick<'_>,
+) -> Result<(), String> {
+    let (write, read) = mpsc::sync_channel(1);
+    let reader = thread::Builder::new()
+        .name("ext-stdout".into())
+        .stack_size(SMALL_STACK)
+        .spawn(move || -> io::Result<()> {
+            let mut stdout = BufReader::with_capacity(8192, stdout);
+            let mut scratch = Vec::with_capacity(4096);
+            while let Some(line) = read_bounded_line(&mut stdout, &mut scratch, line_cap)? {
+                if write.send(line).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        })
+        .map_err(|e| format!("stdout thread error: {e}"))?;
+    loop {
+        input.flush_pending()?;
+        match read.recv_timeout(Duration::from_millis(25)) {
+            Ok((line, truncated)) => tick(Some((&line, truncated)), &mut input)?,
+            Err(RecvTimeoutError::Timeout) => tick(None, &mut input)?,
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    reader
+        .join()
+        .map_err(|_| "stdout reader panicked".to_owned())?
+        .map_err(|e| format!("reading child stdout: {e}"))?;
+    // A process can close stdout while it still consumes previously accepted
+    // input. Finish those writes before dropping its stdin.
+    while !input.pending.is_empty() {
+        input.flush_pending()?;
+        if !input.pending.is_empty() {
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+    Ok(())
 }
 
 struct ReapChild(std::process::Child);
@@ -275,12 +507,36 @@ pub fn run_supervised_bounded<F>(
 where
     F: FnMut(&str, bool),
 {
+    run_supervised_live(
+        spec,
+        deadline,
+        idle_timeout,
+        max_stdout_line_bytes,
+        false,
+        Box::new(move || is_cancelled(&cancel)),
+        &mut |line, _| {
+            if let Some((line, trunc)) = line {
+                on_line(line, trunc);
+            }
+            Ok(())
+        },
+    )
+}
+pub(crate) fn run_supervised_live(
+    spec: &CommandSpec,
+    deadline: Instant,
+    idle_timeout: Duration,
+    max_stdout_line_bytes: usize,
+    live: bool,
+    cancelled: Box<dyn Fn() -> bool + Send>,
+    tick: &mut LiveTick<'_>,
+) -> Result<ExecOutcome, String> {
     let call_entry = Instant::now();
-    let _permit = acquire_job_permit(&cancel, Some(deadline))?;
+    let _permit = permit_until(&cancelled, Some(deadline))?;
     let start = Instant::now();
     let queue_ms = start.duration_since(call_entry).as_millis() as u64;
 
-    let mut cmd = Command::new(&spec.program);
+    let mut cmd = child_command(&spec.program).map_err(|e| e.to_string())?;
     cmd.args(&spec.args)
         .current_dir(&spec.cwd)
         .env("CI", "1")
@@ -296,16 +552,21 @@ where
     sys::configure_group(&mut cmd);
 
     for k in &spec.env_remove {
-        cmd.env_remove(k);
+        if !k.eq_ignore_ascii_case("EXT_MODELS_NESTED_DEPTH") {
+            cmd.env_remove(k);
+        }
     }
     for (k, v) in &spec.envs {
-        cmd.env(k, v);
+        if !host_only(k.as_ref()) && !k.eq_ignore_ascii_case("EXT_MODELS_NESTED_DEPTH") {
+            cmd.env(k, v);
+        }
     }
 
-    check_pending(&cancel, Some(deadline))?;
-    let mut owner = ReapChild(cmd
-        .spawn()
-        .map_err(|e| format!("failed to spawn {}: {e}", spec.program.display()))?);
+    check_pending(cancelled(), Some(deadline))?;
+    let mut owner = ReapChild(
+        cmd.spawn()
+            .map_err(|e| format!("failed to spawn {}: {e}", spec.program.display()))?,
+    );
     let child = &mut owner.0;
     let pid = child.id();
     let mut guard = ChildGuard {
@@ -315,7 +576,12 @@ where
         waiter: None,
     };
 
-    if let (Some(mut sin), Some(payload)) = (child.stdin.take(), spec.stdin_data.clone()) {
+    let mut input = StdinHandle::new(if live { child.stdin.take() } else { None })?;
+    if live {
+        if let Some(first) = &spec.stdin_data {
+            input.send(first)?;
+        }
+    } else if let (Some(mut sin), Some(payload)) = (child.stdin.take(), spec.stdin_data.clone()) {
         thread::Builder::new()
             .name("ext-stdin".into())
             .stack_size(SMALL_STACK)
@@ -326,7 +592,8 @@ where
                     }
                 }
                 // Dropping `sin` immediately closes pipe EOF so CLI starts working.
-            }).map_err(|e| format!("stdin thread error: {e}"))?;
+            })
+            .map_err(|e| format!("stdin thread error: {e}"))?;
     }
 
     let timed_out = Arc::new(AtomicBool::new(false));
@@ -355,16 +622,18 @@ where
         .map_err(|e| format!("stderr thread error: {e}"))?;
 
     let exited_wait = Arc::clone(&main_exited);
-    guard.waiter = Some(thread::Builder::new()
-        .name("ext-wait".into())
-        .stack_size(SMALL_STACK)
-        .spawn(move || {
-            let status = owner.0.wait();
-            exited_wait.store(true, Ordering::Release);
-            sys::terminate_process_group(pid);
-            status
-        })
-        .map_err(|e| format!("wait thread error: {e}"))?);
+    guard.waiter = Some(
+        thread::Builder::new()
+            .name("ext-wait".into())
+            .stack_size(SMALL_STACK)
+            .spawn(move || {
+                let status = owner.0.wait();
+                exited_wait.store(true, Ordering::Release);
+                sys::terminate_process_group(pid);
+                status
+            })
+            .map_err(|e| format!("wait thread error: {e}"))?,
+    );
 
     // Watchdog thread enforcing cancel, total_timeout, and idle_timeout.
     let fin_wd = Arc::clone(&guard.finished);
@@ -373,55 +642,73 @@ where
     let can_wd = Arc::clone(&was_cancelled);
     let act_wd = Arc::clone(&last_activity_ms);
     let exited_wd = Arc::clone(&main_exited);
-    guard.watchdog = Some(thread::Builder::new()
-        .name("ext-watchdog".into())
-        .stack_size(SMALL_STACK)
-        .spawn(move || {
-            let idle_ms = idle_timeout.as_millis() as u64;
-            while !fin_wd.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(80));
-                if fin_wd.load(Ordering::Acquire) {
-                    break;
+    guard.watchdog = Some(
+        thread::Builder::new()
+            .name("ext-watchdog".into())
+            .stack_size(SMALL_STACK)
+            .spawn(move || {
+                let idle_ms = idle_timeout.as_millis() as u64;
+                while !fin_wd.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(80));
+                    if fin_wd.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if exited_wd.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let elapsed = start.elapsed().as_millis() as u64;
+                    let last_act = act_wd.load(Ordering::Relaxed);
+                    if cancelled() || cli_signal_received().is_some() {
+                        can_wd.store(true, Ordering::Release);
+                        sys::terminate_process_group(pid);
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        to_wd.store(true, Ordering::Release);
+                        sys::terminate_process_group(pid);
+                        break;
+                    }
+                    if idle_ms > 0 && elapsed.saturating_sub(last_act) >= idle_ms {
+                        idle_wd.store(true, Ordering::Release);
+                        sys::terminate_process_group(pid);
+                        break;
+                    }
                 }
-                if exited_wd.load(Ordering::Acquire) {
-                    break;
-                }
-                let elapsed = start.elapsed().as_millis() as u64;
-                let last_act = act_wd.load(Ordering::Relaxed);
-                if is_cancelled(&cancel) {
-                    can_wd.store(true, Ordering::Release);
-                    sys::terminate_process_group(pid);
-                    break;
-                }
-                if Instant::now() >= deadline {
-                    to_wd.store(true, Ordering::Release);
-                    sys::terminate_process_group(pid);
-                    break;
-                }
-                if idle_ms > 0 && elapsed.saturating_sub(last_act) >= idle_ms {
-                    idle_wd.store(true, Ordering::Release);
-                    sys::terminate_process_group(pid);
-                    break;
-                }
-            }
-        })
-        .map_err(|e| format!("watchdog thread error: {e}"))?);
+            })
+            .map_err(|e| format!("watchdog thread error: {e}"))?,
+    );
 
     // Read stdout line-by-line on the current worker thread with bounded scratch.
     let line_cap = max_stdout_line_bytes.max(1024);
-    let mut stdout_reader = BufReader::with_capacity(8192, stdout_pipe);
-    let mut scratch = Vec::with_capacity(4096);
-    while let Some((line, trunc)) = read_bounded_line(&mut stdout_reader, &mut scratch, line_cap)
-        .map_err(|e| format!("stdout read error: {e}"))?
-    {
-        last_activity_ms.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
-        on_line(&line, trunc);
+    if live {
+        read_live(stdout_pipe, input, line_cap, &mut |line, stdin| {
+            if line.is_some() {
+                last_activity_ms.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+            }
+            tick(line, stdin)
+        })?;
+    } else {
+        let mut stdout_reader = BufReader::with_capacity(8192, stdout_pipe);
+        let mut scratch = Vec::with_capacity(4096);
+        while let Some((line, trunc)) =
+            read_bounded_line(&mut stdout_reader, &mut scratch, line_cap)
+                .map_err(|e| format!("stdout read error: {e}"))?
+        {
+            last_activity_ms.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+            tick(Some((&line, trunc)), &mut input)?;
+        }
     }
 
-    let status = guard.waiter.take().ok_or("missing wait thread")?
-        .join().map_err(|_| "wait thread panicked")?
+    let status = guard
+        .waiter
+        .take()
+        .ok_or("missing wait thread")?
+        .join()
+        .map_err(|_| "wait thread panicked")?
         .map_err(|e| format!("wait error: {e}"))?;
-    let stderr_tail = stderr_handle.join().map_err(|_| "stderr thread panicked")?
+    let stderr_tail = stderr_handle
+        .join()
+        .map_err(|_| "stderr thread panicked")?
         .map_err(|e| format!("stderr read error: {e}"))?;
     guard.finished.store(true, Ordering::Release);
     if let Some(watchdog) = guard.watchdog.take() {
@@ -508,13 +795,21 @@ impl WorktreeSession {
             ));
         }
         let wt_str = raw_wt_root.to_string_lossy().into_owned();
-        check_pending(cancel, None)?;
-        run_git(&repo_root, &["worktree", "add", "--detach", &wt_str, &base_ref])?;
+        check_pending(is_cancelled(cancel), None)?;
+        run_git(
+            &repo_root,
+            &["worktree", "add", "--detach", &wt_str, &base_ref],
+        )?;
         let wt_root = fs::canonicalize(&raw_wt_root).unwrap_or(raw_wt_root);
 
         let mut session = Self {
-            repo_root, wt_root, worktree_cwd: PathBuf::new(), baseline_tree: String::new(),
-            call_id: call_id.to_string(), skipped_untracked: 0, cleaned: false,
+            repo_root,
+            wt_root,
+            worktree_cwd: PathBuf::new(),
+            baseline_tree: String::new(),
+            call_id: call_id.to_string(),
+            skipped_untracked: 0,
+            cleaned: false,
         };
         // Copy up to 50 untracked non-ignored regular files (<= 2 MiB each) using bounded
         // NUL-delimited raw paths (`-z`) so huge untracked trees never spike heap memory.
@@ -537,7 +832,7 @@ impl WorktreeSession {
         };
         let mut copied_count = 0usize;
         for entry in untracked_raw.split(|&b| b == 0).filter(|s| !s.is_empty()) {
-            check_pending(cancel, None)?;
+            check_pending(is_cancelled(cancel), None)?;
             let rel_buf = sys::bytes_to_path_buf(entry);
             let rel = rel_buf.as_path();
             if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
@@ -562,9 +857,8 @@ impl WorktreeSession {
             }
             let dst = session.wt_root.join(rel);
             if let Some(parent) = dst.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    format!("failed to create dir {}: {e}", parent.display())
-                })?;
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed to create dir {}: {e}", parent.display()))?;
             }
             fs::copy(&src, &dst)
                 .map_err(|e| format!("failed to copy untracked {}: {e}", rel.display()))?;
@@ -592,7 +886,9 @@ impl WorktreeSession {
         }
 
         // Capture immutable baseline tree OID so even worker `git commit`s are included in final patch.
-        let baseline_tree = run_git(&session.wt_root, &["write-tree"])?.trim().to_string();
+        let baseline_tree = run_git(&session.wt_root, &["write-tree"])?
+            .trim()
+            .to_string();
         if baseline_tree.is_empty() {
             return Err("failed to record worktree baseline tree OID".into());
         }
@@ -639,7 +935,8 @@ impl WorktreeSession {
             let stat = run_git_capped(
                 &self.wt_root,
                 &[
-                    "diff", "--no-color",
+                    "diff",
+                    "--no-color",
                     "--cached",
                     "--stat",
                     "--no-ext-diff",
@@ -689,7 +986,10 @@ impl Drop for WorktreeSession {
     }
 }
 
-fn snapshot_tracked_without_touching_index(repo_root: &Path, call_id: &str) -> Result<String, String> {
+fn snapshot_tracked_without_touching_index(
+    repo_root: &Path,
+    call_id: &str,
+) -> Result<String, String> {
     let head_oid = run_git(repo_root, &["rev-parse", "--verify", "HEAD"])
         .map_err(|e| format!("repository has no commits yet (HEAD is unborn); create an initial commit before using worktree=true: {e}"))?
         .trim()
@@ -751,7 +1051,8 @@ fn snapshot_tracked_without_touching_index(repo_root: &Path, call_id: &str) -> R
 }
 
 fn run_git_with_index(cwd: &Path, index_file: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
+    let out = child_command("git")
+        .map_err(|e| e.to_string())?
         .args(["-c", "core.hooksPath=/dev/null"])
         .args(args)
         .current_dir(cwd)
@@ -795,29 +1096,33 @@ fn stream_git_diff_to_artifact(
     baseline_tree: &str,
     filename: &str,
 ) -> Result<Option<PathBuf>, String> {
-    let mut owner = ReapChild(Command::new("git")
-        .args(["-c", "core.hooksPath=/dev/null"])
-        .args([
-            "diff", "--no-color",
-            "--cached",
-            "--binary",
-            "--full-index",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "--no-renames",
-            "--no-ext-diff",
-            "--no-textconv",
-            baseline_tree,
-        ])
-        .current_dir(cwd)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("git diff failed to start: {e}"))?);
+    let mut owner = ReapChild(
+        child_command("git")
+            .map_err(|e| e.to_string())?
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args([
+                "diff",
+                "--no-color",
+                "--cached",
+                "--binary",
+                "--full-index",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                baseline_tree,
+            ])
+            .current_dir(cwd)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("git diff failed to start: {e}"))?,
+    );
     let child = &mut owner.0;
 
     let stderr_pipe = child.stderr.take().ok_or("missing git diff stderr")?;
@@ -905,18 +1210,21 @@ fn run_git_bytes_capped(
     args: &[&str],
     max_bytes: usize,
 ) -> Result<(Vec<u8>, usize, bool), String> {
-    let mut owner = ReapChild(Command::new("git")
-        .args(["-c", "core.hooksPath=/dev/null"])
-        .args(args)
-        .current_dir(cwd)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("git {:?} failed to start: {e}", args))?);
+    let mut owner = ReapChild(
+        child_command("git")
+            .map_err(|e| e.to_string())?
+            .args(["-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .current_dir(cwd)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("git {:?} failed to start: {e}", args))?,
+    );
     let child = &mut owner.0;
 
     let stderr_pipe = child.stderr.take().ok_or("missing git stderr")?;
@@ -965,7 +1273,8 @@ fn run_git_bytes_capped(
 }
 
 fn run_git_bytes(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = Command::new("git")
+    let out = child_command("git")
+        .map_err(|e| e.to_string())?
         .args(["-c", "core.hooksPath=/dev/null"])
         .args(args)
         .current_dir(cwd)

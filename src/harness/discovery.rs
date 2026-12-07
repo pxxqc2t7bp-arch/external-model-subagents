@@ -214,9 +214,15 @@ fn collect_versioned_bins(root: &Path, sub: &str, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
-    let mut versions: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-    versions.sort_by(|a, b| b.cmp(a));
-    for v in versions.into_iter().take(4) {
+    let mut versions = Vec::with_capacity(5);
+    for path in entries.flatten().map(|entry| entry.path()) {
+        let pos = versions.partition_point(|other| other > &path);
+        if pos < 4 {
+            versions.insert(pos, path);
+            versions.truncate(4);
+        }
+    }
+    for v in versions {
         let bin = v.join(sub);
         if bin.is_dir() {
             out.push(bin);

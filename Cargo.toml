@@ -1,4 +1,5 @@
 [package]
+default-run = "ext-models-mcp"
 name = "ext-models-mcp"
 version = "3.0.0"
 edition = "2021"

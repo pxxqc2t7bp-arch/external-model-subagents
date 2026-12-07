@@ -35,9 +35,18 @@ pub fn extract_vote(agent_id: &str, role: &str, weight: f32, output: &str) -> Vo
             }
         }
     }
-    let summary = summary.unwrap_or_else(|| {
-        output.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or("")
-    }).chars().take(SUMMARY_CHARS).collect();
+    let summary = summary
+        .unwrap_or_else(|| {
+            output
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or("")
+        })
+        .chars()
+        .take(SUMMARY_CHARS)
+        .collect();
     Vote {
         agent_id: agent_id.into(),
         role: role.into(),
@@ -74,7 +83,8 @@ pub fn evaluate_consensus(votes: Vec<Vote>, threshold: f32) -> ConsensusResult {
         (Decision::Abstain, 0.0)
     };
     let approval_ratio = if total > 0.0 { approve / total } else { 0.0 };
-    let reached = total > 0.0 && decision != Decision::Abstain && winning_score / total >= threshold;
+    let reached =
+        total > 0.0 && decision != Decision::Abstain && winning_score / total >= threshold;
     let confidence = if weight > 0.0 { total / weight } else { 0.0 };
     let reasoning_summary = format!(
         "{}: effective weights approve={approve:.2}, reject={reject:.2}, needs_changes={needs_changes:.2}; consensus {}",

@@ -1,13 +1,13 @@
 //! Zero-recompile declarative CLI adapter loaded from `harnesses.json`
 //! (supports plugging in tools like `opencode`, `aider`, `qwen-code`, etc.).
 
+use crate::error::{ErrorKind, RichError};
 use crate::harness::discovery::{find_binary, home_dir};
 use crate::harness::{HarnessAdapter, ParseState, RunRequest, WorkMode};
 use crate::sandbox::CommandSpec;
+use crate::stream::read_config;
 use serde_json::Value;
 use std::env;
-use crate::error::{ErrorKind, RichError};
-use crate::stream::read_config;
 use std::path::{Path, PathBuf};
 
 pub struct CustomCliAdapter {
@@ -35,7 +35,10 @@ pub fn load_from_path(path: &Path) -> Vec<CustomCliAdapter> {
     let warn = |reason: &str| {
         eprintln!(
             "{}",
-            RichError::new(ErrorKind::InvalidInput, format!("{}: {reason}", path.display()))
+            RichError::new(
+                ErrorKind::InvalidInput,
+                format!("{}: {reason}", path.display())
+            )
         )
     };
     let raw = match read_config(path) {
@@ -101,14 +104,20 @@ fn parse_adapter(item: &Value) -> Option<CustomCliAdapter> {
     let id = item["id"].as_str()?;
     let binary = item["binary"].as_str()?.trim();
     if id.is_empty()
-        || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
         || binary.is_empty()
     {
         return None;
     }
     let strings = |key: &str| match item.get(key) {
         None => Some(Vec::new()),
-        Some(value) => value.as_array()?.iter().map(|v| v.as_str().map(String::from)).collect(),
+        Some(value) => value
+            .as_array()?
+            .iter()
+            .map(|v| v.as_str().map(String::from))
+            .collect(),
     };
     Some(CustomCliAdapter {
         id: super::catalog::canonical_harness_id(id),
@@ -121,7 +130,9 @@ fn parse_adapter(item: &Value) -> Option<CustomCliAdapter> {
         plan_flags: strings("plan_flags")?,
         write_flags: strings("write_flags")?,
         full_flags: strings("full_flags")?,
-        prompt_via_stdin: item.get("prompt_via_stdin").map_or(Some(true), Value::as_bool)?,
+        prompt_via_stdin: item
+            .get("prompt_via_stdin")
+            .map_or(Some(true), Value::as_bool)?,
         json_result_field: match item.get("json_result_field") {
             Some(v) => Some(v.as_str()?.into()),
             None => None,
@@ -174,7 +185,9 @@ impl HarnessAdapter for CustomCliAdapter {
         while let Some(tpl) = templates.next() {
             if req.model.is_none()
                 && matches!(tpl.as_str(), "--model" | "-m")
-                && templates.next_if(|next| next.as_str() == "{model}").is_some()
+                && templates
+                    .next_if(|next| next.as_str() == "{model}")
+                    .is_some()
             {
                 continue;
             }
@@ -235,19 +248,31 @@ impl HarnessAdapter for CustomCliAdapter {
                     if let Some(sid) = v.get("session_id").and_then(Value::as_str) {
                         state.session_id = Some(sid.to_string());
                     }
-                    if let Some(txt) = self.json_result_field.as_ref().and_then(|f| v.get(f)).and_then(Value::as_str) {
-                        if !txt.is_empty() { state.note_output(); }
+                    if let Some(txt) = self
+                        .json_result_field
+                        .as_ref()
+                        .and_then(|f| v.get(f))
+                        .and_then(Value::as_str)
+                    {
+                        if !txt.is_empty() {
+                            state.note_output();
+                        }
                         state.observe(crate::turn::UiEvent::ReplyReplace(txt));
-                        state.last_message = Some(txt.to_string());
+                        state.record_result(txt);
                         return;
                     }
-                    if self.json_result_field.is_some() && (v.get("usage").is_some() || v.get("stats").is_some()) {
+                    if self.json_result_field.is_some()
+                        && (v.get("usage").is_some() || v.get("stats").is_some())
+                    {
                         return;
                     }
                 }
             }
         }
-        if !line.trim().is_empty() { state.note_output(); }
+        if !line.trim().is_empty() {
+            state.note_output();
+        }
+        state.emit(crate::events::AgentEvent::Log { text: line.into() });
         state.raw_tail.push_line(line);
     }
 }

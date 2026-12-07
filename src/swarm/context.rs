@@ -21,7 +21,10 @@ impl SwarmContext {
     }
 
     pub fn add_finding(&self, id: String, finding: Finding) {
-        self.findings.write().expect("swarm findings poisoned").insert(id, finding);
+        self.findings
+            .write()
+            .expect("swarm findings poisoned")
+            .insert(id, finding);
     }
 
     pub fn findings_snapshot(&self) -> Vec<(String, Finding)> {
@@ -41,11 +44,18 @@ impl SwarmContext {
             }
             note = note[..end].to_owned();
         }
-        self.notes.write().expect("swarm notes poisoned").insert(key, note);
+        self.notes
+            .write()
+            .expect("swarm notes poisoned")
+            .insert(key, note);
     }
 
     pub fn get_note(&self, key: &str) -> Option<String> {
-        self.notes.read().expect("swarm notes poisoned").get(key).cloned()
+        self.notes
+            .read()
+            .expect("swarm notes poisoned")
+            .get(key)
+            .cloned()
     }
 
     pub fn record_stage_handoff(&self, stage: String, call_id: String) {
@@ -72,7 +82,9 @@ impl SwarmContext {
         const LIMIT: usize = 128 * 1024;
         let mut rendered = String::with_capacity(tpl.len().min(LIMIT));
         for chunk in tpl.split_inclusive('}') {
-            let replacement = chunk.strip_suffix('}').and_then(|s| s.rsplit_once('{'))
+            let replacement = chunk
+                .strip_suffix('}')
+                .and_then(|s| s.rsplit_once('{'))
                 .and_then(|(prefix, key)| {
                     let value = match key {
                         "task" => task,
@@ -85,7 +97,9 @@ impl SwarmContext {
             for part in [prefix, value] {
                 let end = part.floor_char_boundary(LIMIT - rendered.len());
                 rendered.push_str(&part[..end]);
-                if end < part.len() || rendered.len() == LIMIT { return rendered; }
+                if end < part.len() || rendered.len() == LIMIT {
+                    return rendered;
+                }
             }
         }
         rendered

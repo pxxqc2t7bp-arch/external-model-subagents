@@ -78,7 +78,11 @@ pub fn record_worker_panic(context_id: &str, payload: &(dyn Any + Send)) -> Rich
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
         .collect();
-    let tag = if safe_id.is_empty() { "worker" } else { &safe_id };
+    let tag = if safe_id.is_empty() {
+        "worker"
+    } else {
+        &safe_id
+    };
     let body = format!("context_id: {context_id}\npanic: {detail}\n");
     let saved = write_artifact(&format!("{tag}-panic.log"), &body);
 

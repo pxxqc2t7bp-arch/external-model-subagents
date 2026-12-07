@@ -4,13 +4,13 @@ mod support;
 use ext_models_mcp::error::{record_worker_panic, ErrorKind, RichError};
 use ext_models_mcp::harness::catalog::{resolve_route_rich, HarnessInventory};
 use ext_models_mcp::harness::codex::CodexAdapter;
+#[cfg(unix)]
+use ext_models_mcp::harness::execute_dispatch;
 use ext_models_mcp::harness::{
     CapabilityMode, HarnessAdapter, ProjectRulesMode, RunRequest, WorkMode,
 };
 use ext_models_mcp::sandbox::WorktreeSession;
 use ext_models_mcp::stream::cleanup_expired_artifacts_in;
-#[cfg(unix)]
-use ext_models_mcp::harness::execute_dispatch;
 #[cfg(unix)]
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,7 +37,11 @@ fn worktree_drop_cleans_up_automatically_on_panic() {
     let repo = base.join("repo");
     fs::create_dir_all(&repo).unwrap();
 
-    Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap();
+    Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
     Command::new("git")
         .args(["config", "user.email", "t@local"])
         .current_dir(&repo)
@@ -49,7 +53,11 @@ fn worktree_drop_cleans_up_automatically_on_panic() {
         .status()
         .unwrap();
     fs::write(repo.join("main.rs"), "fn main() {}\n").unwrap();
-    Command::new("git").args(["add", "."]).current_dir(&repo).status().unwrap();
+    Command::new("git")
+        .args(["add", "."])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
     Command::new("git")
         .args(["commit", "-q", "-m", "init"])
         .current_dir(&repo)
@@ -101,14 +109,18 @@ fn artifact_ttl_cleanup_removes_expired_files_only() {
 
     let ten_days_ago = SystemTime::now() - Duration::from_secs(10 * 86_400);
     let f = fs::OpenOptions::new().write(true).open(&old_file).unwrap();
-    f.set_times(FileTimes::new().set_modified(ten_days_ago)).unwrap();
+    f.set_times(FileTimes::new().set_modified(ten_days_ago))
+        .unwrap();
     drop(f);
 
     let removed = cleanup_expired_artifacts_in(&dir, Duration::from_secs(7 * 86_400));
     assert_eq!(removed, 1);
     assert!(!old_file.exists(), "expired artifact must be removed");
     assert!(fresh_file.exists(), "fresh artifact must remain");
-    assert!(nested_dir.exists(), "directories must not be touched by file TTL sweep");
+    assert!(
+        nested_dir.exists(),
+        "directories must not be touched by file TTL sweep"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -153,8 +165,15 @@ fn provider_scoped_version_mismatch_allows_openai_switch_and_codex_disables_plug
     assert_eq!(r_sol.model.as_deref(), Some("gpt-6.2-sol"));
 
     // Matching `6.2-sol` on default `ferry` resolves `ferry-gpt-6-2-sol` via `ferry` channel prefix!
-    let r_ferry =
-        resolve_route_rich(Some("codex"), None, Some("gpt-6.2-sol"), false, &invs, &avail).unwrap();
+    let r_ferry = resolve_route_rich(
+        Some("codex"),
+        None,
+        Some("gpt-6.2-sol"),
+        false,
+        &invs,
+        &avail,
+    )
+    .unwrap();
     assert_eq!(r_ferry.model.as_deref(), Some("ferry-gpt-6-2-sol"));
 
     // Version mismatch WITHIN the same provider still blocks silent downgrades!
@@ -185,6 +204,7 @@ fn provider_scoped_version_mismatch_allows_openai_switch_and_codex_disables_plug
             provider: Some("openai".into()),
             model: Some("gpt-6.2-sol".into()),
             effort: None,
+            service_tier: None,
             session_id: None,
             keep_session: false,
             review_base: None,
@@ -195,7 +215,9 @@ fn provider_scoped_version_mismatch_allows_openai_switch_and_codex_disables_plug
         };
         let mut spec = codex.build_base(&req).unwrap();
         codex.apply_headless_guard(&mut spec);
-        codex.apply_capabilities(&CapabilityMode::Code, &codex_inv, &req, &mut spec).unwrap();
+        codex
+            .apply_capabilities(&CapabilityMode::Code, &codex_inv, &req, &mut spec)
+            .unwrap();
         assert!(
             spec.args
                 .iter()
@@ -284,7 +306,9 @@ fn concurrent_dispatch_session_rwlock_has_zero_deadlocks() {
         }));
     }
     let results: Vec<_> = handles.into_iter().map(|h| h.join()).collect();
-    for result in results { result.unwrap(); }
+    for result in results {
+        result.unwrap();
+    }
 
     let _ = fs::remove_dir_all(&base);
 }

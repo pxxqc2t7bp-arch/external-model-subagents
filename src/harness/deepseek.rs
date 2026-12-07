@@ -12,8 +12,10 @@ pub struct DeepSeekAdapter {
 
 impl Default for DeepSeekAdapter {
     fn default() -> Self {
-        Self::new(find_binary("deepseek", Some("DEEPSEEK_BIN"))
-            .or_else(|| find_binary("deepseek-cli", None)))
+        Self::new(
+            find_binary("deepseek", Some("DEEPSEEK_BIN"))
+                .or_else(|| find_binary("deepseek-cli", None)),
+        )
     }
 }
 
@@ -48,10 +50,15 @@ impl HarnessAdapter for DeepSeekAdapter {
         self.bin.is_some() || self.http.is_available()
     }
     fn binary_display(&self) -> String {
-        self.bin.as_ref().map_or_else(|| self.http.binary_display(), |p| p.display().to_string())
+        self.bin
+            .as_ref()
+            .map_or_else(|| self.http.binary_display(), |p| p.display().to_string())
     }
     fn model_inventory(&self) -> Option<HarnessInventory> {
-        Some(self.http.inventory(if self.bin.is_some() { "cli" } else { "api_key" }))
+        Some(
+            self.http
+                .inventory(if self.bin.is_some() { "cli" } else { "api_key" }),
+        )
     }
     fn response_key_env(&self) -> Option<&str> {
         self.http.response_key_env()
@@ -69,12 +76,15 @@ impl HarnessAdapter for DeepSeekAdapter {
         if self.bin.is_some() {
             if let Ok(v) = serde_json::from_str(line) {
                 crate::usage::set_openai_or_generic_usage(&mut state.usage, &v);
-                if v.get("usage").is_none() && v.get("stats").is_none() || v.get("choices").is_some() {
+                if v.get("usage").is_none() && v.get("stats").is_none()
+                    || v.get("choices").is_some()
+                {
                     state.note_output();
                 }
             } else if !line.trim().is_empty() {
                 state.note_output();
             }
+            state.emit(crate::events::AgentEvent::Log { text: line.into() });
             state.raw_tail.push_line(line);
         } else {
             self.http.on_stdout_line_bounded(line, truncated, state);

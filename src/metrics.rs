@@ -17,8 +17,15 @@ static STREAMING: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 pub fn record_usage(m: &crate::usage::CallMetrics) {
     let u = &m.usage;
-    for (counter, n) in TOKENS.iter().zip([u.input_tokens, u.output_tokens, u.total_tokens,
-        u.cached_tokens, u.reasoning_tokens, u64::from(!m.estimated), u64::from(m.estimated)]) {
+    for (counter, n) in TOKENS.iter().zip([
+        u.input_tokens,
+        u.output_tokens,
+        u.total_tokens,
+        u.cached_tokens,
+        u.reasoning_tokens,
+        u64::from(!m.estimated),
+        u64::from(m.estimated),
+    ]) {
         counter.fetch_add(n, Relaxed);
     }
     if let Some(ms) = m.ttft_ms {
@@ -50,7 +57,11 @@ pub fn dispatch_finished(elapsed: Duration, failed: bool, timed_out: bool) {
     }
     // Exactly one noncumulative bucket per completion, including failed dispatches.
     let bucket = match elapsed.as_secs() {
-        0 => 0, 1..=4 => 1, 5..=14 => 2, 15..=59 => 3, _ => 4,
+        0 => 0,
+        1..=4 => 1,
+        5..=14 => 2,
+        15..=59 => 3,
+        _ => 4,
     };
     LATENCY[bucket].fetch_add(1, Relaxed);
 }

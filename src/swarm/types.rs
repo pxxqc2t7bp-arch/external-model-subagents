@@ -219,15 +219,12 @@ impl SwarmSpec {
                 }))
             }
             "pipeline" => {
-                let arr = raw
-                    .get("stages")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| {
-                        RichError::new(
-                            ErrorKind::InvalidInput,
-                            "swarm pipeline requires a `stages` array",
-                        )
-                    })?;
+                let arr = raw.get("stages").and_then(Value::as_array).ok_or_else(|| {
+                    RichError::new(
+                        ErrorKind::InvalidInput,
+                        "swarm pipeline requires a `stages` array",
+                    )
+                })?;
                 if arr.is_empty() || arr.len() > 6 {
                     return Err(RichError::new(
                         ErrorKind::InvalidInput,

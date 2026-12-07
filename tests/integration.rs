@@ -2,18 +2,17 @@ use ext_models_mcp::alloc_cap::heap_stats_kb;
 use ext_models_mcp::harness::catalog::{resolve_route, HarnessInventory};
 use ext_models_mcp::harness::claude::ClaudeAdapter;
 use ext_models_mcp::harness::codex::CodexAdapter;
+#[cfg(unix)]
+use ext_models_mcp::harness::ParseState;
 use ext_models_mcp::harness::{
-    execute_dispatch, CapabilityMode, HarnessAdapter, ProjectRulesMode, RunRequest,
-    WorkMode,
+    execute_dispatch, CapabilityMode, HarnessAdapter, ProjectRulesMode, RunRequest, WorkMode,
 };
 use ext_models_mcp::sandbox::WorktreeSession;
 #[cfg(unix)]
-use ext_models_mcp::harness::ParseState;
-#[cfg(unix)]
 use ext_models_mcp::sandbox::{run_supervised, CommandSpec};
-use ext_models_mcp::stream::{next_call_id, read_bounded_line, TailBuffer};
 #[cfg(unix)]
 use ext_models_mcp::stream::artifact_dir;
+use ext_models_mcp::stream::{next_call_id, read_bounded_line, TailBuffer};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -60,7 +59,10 @@ fn utf8_multibyte_across_tiny_chunks_and_64kb_cap() {
         .unwrap();
     assert!(trunc1);
     assert!(line1.len() <= 1024);
-    assert!(!line1.contains('\u{FFFD}'), "must never corrupt split UTF-8");
+    assert!(
+        !line1.contains('\u{FFFD}'),
+        "must never corrupt split UTF-8"
+    );
 
     let (line2, trunc2) = read_bounded_line(&mut reader, &mut scratch, 1024)
         .unwrap()
@@ -94,7 +96,9 @@ fn provider_isolated_and_version_preserving_routing() {
         auth_mode: "oauth".into(),
         ..Default::default()
     };
-    codex_inv.providers.insert("openai".into(), vec!["gpt-5.4-mini".into()]);
+    codex_inv
+        .providers
+        .insert("openai".into(), vec!["gpt-5.4-mini".into()]);
     codex_inv.providers.insert(
         "hub_a".into(),
         vec![
@@ -146,12 +150,10 @@ fn provider_isolated_and_version_preserving_routing() {
     assert_eq!(r_c_codex.model.as_deref(), Some("claude-gpt-5-4-codex"));
     let r_x_codex =
         resolve_route(Some("codex"), None, Some("5.4codex"), false, &invs, &avail).unwrap();
-    assert!(
-        matches!(
-            r_x_codex.model.as_deref(),
-            Some("gpt-5.4-codex") | Some("hub_a-gpt-5-4-codex")
-        )
-    );
+    assert!(matches!(
+        r_x_codex.model.as_deref(),
+        Some("gpt-5.4-codex") | Some("hub_a-gpt-5-4-codex")
+    ));
 
     // 3. Refuses silent version downgrade (`5.4-pro` on Claude which only has `5.2-pro` MUST error!).
     let err = resolve_route(Some("claude"), None, Some("5.4-pro"), false, &invs, &avail)
@@ -160,9 +162,15 @@ fn provider_isolated_and_version_preserving_routing() {
     assert!(err.contains("codex"));
 
     // 4. `<provider>/<model>` shorthand switches Codex to official subscription ("openai").
-    let r_sub =
-        resolve_route(Some("codex"), None, Some("openai/gpt-5.4-mini"), false, &invs, &avail)
-            .unwrap();
+    let r_sub = resolve_route(
+        Some("codex"),
+        None,
+        Some("openai/gpt-5.4-mini"),
+        false,
+        &invs,
+        &avail,
+    )
+    .unwrap();
     assert_eq!(r_sub.provider.as_deref(), Some("openai"));
     assert_eq!(r_sub.model.as_deref(), Some("gpt-5.4-mini"));
 
@@ -194,6 +202,7 @@ fn three_axes_are_strictly_orthogonal() {
         provider: None,
         model: None,
         effort: None,
+        service_tier: None,
         session_id: None,
         keep_session: false,
         review_base: None,
@@ -209,12 +218,14 @@ fn three_axes_are_strictly_orthogonal() {
         let mut spec = claude.build_base(&dummy_req).unwrap();
         claude.apply_headless_guard(&mut spec);
         claude.apply_project_rules(ProjectRulesMode::Off, &dummy_req, &mut spec);
-        claude.apply_capabilities(
-            &CapabilityMode::Full,
-            &HarnessInventory::default(),
-            &dummy_req,
-            &mut spec,
-        ).unwrap();
+        claude
+            .apply_capabilities(
+                &CapabilityMode::Full,
+                &HarnessInventory::default(),
+                &dummy_req,
+                &mut spec,
+            )
+            .unwrap();
         assert!(spec
             .envs
             .iter()
@@ -233,19 +244,27 @@ fn three_axes_are_strictly_orthogonal() {
         let mut spec = codex.build_base(&dummy_req).unwrap();
         codex.apply_headless_guard(&mut spec);
         codex.apply_project_rules(ProjectRulesMode::Off, &dummy_req, &mut spec);
-        codex.apply_capabilities(
-            &CapabilityMode::Selective(vec!["mcp_keep".into()]),
-            &inv,
-            &dummy_req,
-            &mut spec,
-        ).unwrap();
+        codex
+            .apply_capabilities(
+                &CapabilityMode::Selective(vec!["mcp_keep".into()]),
+                &inv,
+                &dummy_req,
+                &mut spec,
+            )
+            .unwrap();
         assert!(spec.args.iter().any(|a| a == "project_doc_max_bytes=0"));
         assert!(
             !spec.args.iter().any(|a| a == "--ignore-rules"),
             "project_rules=off must not disable Codex execpolicy .rules files"
         );
-        assert!(spec.args.iter().any(|a| a == "mcp_servers.mcp_drop.enabled=false"));
-        assert!(!spec.args.iter().any(|a| a == "mcp_servers.mcp_keep.enabled=false"));
+        assert!(spec
+            .args
+            .iter()
+            .any(|a| a == "mcp_servers.mcp_drop.enabled=false"));
+        assert!(!spec
+            .args
+            .iter()
+            .any(|a| a == "mcp_servers.mcp_keep.enabled=false"));
     }
 }
 
@@ -289,14 +308,14 @@ fn cancellation_reaps_entire_process_group_and_drains_stderr() {
     .unwrap();
 
     assert!(outcome.cancelled);
-    assert!(outcome.duration_ms < 8_000, "watchdog failed to close inherited stderr");
+    assert!(
+        outcome.duration_ms < 8_000,
+        "watchdog failed to close inherited stderr"
+    );
     assert!(!outcome.stderr_tail.is_empty());
 
     let raw_pid = fs::read_to_string(&pid_file).expect("grandchild pid file must be written");
-    let gpid: i32 = raw_pid
-        .trim()
-        .parse()
-        .expect("grandchild pid must parse");
+    let gpid: i32 = raw_pid.trim().parse().expect("grandchild pid must parse");
     thread::sleep(Duration::from_millis(120));
     let alive = unsafe { libc::kill(gpid, 0) == 0 };
     assert!(
@@ -347,7 +366,11 @@ fn custom_harness_dirty_worktree_patch_and_zero_copy_handoff() {
     fs::create_dir_all(&bin_dir).unwrap();
 
     // Initialize git repo with committed + uncommitted modified + untracked files.
-    Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap();
+    Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
     Command::new("git")
         .args(["config", "user.email", "t@local"])
         .current_dir(&repo)
@@ -358,8 +381,12 @@ fn custom_harness_dirty_worktree_patch_and_zero_copy_handoff() {
         .current_dir(&repo)
         .status()
         .unwrap();
-    assert!(Command::new("git").args(["config", "color.ui", "always"])
-        .current_dir(&repo).status().unwrap().success());
+    assert!(Command::new("git")
+        .args(["config", "color.ui", "always"])
+        .current_dir(&repo)
+        .status()
+        .unwrap()
+        .success());
     // Ensure patch export remains `git apply`-compatible even when user sets `diff.noprefix=true`!
     Command::new("git")
         .args(["config", "diff.noprefix", "true"])
@@ -367,7 +394,11 @@ fn custom_harness_dirty_worktree_patch_and_zero_copy_handoff() {
         .status()
         .unwrap();
     fs::write(repo.join("lib.rs"), "pub fn add() -> i32 { 1 }\n").unwrap();
-    Command::new("git").args(["add", "."]).current_dir(&repo).status().unwrap();
+    Command::new("git")
+        .args(["add", "."])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
     Command::new("git")
         .args(["commit", "-q", "-m", "init"])
         .current_dir(&repo)
@@ -412,8 +443,12 @@ fn custom_harness_dirty_worktree_patch_and_zero_copy_handoff() {
     let run = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_ext-models-mcp"))
             .env("EXT_MODELS_USAGE_FILE", "off")
-            .args(["run", "-H", "fake"]).args(args).current_dir(&repo)
-            .env("EXT_MODELS_HARNESSES_FILE", &harnesses_cfg).output().unwrap();
+            .args(["run", "-H", "fake"])
+            .args(args)
+            .current_dir(&repo)
+            .env("EXT_MODELS_HARNESSES_FILE", &harnesses_cfg)
+            .output()
+            .unwrap();
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert!(output.status.success(), "{stdout}");
         stdout
@@ -456,7 +491,13 @@ fn custom_harness_dirty_worktree_patch_and_zero_copy_handoff() {
         .unwrap()
         .to_string();
 
-    let out2 = run(&["--mode", "plan", "--handoff", &call_id, "Review previous change"]);
+    let out2 = run(&[
+        "--mode",
+        "plan",
+        "--handoff",
+        &call_id,
+        "Review previous change",
+    ]);
     let len_str = out2
         .split("Received handoff len=")
         .nth(1)
@@ -527,7 +568,9 @@ fn short_timeout_ms_does_not_panic_and_mcp_server_survives() {
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .collect();
     assert!(
-        frames.iter().any(|f| f.get("id") == Some(&json!(99)) && f.get("result").is_some()),
+        frames
+            .iter()
+            .any(|f| f.get("id") == Some(&json!(99)) && f.get("result").is_some()),
         "MCP server must still respond to ping after short-timeout calls; got: {stdout}"
     );
     for id in 1..=4 {
@@ -544,7 +587,11 @@ fn codex_review_avoids_flag_conflict_and_rules_off_preserves_execpolicy() {
     let tmp = std::env::temp_dir().join(format!("ext-codex-rev-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).unwrap();
-    Command::new("git").args(["init", "-q"]).current_dir(&tmp).status().unwrap();
+    Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&tmp)
+        .status()
+        .unwrap();
 
     let argv_log = tmp.join("argv.txt");
     let stdin_log = tmp.join("stdin.txt");
@@ -679,7 +726,11 @@ fn worktree_subdir_canonicalization_commits_binary_unicode_and_export_failure_pr
     let outside_secret = base.join("outside-secret.txt");
     fs::write(&outside_secret, "TOP_SECRET_OUTSIDE_REPO").unwrap();
 
-    Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap();
+    Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
     Command::new("git")
         .args(["config", "user.email", "t@local"])
         .current_dir(&repo)
@@ -690,8 +741,12 @@ fn worktree_subdir_canonicalization_commits_binary_unicode_and_export_failure_pr
         .current_dir(&repo)
         .status()
         .unwrap();
-    assert!(Command::new("git").args(["config", "color.ui", "always"])
-        .current_dir(&repo).status().unwrap().success());
+    assert!(Command::new("git")
+        .args(["config", "color.ui", "always"])
+        .current_dir(&repo)
+        .status()
+        .unwrap()
+        .success());
     // Ensure patch export remains `git apply`-compatible even when user sets `diff.noprefix=true`!
     Command::new("git")
         .args(["config", "diff.noprefix", "true"])
@@ -699,7 +754,11 @@ fn worktree_subdir_canonicalization_commits_binary_unicode_and_export_failure_pr
         .status()
         .unwrap();
     fs::write(sub.join("lib.rs"), "pub fn v() -> i32 { 1 }\n").unwrap();
-    Command::new("git").args(["add", "."]).current_dir(&repo).status().unwrap();
+    Command::new("git")
+        .args(["add", "."])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
     Command::new("git")
         .args(["commit", "-q", "-m", "init"])
         .current_dir(&repo)
@@ -793,7 +852,9 @@ fn worktree_subdir_canonicalization_commits_binary_unicode_and_export_failure_pr
         "worker must run inside mapped subdir crates/sub, got: {recorded_pwd}"
     );
     assert_eq!(
-        fs::read_to_string(&checks_record).unwrap_or_default().trim(),
+        fs::read_to_string(&checks_record)
+            .unwrap_or_default()
+            .trim(),
         "CHECKS_OK",
         "non-ASCII untracked file must be copied and external symlink must be excluded"
     );
@@ -847,7 +908,10 @@ fn worktree_subdir_canonicalization_commits_binary_unicode_and_export_failure_pr
 
     let summary = ws.finalize();
     let _ = fs::remove_file(&poison_patch);
-    assert!(summary.export_error.is_some(), "expected O_NOFOLLOW export failure");
+    assert!(
+        summary.export_error.is_some(),
+        "expected O_NOFOLLOW export failure"
+    );
     let preserved = summary
         .preserved_worktree
         .expect("must preserve worktree path on export failure");
@@ -857,7 +921,12 @@ fn worktree_subdir_canonicalization_commits_binary_unicode_and_export_failure_pr
     );
     // Clean up preserved test worktree
     let _ = Command::new("git")
-        .args(["worktree", "remove", "--force", &preserved.to_string_lossy()])
+        .args([
+            "worktree",
+            "remove",
+            "--force",
+            &preserved.to_string_lossy(),
+        ])
         .current_dir(&repo)
         .status();
     let _ = fs::remove_dir_all(&preserved);
@@ -977,7 +1046,10 @@ fn claude_large_75kb_single_line_json_and_truncation_guard() {
     let fake_claude = tmp.join("fake-claude");
     fs::write(
         &fake_claude,
-        format!("#!/bin/sh\ncat >/dev/null\ncat \"{}\"\n", resp_file.display()),
+        format!(
+            "#!/bin/sh\nIFS= read -r input\ncat \"{}\"\n",
+            resp_file.display()
+        ),
     )
     .unwrap();
     fs::set_permissions(&fake_claude, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1045,7 +1117,10 @@ fn zcode_pretty_frame_retains_long_lines_and_reports_buffer_overflow() {
             assert_eq!(state.last_message.as_deref(), Some(reply.as_str()));
         } else {
             assert!(state.is_error);
-            assert!(state.last_message.unwrap().contains("bounded output buffer"));
+            assert!(state
+                .last_message
+                .unwrap()
+                .contains("bounded output buffer"));
         }
         assert!(state.raw_tail.as_str().len() <= 32 * 1024);
     }
@@ -1056,25 +1131,40 @@ fn oversized_line_keeps_previous_diagnostics() {
     let mut tail = TailBuffer::new(257);
     tail.push_line("first diagnostic");
     tail.push_line(&"界".repeat(200));
-    assert_eq!(tail.as_str(), format!("first diagnostic\n{}", "界".repeat(42)));
+    assert_eq!(
+        tail.as_str(),
+        format!("first diagnostic\n{}", "界".repeat(42))
+    );
 }
 
 #[test]
 fn worktree_requires_initial_commit() {
     let repo = std::env::temp_dir().join(next_call_id());
-    assert!(Command::new("git").args(["init", "-q"]).arg(&repo).status().unwrap().success());
-    let error =
-        WorktreeSession::create(&repo, &next_call_id(), &AtomicBool::new(false)).err().unwrap();
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .arg(&repo)
+        .status()
+        .unwrap()
+        .success());
+    let error = WorktreeSession::create(&repo, &next_call_id(), &AtomicBool::new(false))
+        .err()
+        .unwrap();
     fs::remove_dir_all(repo).unwrap();
-    assert!(error.contains("HEAD is unborn") && error.contains("initial commit"), "{error}");
+    assert!(
+        error.contains("HEAD is unborn") && error.contains("initial commit"),
+        "{error}"
+    );
 }
 
 #[test]
 fn slash_model_ids_take_precedence_over_provider_shorthand() {
     let mut inv = HarnessInventory::default();
-    inv.providers.insert("deepseek".into(), vec!["deepseek-r1".into()]);
     inv.providers
-        .insert("gateway".into(), vec!["openai/gpt-5.4".into(), "deepseek/deepseek-r1".into()]);
+        .insert("deepseek".into(), vec!["deepseek-r1".into()]);
+    inv.providers.insert(
+        "gateway".into(),
+        vec!["openai/gpt-5.4".into(), "deepseek/deepseek-r1".into()],
+    );
     let inventories = [("codex".into(), inv)].into();
     let available = ["codex".into()].into();
     for harness in [None, Some("codex")] {
@@ -1098,7 +1188,10 @@ fn dispatch_rejects_invalid_policy_and_target_fields() {
         let mut args = json!({"prompt": "test", "session_id": "last"});
         args[field] = value;
         let (failed, out) = execute_dispatch(&args, Arc::new(AtomicBool::new(false)));
-        assert!(failed && out.contains("[invalid_input]") && out.contains(message), "{out}");
+        assert!(
+            failed && out.contains("[invalid_input]") && out.contains(message),
+            "{out}"
+        );
     }
 }
 
@@ -1131,7 +1224,10 @@ fn binary_search_returns_absolute_paths_and_prefers_override() {
     let dir = executable.parent().unwrap().to_owned();
     let name = executable.file_name().unwrap().to_str().unwrap();
     assert_eq!(find_binary_in(name, None, &[dir]), Some(executable.clone()));
-    assert_eq!(find_binary_in("missing", Some(&executable), &[]), Some(executable));
+    assert_eq!(
+        find_binary_in("missing", Some(&executable), &[]),
+        Some(executable)
+    );
     let relative = PathBuf::from("scripts/install.sh");
     let found = find_binary_in("missing", Some(&relative), &[]);
     assert_eq!(found, Some(std::env::current_dir().unwrap().join(relative)));
@@ -1147,8 +1243,12 @@ fn cli_help_and_invalid_flags() {
     for flag in ["--effort", "--file", "--timeout-ms", "--max-chars"] {
         assert!(text.contains(flag));
     }
-    for args in [&["--timeout-ms", "bad"][..], &["--max-chars", "bad"], &["--file"], &["--unknown"]]
-    {
+    for args in [
+        &["--timeout-ms", "bad"][..],
+        &["--max-chars", "bad"],
+        &["--file"],
+        &["--unknown"],
+    ] {
         let result = Command::new(bin).arg("run").args(args).output().unwrap();
         assert_eq!(result.status.code(), Some(2));
         assert!(String::from_utf8(result.stderr).unwrap().contains(args[0]));
@@ -1177,7 +1277,7 @@ done
 [ -n "$(find "$cfg" -type f -perm 600 -print)" ]
 grep -q fixture-secret "$cfg"
 printf '%s' "$cfg" > config-path
-cat >/dev/null
+IFS= read -r input
 echo '{"result":"ok"}'
 "#,
     )
@@ -1196,11 +1296,22 @@ echo '{"result":"ok"}'
     };
     let status = run(&["status"]);
     let report: Value = serde_json::from_slice(&status.stdout).unwrap();
-    assert!(report["harnesses"].as_array().unwrap().iter().any(|h| h["harness"] == "claude"
-        && h["mcps"].as_array().unwrap().contains(&json!("project-mcp"))));
+    assert!(report["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|h| h["harness"] == "claude"
+            && h["mcps"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("project-mcp"))));
     for args in [["--mcp", "project-mcp"], ["--caps", "full"]] {
         let result = run(&["run", "-H", "claude", args[0], args[1], "test"]);
-        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
         let path = fs::read_to_string(dir.join("config-path")).unwrap();
         assert!(!PathBuf::from(path).exists());
     }
@@ -1237,6 +1348,7 @@ fn claude_stream_event_and_partial_messages_flag() {
             provider: None,
             model: None,
             effort: None,
+            service_tier: None,
             session_id: None,
             keep_session: false,
             review_base: None,
@@ -1246,7 +1358,9 @@ fn claude_stream_event_and_partial_messages_flag() {
             max_chars: 4000,
         };
         let spec = claude.build_base(&request).unwrap();
-        assert!(spec.args.contains(&"--include-partial-messages".to_string()));
+        assert!(spec
+            .args
+            .contains(&"--include-partial-messages".to_string()));
     }
 }
 
@@ -1265,6 +1379,7 @@ fn codex_code_caps_disables_cloud_apps() {
         provider: None,
         model: None,
         effort: None,
+        service_tier: None,
         session_id: None,
         keep_session: false,
         review_base: None,
@@ -1293,7 +1408,10 @@ fn codex_code_caps_disables_cloud_apps() {
         )
         .unwrap();
 
-    assert!(spec.args.windows(2).any(|window| window == ["--disable", "apps"]));
+    assert!(spec
+        .args
+        .windows(2)
+        .any(|window| window == ["--disable", "apps"]));
     assert!(spec.args.contains(&"mcp_servers={}".to_string()));
     assert!(spec.args.contains(&"plugins={}".to_string()));
 }

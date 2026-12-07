@@ -9,18 +9,19 @@ if [[ -d "$HOME/.cargo/bin" ]]; then
 fi
 
 echo "[1/3] Building release binary (lto + strip + opt-level=z)..."
-cargo build --release --manifest-path "$SRC_DIR/Cargo.toml"
+(cd "$SRC_DIR" && cargo build --release --locked --bin ext-models-mcp)
 
 mkdir -p "$SRC_DIR/bin"
 rm -f "$SRC_DIR/bin/ext-models-mcp"
 cp "$SRC_DIR/target/release/ext-models-mcp" "$SRC_DIR/bin/ext-models-mcp"
+ln -sfn ext-models-mcp "$SRC_DIR/bin/ext-models"
 chmod 755 "$SRC_DIR/bin/ext-models-mcp"
 if [[ "$(uname -s)" == "Darwin" ]] && command -v codesign >/dev/null 2>&1; then
   codesign --force --sign - "$SRC_DIR/bin/ext-models-mcp" >/dev/null 2>&1 || true
 fi
 
 echo "[2/3] Staging clean plugin bundle to: $DEST_DIR"
-mkdir -p "$DEST_DIR/bin" "$DEST_DIR/skills/external-model-subagents" "$DEST_DIR/scripts"
+mkdir -p "$DEST_DIR/bin" "$DEST_DIR/skills/external-model-subagents" "$DEST_DIR/scripts" "$DEST_DIR/sidecars/run-view"
 
 # Remove legacy v1.x Node MCP servers and redundant subagent markdowns if upgrading
 rm -rf "$DEST_DIR/agents" \
@@ -31,12 +32,14 @@ rm -rf "$DEST_DIR/agents" \
 # Unlink old binary inode first so macOS arm64 vnode code-signing cache never SIGKILLs hot upgrades
 rm -f "$DEST_DIR/bin/ext-models-mcp"
 cp "$SRC_DIR/bin/ext-models-mcp" "$DEST_DIR/bin/ext-models-mcp"
+ln -sfn ext-models-mcp "$DEST_DIR/bin/ext-models"
 chmod 755 "$DEST_DIR/bin/ext-models-mcp"
 if [[ "$(uname -s)" == "Darwin" ]] && command -v codesign >/dev/null 2>&1; then
   codesign --force --sign - "$DEST_DIR/bin/ext-models-mcp" >/dev/null 2>&1 || true
 fi
 cp "$SRC_DIR/plugin.json" "$DEST_DIR/plugin.json"
 cp "$SRC_DIR/mcp_config.json" "$DEST_DIR/mcp_config.json"
+cp "$SRC_DIR/sidecars/run-view/sidecar.json" "$DEST_DIR/sidecars/run-view/sidecar.json"
 cp "$SRC_DIR/harnesses.example.json" "$DEST_DIR/harnesses.example.json"
 cp "$SRC_DIR/http-harnesses.example.json" "$DEST_DIR/http-harnesses.example.json"
 cp "$SRC_DIR/models.example.json" "$DEST_DIR/models.example.json"

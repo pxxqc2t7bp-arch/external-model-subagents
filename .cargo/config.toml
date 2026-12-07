@@ -1,0 +1,10 @@
+# Fit the embedded views and control server under the Darwin/arm64 size gate.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))']
+rustflags = [
+    "-Cllvm-args=-enable-machine-outliner=always",
+    "-Cllvm-args=-enable-merge-functions=1",
+    "-Cllvm-args=-machine-outliner-reruns=3",
+    "-Cllvm-args=-homogeneous-prolog-epilog",
+    "-Cllvm-args=-emit-dwarf-unwind=no-compact-unwind",
+    "-Cllvm-args=-emit-compact-unwind-non-canonical",
+]

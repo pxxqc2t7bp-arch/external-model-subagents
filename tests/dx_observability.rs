@@ -107,13 +107,24 @@ fn observability_metrics_progress_and_debug_replay_work_end_to_end() {
     assert_eq!(notif["details"]["completed"], json!(1));
 
     let (replay_err, replay_out) = debug_cli::run("replay", &call_id);
-    assert!(!replay_err, "replay must succeed on ordinary 'token'/'_key' prompt: {replay_out}");
-    assert!(replay_out.contains("Fix auth token refresh"), "{replay_out}");
+    assert!(
+        !replay_err,
+        "replay must succeed on ordinary 'token'/'_key' prompt: {replay_out}"
+    );
+    assert!(
+        replay_out.contains("Fix auth token refresh"),
+        "{replay_out}"
+    );
 
     let status_metrics = build_status_report_with_options(&dir, false, true);
     let parsed: Value = serde_json::from_str(&status_metrics).unwrap();
     assert!(parsed["metrics"]["dispatch"]["total"].as_u64().unwrap() >= 2);
-    assert!(parsed["metrics"]["heap_stats_kb"]["limit"].as_u64().unwrap() >= 4096);
+    assert!(
+        parsed["metrics"]["heap_stats_kb"]["limit"]
+            .as_u64()
+            .unwrap()
+            >= 4096
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

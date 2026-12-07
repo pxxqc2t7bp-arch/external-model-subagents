@@ -118,10 +118,17 @@ pub fn resolve_route_rich(
     if prov_opt.is_none() {
         if let Some(ref raw_m) = model_opt {
             if let Some((lhs, rhs)) = raw_m.split_once('/') {
-                let known_prov = inventories.values().any(|inv| inv.providers.contains_key(lhs))
+                let known_prov = inventories
+                    .values()
+                    .any(|inv| inv.providers.contains_key(lhs))
                     || lhs.eq_ignore_ascii_case("openai");
-                let direct_match = available_harnesses.iter()
-                    .filter(|h| norm_harness.as_ref().map_or(h.as_str() != "zcode", |target| target == *h))
+                let direct_match = available_harnesses
+                    .iter()
+                    .filter(|h| {
+                        norm_harness
+                            .as_ref()
+                            .map_or(h.as_str() != "zcode", |target| target == *h)
+                    })
                     .filter_map(|h| inventories.get(h))
                     .flat_map(|inv| inv.providers.values().flatten())
                     .any(|model| model.eq_ignore_ascii_case(raw_m));
@@ -169,9 +176,7 @@ pub fn resolve_route_rich(
             match_in_inventory(inv, prov_opt.as_deref(), &query_model)
         {
             let final_prov = prov_opt.or_else(|| {
-                if inv.default_provider.as_deref() != Some(matched_prov.as_str())
-                    && h == "codex"
-                {
+                if inv.default_provider.as_deref() != Some(matched_prov.as_str()) && h == "codex" {
                     Some(matched_prov)
                 } else {
                     None
@@ -208,14 +213,25 @@ pub fn resolve_route_rich(
 
         if h == "trae" && inv.providers.values().any(|models| !models.is_empty()) {
             let mut hint = String::new();
-            if let Some((eh, ep, em)) = find_exact_across_all(&query_model, inventories, available_harnesses) {
+            if let Some((eh, ep, em)) =
+                find_exact_across_all(&query_model, inventories, available_harnesses)
+            {
                 hint.push_str(&format!("Exact match available on harness='{eh}', provider='{ep}', model='{em}' (or omit harness to auto-route). "));
             }
             hint.push_str("Available on trae: ");
-            hint.push_str(&inv.providers.values().flatten().map(String::as_str).collect::<Vec<_>>().join(", "));
-            return Err(RichError::new(ErrorKind::RoutingMismatch,
-                format!("model '{query_model}' is not available in 'trae' catalog"))
-                .with_suggestion(hint));
+            hint.push_str(
+                &inv.providers
+                    .values()
+                    .flatten()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            return Err(RichError::new(
+                ErrorKind::RoutingMismatch,
+                format!("model '{query_model}' is not available in 'trae' catalog"),
+            )
+            .with_suggestion(hint));
         }
 
         // Pass through verbatim for uncached enterprise gateways (LiteLLM / OneAPI / new releases).
@@ -230,19 +246,21 @@ pub fn resolve_route_rich(
     // Case 3: `harness` omitted / "auto" -> search across all ready harnesses.
     let mut candidates: Vec<(String, String, String, i32)> = Vec::new();
     for h in available_harnesses {
-        if h == "zcode" { continue; }
+        if h == "zcode" {
+            continue;
+        }
         if let Some(inv) = inventories.get(h) {
             if let Some((mp, mm)) = match_in_inventory(inv, prov_opt.as_deref(), &query_model) {
                 let mut score = score_candidate(h, &mm, &query_model, is_review);
                 if inv.default_provider.as_deref() == Some(mp.as_str()) {
                     score += 5;
                 }
-                candidates.push((h.clone(), mp, mm, score));
+                let pos = candidates.partition_point(|candidate| candidate.3 >= score);
+                candidates.insert(pos, (h.clone(), mp, mm, score));
             }
         }
     }
 
-    candidates.sort_by_key(|b| std::cmp::Reverse(b.3));
     if let Some((best_h, best_p, best_m, _)) = candidates.first() {
         let others: Vec<String> = candidates
             .iter()
@@ -321,8 +339,19 @@ pub fn canonical_harness_id(raw: &str) -> String {
 // --- Version-preserving token matcher ---
 
 const CHANNEL_PREFIXES: &[&str] = &[
-    "claude", "openai", "anthropic", "gateway", "proxy", "ark", "byteplus", "standard",
-    "coding", "agent", "plan", "doubao", "ferry",
+    "claude",
+    "openai",
+    "anthropic",
+    "gateway",
+    "proxy",
+    "ark",
+    "byteplus",
+    "standard",
+    "coding",
+    "agent",
+    "plan",
+    "doubao",
+    "ferry",
 ];
 
 fn split_version_and_words(s: &str) -> (Vec<String>, Vec<String>, bool) {
@@ -539,7 +568,11 @@ fn scan_codex() -> HarnessInventory {
                 .is_some_and(|s| !s.is_empty());
             if has_tok || has_key {
                 has_openai_auth = true;
-                inv.auth_mode = if has_tok { "oauth".into() } else { "api_key".into() };
+                inv.auth_mode = if has_tok {
+                    "oauth".into()
+                } else {
+                    "api_key".into()
+                };
             }
         }
     }
@@ -607,7 +640,11 @@ fn parse_codex_toml(text: &str, inv: &mut HarnessInventory, catalog_json: &mut O
                 }
             } else if let Some(rest) = section.strip_prefix("mcp_servers.") {
                 let mcp = unquote_toml_seg(rest);
-                let names = if is_poison_mcp(&mcp) { &mut inv.blocked_mcps } else { &mut inv.mcps };
+                let names = if is_poison_mcp(&mcp) {
+                    &mut inv.blocked_mcps
+                } else {
+                    &mut inv.mcps
+                };
                 if !names.contains(&mcp) {
                     names.push(mcp);
                 }
@@ -649,7 +686,9 @@ fn scan_claude(cwd: &Path) -> HarnessInventory {
     for (global_settings, v) in claude_configs(&claude_dir, cwd) {
         if let Some(servers) = v["mcpServers"].as_object() {
             for name in servers.keys() {
-                if !inv.mcps.contains(name) { inv.mcps.push(name.clone()); }
+                if !inv.mcps.contains(name) {
+                    inv.mcps.push(name.clone());
+                }
             }
         }
         if global_settings {
@@ -751,7 +790,9 @@ fn scan_zcode() -> HarnessInventory {
     let builtin = env::var_os("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from("/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json")
+            PathBuf::from(
+                "/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json",
+            )
         });
 
     let mut models = BTreeSet::new();
@@ -770,7 +811,12 @@ fn scan_trae(probe_cli: bool) -> HarnessInventory {
     };
     let home = home_dir();
     let mut dirs = vec![home.join(".trae-cn"), home.join(".trae")];
-    dirs.extend(["TRAE_CONFIG_DIR", "TRAE_HOME"].iter().filter_map(env::var_os).map(PathBuf::from));
+    dirs.extend(
+        ["TRAE_CONFIG_DIR", "TRAE_HOME"]
+            .iter()
+            .filter_map(env::var_os)
+            .map(PathBuf::from),
+    );
     let mut catalog_json = None;
     for d in dirs {
         if let Ok(toml) = read_config(&d.join("traecli.toml")) {
@@ -788,7 +834,11 @@ fn scan_trae(probe_cli: bool) -> HarnessInventory {
             if let Ok(v) = serde_json::from_str::<Value>(&raw) {
                 if let Some(obj) = v.get("mcpServers").and_then(Value::as_object) {
                     for k in obj.keys() {
-                        let names = if is_poison_mcp(k) { &mut inv.blocked_mcps } else { &mut inv.mcps };
+                        let names = if is_poison_mcp(k) {
+                            &mut inv.blocked_mcps
+                        } else {
+                            &mut inv.mcps
+                        };
                         if !names.contains(k) {
                             names.push(k.clone());
                         }
@@ -810,7 +860,9 @@ fn scan_trae(probe_cli: bool) -> HarnessInventory {
     }
 
     let mut models = BTreeSet::new();
-    let cache_file = artifact_dir().ok().map(|d| d.join("trae-models-cache.json"));
+    let cache_file = artifact_dir()
+        .ok()
+        .map(|d| d.join("trae-models-cache.json"));
     let cache_fresh = cache_file
         .as_ref()
         .and_then(|p| fs::metadata(p).ok())
@@ -824,7 +876,11 @@ fn scan_trae(probe_cli: bool) -> HarnessInventory {
         }
     }
     if probe_cli && models.is_empty() {
-        if let Some(raw) = bins().trae.as_ref().and_then(|bin| probe_output(bin, &["models", "--json"], 256 * 1024)) {
+        if let Some(raw) = bins()
+            .trae
+            .as_ref()
+            .and_then(|bin| probe_output(bin, &["models", "--json"], 256 * 1024))
+        {
             if let Ok(val) = serde_json::from_str::<Value>(&raw) {
                 extract_model_ids_recursive(&val, &mut models, 0);
                 if !models.is_empty() {
@@ -839,10 +895,15 @@ fn scan_trae(probe_cli: bool) -> HarnessInventory {
         collect_json_model_slugs(&path, &mut models);
     }
     if inv.default_model.is_none() {
-        inv.default_model = models.iter().find(|m| m.contains("Code")).or_else(|| models.first()).cloned();
+        inv.default_model = models
+            .iter()
+            .find(|m| m.contains("Code"))
+            .or_else(|| models.first())
+            .cloned();
     }
     let provider = inv.default_provider.as_deref().unwrap_or("trae");
-    inv.providers.insert(provider.into(), models.into_iter().collect());
+    inv.providers
+        .insert(provider.into(), models.into_iter().collect());
     inv
 }
 
@@ -944,8 +1005,11 @@ fn extract_model_ids_recursive(v: &Value, out: &mut BTreeSet<String>, depth: usi
                 for key in ["id", "model", "name"] {
                     if let Some(s) = obj.get(key).and_then(Value::as_str) {
                         // When the display name differs only in case, send the CLI its config ID.
-                        if key == "name" && obj.get("config_name").and_then(Value::as_str)
-                            .is_some_and(|id| id.eq_ignore_ascii_case(s))
+                        if key == "name"
+                            && obj
+                                .get("config_name")
+                                .and_then(Value::as_str)
+                                .is_some_and(|id| id.eq_ignore_ascii_case(s))
                         {
                             continue;
                         }

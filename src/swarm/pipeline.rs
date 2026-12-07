@@ -1,5 +1,5 @@
-use std::borrow::Cow;
 use crate::sandbox::is_cancelled;
+use std::borrow::Cow;
 
 use serde_json::Value;
 
@@ -30,26 +30,32 @@ pub fn execute_pipeline(
     for (i, stage) in stages.into_iter().enumerate() {
         report.push_str(&format!("\n\n### Stage {}: {}\n", i + 1, stage.name));
         if is_cancelled(&env.cancel) {
-            crate::observability::event("warn", "swarm_pipeline_cancelled", || {
-                serde_json::json!({ "stage": i + 1 })
-            });
+            crate::observability::event(
+                "warn",
+                "swarm_pipeline_cancelled",
+                || serde_json::json!({ "stage": i + 1 }),
+            );
             let err = RichError::new(ErrorKind::ExecutionFailed, "Pipeline cancelled");
             report.push_str(&err.to_string());
             all_failed = true;
             break;
         }
-        crate::observability::event("info", "swarm_pipeline_stage_started", || {
-            serde_json::json!({ "stage": i + 1, "continue_on_error": stage.continue_on_error })
-        });
+        crate::observability::event(
+            "info",
+            "swarm_pipeline_stage_started",
+            || serde_json::json!({ "stage": i + 1, "continue_on_error": stage.continue_on_error }),
+        );
         let prompt = match &stage.input_template {
             Some(tpl) => Cow::Owned(ctx.render_template(tpl, task, &prev_output)),
             None if i == 0 => Cow::Borrowed(task),
-            None => Cow::Owned(format!("{task}\n\n### Previous stage output\n{prev_output}")),
+            None => Cow::Owned(format!(
+                "{task}\n\n### Previous stage output\n{prev_output}"
+            )),
         };
         let mut target = agent_to_target(&stage.agent);
         target.validations = stage.validations;
         let res = env.run_target(
-            (i,&stage.name,&target),
+            (i, &stage.name, &target),
             &format!("You are {}.\n\n{prompt}", stage.agent.role),
             if i == 0 { handoff_from } else { None },
             None,
@@ -61,11 +67,13 @@ pub fn execute_pipeline(
         crate::observability::event(
             if res.failed { "warn" } else { "info" },
             "swarm_pipeline_stage_finished",
-            || serde_json::json!({
-                "stage": i + 1,
-                "failed": res.failed,
-                "continuing_on_error": res.failed && stage.continue_on_error,
-            }),
+            || {
+                serde_json::json!({
+                    "stage": i + 1,
+                    "failed": res.failed,
+                    "continuing_on_error": res.failed && stage.continue_on_error,
+                })
+            },
         );
         if res.failed {
             if !stage.continue_on_error {
@@ -84,7 +92,11 @@ pub fn execute_pipeline(
     }
     let banner = usage.format_banner("swarm_usage", wall_start.elapsed().as_millis() as u64);
     report.insert_str(0, &format!("[swarm=pipeline]\n{banner}"));
-    (all_failed, report, format!("{passed}/{stage_count} stages passed"))
+    (
+        all_failed,
+        report,
+        format!("{passed}/{stage_count} stages passed"),
+    )
 }
 
 pub(crate) fn validate(rule: &ValidationRule, output: &str) -> Option<RichError> {
@@ -95,6 +107,9 @@ pub(crate) fn validate(rule: &ValidationRule, output: &str) -> Option<RichError>
         ValidationRule::MinChars(min) => output.chars().count() >= *min,
     };
     (!valid).then(|| {
-        RichError::new(ErrorKind::ExecutionFailed, format!("Output validation failed: {rule:?}"))
+        RichError::new(
+            ErrorKind::ExecutionFailed,
+            format!("Output validation failed: {rule:?}"),
+        )
     })
 }

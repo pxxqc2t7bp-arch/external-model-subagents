@@ -58,7 +58,9 @@ flowchart TD
 
 ## Live Subagents panel
 
-For short jobs call `dispatch` normally. For a long job, start `ext-models-mcp run` with `run_command(WaitMsBeforeAsync=500)` and read the `turn=t…` line from stderr. Immediately call `status({view:"turn", turn_id:"t…"})` to open **Subagents** on the right. The orchestrator does not schedule a polling timer; the visible panel refreshes running turns itself.
+Call `dispatch` to run a job. Clients that negotiate MCP Apps open the live run view directly on `dispatch`; its attach, events, steer and cancel controls are app-only. The model still sees just `dispatch` and `status`. For a CLI job, `ext-models-mcp run` prints the turn ID and live progress to stderr. `status({view:"turn", turn_id:"t…"})` returns a structured, read-only snapshot.
+
+Run `ext-models-mcp ui [--port N]` to open the loopback sidecar server (the host can supply `ANTIGRAVITY_SIDECAR_WEB_PORT`), or `ext-models-mcp watch <call_id>` to follow one worker in a terminal. Non-Unix sidecars read the disk journal without live controls. Worker processes do not inherit `ANTIGRAVITY_*` or `AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP`. Nested dispatch is blocked by default; set `EXT_MODELS_MAX_DEPTH` to explicitly permit a bounded number of nested levels.
 
 Use `--targets <json|file>` for parallel workers or `--swarm <json|file>` for a panel, pipeline or debate. **+ → Subagents** opens the latest conversation. `status({view:"turns", cwd:"/path/to/project"})` lists the eight most recent turns for that workspace. Use the `c…` call ID, not the `t…` turn ID, for artifacts and handoff.
 

@@ -1,11 +1,15 @@
 //! Stdio JSON-RPC 2.0 loop (`0.0%` idle CPU, compact 256 KiB worker threads, progress heartbeats,
 //! and automatic child process-group cleanup on cancellation or `stdin` EOF).
 
+pub(crate) mod app_tools;
 use crate::error::record_worker_panic;
 use crate::harness::{
     build_status_report_with_options, execute_dispatch_with_progress, ProgressState,
 };
-use crate::protocol::{id_to_key, tools_schema, ActiveRequests, RpcWriter, UI_URI, UI_MIME};
+use crate::protocol::{
+    id_to_key, tools_for_client, ActiveRequests, RpcWriter, RUN_VIEW_MIME, RUN_VIEW_URI, UI_MIME,
+    UI_URI,
+};
 use crate::stream::read_bounded_line;
 use serde_json::{json, Value};
 use std::io::{self, BufReader};
@@ -17,7 +21,37 @@ use std::time::Duration;
 const MAX_RPC_LINE_BYTES: usize = 512 * 1024;
 const WORKER_STACK: usize = 256 * 1024;
 
+const UI_EXTENSION: &str = "io.modelcontextprotocol/ui";
+/// Forces the run view on (`1`/`on`/`true`) or off (`0`/`off`/`false`).
+const UI_ENV: &str = "EXT_MODELS_MCP_UI";
+/// Hosts that render MCP Apps without declaring the extension at initialize.
+const UI_HOSTS: &[&str] = &["antigravity"];
+
+fn negotiate_ui(params: &Value, forced: Option<&str>) -> bool {
+    match forced.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true") => return true,
+        Some("0" | "off" | "false") => return false,
+        _ => {}
+    }
+    let declared = ["capabilities", "clientCapabilities"]
+        .iter()
+        .any(|key| params[*key]["extensions"].get(UI_EXTENSION).is_some());
+    let client = params["clientInfo"]["name"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    declared || UI_HOSTS.iter().any(|host| client.contains(host))
+}
+
 pub fn serve_stdio() -> i32 {
+    let _control = match crate::control::start_server() {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("control socket: {e}");
+            return 1;
+        }
+    };
+    let mut ui = false;
     let writer = RpcWriter::default();
     let active = ActiveRequests::default();
 
@@ -25,7 +59,8 @@ pub fn serve_stdio() -> i32 {
     let mut reader = BufReader::with_capacity(8192, stdin.lock());
     let mut scratch = Vec::with_capacity(4096);
 
-    while let Ok(Some((line, truncated))) = read_bounded_line(&mut reader, &mut scratch, MAX_RPC_LINE_BYTES)
+    while let Ok(Some((line, truncated))) =
+        read_bounded_line(&mut reader, &mut scratch, MAX_RPC_LINE_BYTES)
     {
         if truncated {
             writer.send_error(Value::Null, -32600, "request exceeds maximum line length");
@@ -38,7 +73,7 @@ pub fn serve_stdio() -> i32 {
         let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        handle_message(msg, &writer, &active);
+        handle_message(msg, &writer, &active, &mut ui);
     }
 
     // Host closed stdin: abort all running child process groups so zero orphans remain.
@@ -53,13 +88,14 @@ pub fn serve_stdio() -> i32 {
     0
 }
 
-fn handle_message(mut msg: Value, writer: &RpcWriter, active: &ActiveRequests) {
+fn handle_message(mut msg: Value, writer: &RpcWriter, active: &ActiveRequests, ui: &mut bool) {
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     let id_opt = msg.get("id").cloned();
 
     match method {
         "initialize" => {
             if let Some(id) = id_opt {
+                *ui = negotiate_ui(&msg["params"], std::env::var(UI_ENV).ok().as_deref());
                 let proto = msg
                     .get("params")
                     .and_then(|p| p.get("protocolVersion"))
@@ -89,25 +125,48 @@ fn handle_message(mut msg: Value, writer: &RpcWriter, active: &ActiveRequests) {
                 writer.send_result(id, json!({}));
             }
         }
+        "resources/list" if *ui => {
+            if let Some(id) = id_opt {
+                writer.send_result(id,json!({"resources":[{"uri":RUN_VIEW_URI,"name":"Subagent run view","mimeType":RUN_VIEW_MIME}]}));
+            }
+        }
+        "resources/read" if *ui && msg["params"]["uri"] == RUN_VIEW_URI => {
+            if let Some(id) = id_opt {
+                writer.send_result(id,json!({"contents":[{"uri":RUN_VIEW_URI,"mimeType":RUN_VIEW_MIME,"text":crate::ui_assets::run(),"_meta":{"ui":{"csp":{"connectDomains":[],"resourceDomains":[]}}}}]}));
+            }
+        }
         "resources/list" => {
-            if let Some(id) = id_opt { writer.send_result(id,json!({"resources":[{"uri":UI_URI,"name":"Subagents","description":"Native conversation-style view for external model subagents and swarms","mimeType":UI_MIME,"_meta":{"ui":{"prefersBorder":false}}}]})); }
+            if let Some(id) = id_opt {
+                writer.send_result(id,json!({"resources":[{"uri":UI_URI,"name":"Subagents","description":"Native conversation-style view for external model subagents and swarms","mimeType":UI_MIME,"_meta":{"ui":{"prefersBorder":false}}}]}));
+            }
         }
         "resources/read" => {
             if let Some(id) = id_opt {
-                if msg["params"]["uri"] == UI_URI { writer.send_result(id,json!({"contents":[{"uri":UI_URI,"mimeType":UI_MIME,"text":include_str!("../ui/subagents.html")}]})); }
-                else { writer.send_error(id,-32602,"Unknown resource URI"); }
+                if msg["params"]["uri"] == UI_URI {
+                    writer.send_result(id,json!({"contents":[{"uri":UI_URI,"mimeType":UI_MIME,"text":crate::ui_assets::subagents()}]}));
+                } else {
+                    writer.send_error(id, -32602, "Unknown resource URI");
+                }
             }
         }
         "tools/list" => {
             if let Some(id) = id_opt {
-                writer.send_result(id, json!({ "tools": tools_schema() }));
+                writer.send_result(id, json!({ "tools": tools_for_client(*ui) }));
             }
         }
         "tools/call" => {
             let Some(id) = id_opt else {
                 return;
             };
-            spawn_tool_call(id, msg.get_mut("params").map(Value::take).unwrap_or(Value::Null), writer, active);
+            spawn_tool_call(
+                id,
+                msg.get_mut("params")
+                    .map(Value::take)
+                    .unwrap_or(Value::Null),
+                writer,
+                active,
+                *ui,
+            );
         }
         _ => {
             if let Some(id) = id_opt {
@@ -117,13 +176,22 @@ fn handle_message(mut msg: Value, writer: &RpcWriter, active: &ActiveRequests) {
     }
 }
 
-fn spawn_tool_call(id: Value, mut params: Value, writer: &RpcWriter, active: &ActiveRequests) {
+fn spawn_tool_call(
+    id: Value,
+    mut params: Value,
+    writer: &RpcWriter,
+    active: &ActiveRequests,
+    ui: bool,
+) {
     let tool_name = params
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let args = params.get_mut("arguments").map(Value::take).unwrap_or_else(|| json!({}));
+    let args = params
+        .get_mut("arguments")
+        .map(Value::take)
+        .unwrap_or_else(|| json!({}));
     let progress_token = params
         .get("_meta")
         .and_then(|m| m.get("progressToken"))
@@ -149,68 +217,103 @@ fn spawn_tool_call(id: Value, mut params: Value, writer: &RpcWriter, active: &Ac
                 thread::Builder::new()
                     .name("ext-progress".into())
                     .stack_size(WORKER_STACK)
-                    .spawn(move || {
-                        loop {
-                            let (lock, wake) = &*done_hb;
-                            let done = lock.lock().unwrap_or_else(|e| e.into_inner());
-                            let (done, _) = wake.wait_timeout_while(done, Duration::from_secs(5), |d| !*d)
-                                .unwrap_or_else(|e| e.into_inner());
-                            if *done { break; }
-                            drop(done);
-                            w_hb.send(&json!({
-                                "jsonrpc": "2.0",
-                                "method": "notifications/progress",
-                                "params": prog_hb.notification(&tok)
-                            }));
+                    .spawn(move || loop {
+                        let (lock, wake) = &*done_hb;
+                        let done = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        let (done, _) = wake
+                            .wait_timeout_while(done, Duration::from_secs(5), |d| !*d)
+                            .unwrap_or_else(|e| e.into_inner());
+                        if *done {
+                            break;
                         }
+                        drop(done);
+                        w_hb.send(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/progress",
+                            "params": prog_hb.notification(&tok)
+                        }));
                     })
             });
 
             let mut structured = None;
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                match tool_name.as_str() {
-                    "dispatch" => {
-                        execute_dispatch_with_progress(&args, cancel_flag, Some(progress_state))
-                    }
-                    "status" => {
-                        let cwd = match Path::new(args["cwd"].as_str().unwrap_or(".")).canonicalize() {
-                            Ok(path) => path,
-                            Err(err) => return (true, format!("invalid status cwd: {err}")),
-                        };
-                        let explicit = args.get("view").is_some() || args.get("turn_id").is_some();
-                        match crate::turn::status(&args, &cwd) {
-                            Ok((data, text)) => {
-                                structured = Some(data);
-                                if explicit { return (false, text); }
-                            }
-                            Err(err) if explicit || args.get("since_rev").is_some() => return (true, err.to_string()),
-                            Err(err) => eprintln!("{err}"),
+            let outcome =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    match tool_name.as_str() {
+                        "dispatch" => {
+                            execute_dispatch_with_progress(&args, cancel_flag, Some(progress_state))
                         }
-                        let include_metrics = args
-                            .get("include_metrics")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        (false, build_status_report_with_options(&cwd, args["probe_models"] == true, include_metrics))
+                        tool @ ("run_attach" | "run_events" | "run_steer" | "run_cancel") if ui => {
+                            let data = match tool {
+                                "run_attach" => app_tools::attach(&args),
+                                "run_events" => app_tools::events(&args, &cancel_flag),
+                                "run_steer" => app_tools::steer(&args),
+                                _ => app_tools::cancel(&args),
+                            };
+                            let error = data.is_err();
+                            let data =
+                                data.unwrap_or_else(|reason| json!({"ok":false,"reason":reason}));
+                            let text = data.to_string();
+                            structured = Some(data);
+                            (error, text)
+                        }
+                        "status" => {
+                            let cwd = match Path::new(args["cwd"].as_str().unwrap_or("."))
+                                .canonicalize()
+                            {
+                                Ok(path) => path,
+                                Err(err) => return (true, format!("invalid status cwd: {err}")),
+                            };
+                            let explicit =
+                                args.get("view").is_some() || args.get("turn_id").is_some();
+                            match crate::turn::status(&args, &cwd) {
+                                Ok((data, text)) => {
+                                    structured = Some(data);
+                                    if explicit {
+                                        return (false, text);
+                                    }
+                                }
+                                Err(err) if explicit || args.get("since_rev").is_some() => {
+                                    return (true, err.to_string())
+                                }
+                                Err(err) => eprintln!("{err}"),
+                            }
+                            let include_metrics = args
+                                .get("include_metrics")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            (
+                                false,
+                                build_status_report_with_options(
+                                    &cwd,
+                                    args["probe_models"] == true,
+                                    include_metrics,
+                                ),
+                            )
+                        }
+                        other => (true, format!("Unknown tool: {other}")),
                     }
-                    other => (true, format!("Unknown tool: {other}")),
-                }
-            }));
+                }));
 
             if let Some(handle) = heartbeat {
                 let (lock, wake) = &*hb_done;
                 *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
                 wake.notify_one();
                 match handle {
-                    Ok(h) => if let Err(panic) = h.join() {
-                        eprintln!("{}", record_worker_panic(&req_key, panic.as_ref()));
-                    },
+                    Ok(h) => {
+                        if let Err(panic) = h.join() {
+                            eprintln!("{}", record_worker_panic(&req_key, panic.as_ref()));
+                        }
+                    }
                     Err(e) => eprintln!("failed to start progress thread: {e}"),
                 }
             }
             match outcome {
                 Ok((is_err, text)) => {
-                    let mut result = json!({"content":[{"type":"text","text":text}],"isError":is_err});
-                    if let Some(data) = structured { result["structuredContent"] = data; }
+                    let mut result =
+                        json!({"content":[{"type":"text","text":text}],"isError":is_err});
+                    if let Some(data) = structured {
+                        result["structuredContent"] = data;
+                    }
                     writer_c.send_result(id_worker, result);
                 }
                 Err(payload) => {

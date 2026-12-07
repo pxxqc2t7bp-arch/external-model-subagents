@@ -6,6 +6,16 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[inline(never)]
+pub(crate) fn insert_field(fields: &mut serde_json::Map<String, Value>, key: &str, value: Value) {
+    fields.insert(key.into(), value);
+}
+
+pub(crate) fn write_json(writer: &mut dyn Write, data: &Value) -> io::Result<()> {
+    serde_json::to_writer(writer, data)?;
+    Ok(())
+}
+
 /// Thread-safe JSON-RPC line emitter over `stdout`.
 #[derive(Clone, Default)]
 pub struct RpcWriter {
@@ -25,11 +35,7 @@ impl RpcWriter {
     }
 
     pub fn send_result(&self, id: Value, result: Value) {
-        self.send(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": result,
-        }));
+        self.send(&object!("jsonrpc": "2.0", "id": id, "result": result));
     }
 
     pub fn send_error(&self, id: Value, code: i32, message: &str) {
@@ -96,59 +102,36 @@ pub const UI_URI: &str = "ui://ext-models/subagents.html";
 pub const UI_MIME: &str = "text/html;profile=mcp-app";
 
 pub fn tools_schema() -> Value {
-    json!([
-        {
-            "name": "dispatch",
-            "description": "Dispatch coding, review, or analysis work to external CLI harnesses (codex, claude, trae, zcode, or custom). Supports single run, parallel `targets`, isolated git `worktree`, zero-copy `handoff_from`, selective `mcps`, and decoupled `project_rules`.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "prompt": { "type": "string", "description": "Goal, file paths, constraints, and verification commands." },
-                    "cwd": { "type": "string", "description": "Workspace directory path." },
-                    "harness": { "type": "string", "description": "Target CLI ('codex'|'claude'|'trae'|'zcode'|'auto')." },
-                    "provider": { "type": "string", "description": "Optional provider override (e.g. 'openai' subscription vs 'litellm' gateway)." },
-                    "model": { "type": "string", "description": "Model ID or shorthand (e.g. '5.4codex', 'sonnet-4.6', 'opus')." },
-                    "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"] },
-                    "mode": { "type": "string", "enum": ["plan", "write", "full"], "description": "Default 'plan' (read-only); use 'full' when shell/SSH or outside-cwd access is required." },
-                    "project_rules": { "type": "string", "enum": ["smart", "on", "off"], "description": "AGENTS.md/CLAUDE.md handling (default 'smart')." },
-                    "capabilities": { "type": "string", "enum": ["code", "full"], "description": "'code' (default: built-in+skills, 0 MCP) or 'full' (all plugins/MCPs)." },
-                    "mcps": { "type": "array", "items": { "type": "string" }, "description": "Selective MCP server names to mount." },
-                    "worktree": { "type": "boolean", "description": "Run in isolated dirty-aware git worktree and emit a `.patch`." },
-                    "review_base": { "type": "string", "description": "Git branch/commit or 'uncommitted' for adversarial diff review." },
-                    "handoff_from": { "type": "string", "description": "Previous `id` (`c...`) to pipe locally without re-copying text." },
-                    "context_files": { "type": "array", "items": { "type": "string" }, "description": "File paths to attach locally." },
-                    "session_id": { "type": "string", "description": "Session ID or 'last' to resume (single-target only)." },
-                    "keep_session": { "type": "boolean", "description": "Persist session on disk for multi-turn reuse." },
-                    "targets": {
-                        "type": "array",
-                        "description": "Up to 4 parallel targets: [{harness, provider, model, effort, prompt}].",
-                        "items": { "type": "object" }
-                    },
-                    "swarm": {
-                        "type": "object",
-                        "description": "Structured multi-agent collaboration: {type: 'panel'|'pipeline'|'debate', agents/stages/proposer+challenger+judge, consensus_threshold, rounds}."
-                    },
-                    "timeout_ms": { "type": "integer", "description": "Total timeout ms (default 300000)." },
-                    "idle_timeout_ms": { "type": "integer", "description": "Idle watchdog timeout ms without output (default 180000)." },
-                    "max_chars": { "type": "integer", "description": "Inline output char budget (default 8000)." }
-                }
-            }
-        },
-        {
-            "name": "status",
-            "_meta": {"ui":{"resourceUri":UI_URI,"visibility":["model","app"]},"com.google.antigravity/ui":{"entrypoints":[{"type":"aux_pane","title":"Subagents"}]}},
-            "description": "Inspect installed harnesses, providers (subscription vs gateway), available models, MCPs/plugins, and Rust hub heap usage.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "cwd": { "type": "string", "description": "Optional workspace path to include project-scoped MCPs." },
-                    "view":{"type":"string","enum":["turns","turn"],"description":"Optional UI view selector ('turns' list or single 'turn' detail)."},
-                    "turn_id":{"type":"string","description":"Turn ID ('t...') to inspect live or completed subagent conversation."},
-                    "since_rev":{"type":"integer","description":"Optional revision cursor; returns changed=false when unchanged."},
-                    "probe_models": { "type": "boolean", "description": "Refresh uncached dynamic CLI model lists (e.g. Trae)." },
-                    "include_metrics": { "type": "boolean", "description": "Include process-local dispatch, swarm, routing and latency metrics, plus token and TTFT/TPOT/TPS usage history." }
-                }
-            }
-        }
-    ])
+    serde_json::from_str(&crate::ui_assets::tools()).expect("static tools schema")
+}
+pub(crate) const RUN_VIEW_URI: &str = "ui://ext-models/run.html";
+pub(crate) const RUN_VIEW_MIME: &str = "text/html;profile=mcp-app";
+
+/// Add the view and its controls only for clients that negotiated MCP Apps.
+pub(crate) fn tools_for_client(ui: bool) -> Value {
+    let mut tools = tools_schema();
+    if ui {
+        let tools = tools.as_array_mut().expect("tools schema is an array");
+        tools[1].as_object_mut().unwrap().remove("_meta");
+        tools[0]["_meta"] = json!({ "ui": { "resourceUri": RUN_VIEW_URI } });
+        let controls: Vec<Value> =
+            serde_json::from_str(&crate::ui_assets::app_tools()).expect("static app tools schema");
+        tools.extend(controls);
+    }
+    tools
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_a_poll_preserves_a_dispatch_with_a_different_id_type() {
+        let active = ActiveRequests::default();
+        let dispatch = active.register(id_to_key(&json!(1)));
+        let poll = active.register(id_to_key(&json!("1")));
+        active.cancel_one(&id_to_key(&json!("1")));
+        assert!(poll.load(Ordering::Acquire));
+        assert!(!dispatch.load(Ordering::Acquire));
+    }
 }

@@ -121,7 +121,10 @@ impl HarnessAdapter for KimiAdapter {
         }
         let trimmed = line.trim();
         if !trimmed.starts_with('{') {
-            if !trimmed.is_empty() { state.note_output(); }
+            if !trimmed.is_empty() {
+                state.note_output();
+            }
+            state.emit(crate::events::AgentEvent::Log { text: line.into() });
             state.raw_tail.push_line(line);
             return;
         }
@@ -148,11 +151,16 @@ impl HarnessAdapter for KimiAdapter {
                 .map(String::from)
                 .or_else(|| super::message_content(&v));
             if let Some(text) = text {
-                if !state.is_error && [v["role"].as_str(), v["message"]["role"].as_str()].into_iter().flatten().all(|role| role == "assistant") {
+                if !state.is_error
+                    && [v["role"].as_str(), v["message"]["role"].as_str()]
+                        .into_iter()
+                        .flatten()
+                        .all(|role| role == "assistant")
+                {
                     state.note_output();
                     state.observe(crate::turn::UiEvent::ReplyReplace(&text));
                 }
-                state.last_message = Some(text);
+                state.record_result(&text);
             } else if let Some(error) = super::error_text(&v) {
                 state.last_message = Some(error.into());
             }

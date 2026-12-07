@@ -88,7 +88,10 @@ fn ensure_secure_dir(base: &Path) -> io::Result<()> {
         if meta.uid() != unsafe { libc::geteuid() } {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("artifact directory {} is not owned by current user", base.display()),
+                format!(
+                    "artifact directory {} is not owned by current user",
+                    base.display()
+                ),
             ));
         }
         if meta.permissions().mode() & 0o777 != 0o700 {
@@ -114,7 +117,10 @@ pub fn artifact_dir() -> io::Result<PathBuf> {
             .and_then(|s| s.trim().parse::<u64>().ok())
             .unwrap_or(DEFAULT_ARTIFACT_TTL_DAYS);
         if days > 0 {
-            let _ = cleanup_expired_artifacts_in(&base, Duration::from_secs(days.saturating_mul(86_400)));
+            let _ = cleanup_expired_artifacts_in(
+                &base,
+                Duration::from_secs(days.saturating_mul(86_400)),
+            );
         }
     });
     Ok(base)
@@ -182,8 +188,11 @@ pub fn write_artifact(filename: &str, content: &str) -> Option<PathBuf> {
 
 /// Resolve a `handoff_from` call ID (e.g. `"c1234_1"`) to its saved Markdown artifact content.
 pub fn read_handoff(call_id: &str, max_bytes: usize) -> Result<String, String> {
-    if call_id.is_empty() || call_id.len() > 128
-        || !call_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    if call_id.is_empty()
+        || call_id.len() > 128
+        || !call_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     {
         return Err(format!("invalid handoff_from id: '{call_id}'"));
     }
@@ -202,7 +211,12 @@ pub fn read_handoff(call_id: &str, max_bytes: usize) -> Result<String, String> {
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".md"))
             })
-            .ok_or_else(|| format!("handoff artifact not found for '{call_id}' in {}", dir.display()))?
+            .ok_or_else(|| {
+                format!(
+                    "handoff artifact not found for '{call_id}' in {}",
+                    dir.display()
+                )
+            })?
     };
     read_file_capped(&target, max_bytes)
 }
@@ -235,7 +249,10 @@ pub fn read_input(reader: impl Read) -> io::Result<String> {
     let mut bytes = Vec::new();
     reader.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > LIMIT {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "input exceeds 256 KiB"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "input exceeds 256 KiB",
+        ));
     }
     String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
@@ -328,7 +345,11 @@ impl TailBuffer {
 
     pub fn push_line(&mut self, line: &str) {
         // Reserve room for earlier diagnostics when a single line is very large.
-        let limit = if self.data.is_empty() { self.cap } else { self.cap / 2 };
+        let limit = if self.data.is_empty() {
+            self.cap
+        } else {
+            self.cap / 2
+        };
         self.append_line(line, limit);
     }
 
@@ -344,7 +365,8 @@ impl TailBuffer {
         if !self.data.is_empty() {
             self.data.push('\n');
         }
-        self.data.push_str(&line[floor_char_boundary_from_end(line, limit)..]);
+        self.data
+            .push_str(&line[floor_char_boundary_from_end(line, limit)..]);
         self.shrink_to(self.cap);
     }
 
@@ -415,4 +437,21 @@ fn floor_char_boundary_from_end(s: &str, max_bytes: usize) -> usize {
         return 0;
     }
     ceil_char_boundary(s, s.len() - max_bytes)
+}
+
+/// Return the longest UTF-8 prefix that fits in the byte budget.
+pub fn truncate_chars(s: &str, max_bytes: usize) -> &str {
+    let mut end = max_bytes.min(s.len());
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+pub(crate) fn valid_call_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }

@@ -167,9 +167,15 @@ impl HarnessAdapter for ZCodeAdapter {
                 let response = v["response"].as_str().or_else(|| v["result"].as_str());
                 state.is_error |= v["is_error"] == true || !v["error"].is_null();
                 if let Some(text) = super::error_text(&v).or(response) {
-                    if !state.is_error && !text.is_empty() { state.note_output(); }
-                    state.observe(if state.is_error { crate::turn::UiEvent::Error(text) } else { crate::turn::UiEvent::ReplyReplace(text) });
-                    state.last_message = Some(text.into());
+                    if !state.is_error && !text.is_empty() {
+                        state.note_output();
+                    }
+                    state.observe(if state.is_error {
+                        crate::turn::UiEvent::Error(text)
+                    } else {
+                        crate::turn::UiEvent::ReplyReplace(text)
+                    });
+                    state.record_result(text);
                 } else if !v["error"].is_null() {
                     state.last_message = Some(v["error"].to_string());
                 }

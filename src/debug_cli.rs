@@ -18,18 +18,22 @@ fn failure(message: impl Into<String>) -> RichError {
 pub fn redact_str<'a>(text: &'a str, secrets: &[String]) -> Cow<'a, str> {
     let mut output = Cow::Borrowed(text);
     for secret in secrets {
-        if output.contains(secret) { output = Cow::Owned(output.replace(secret, "[redacted]")); }
+        if output.contains(secret) {
+            output = Cow::Owned(output.replace(secret, "[redacted]"));
+        }
     }
     output
 }
 
-fn redact_secret(value: &mut Value, secrets: &[String]) -> bool {
+pub(crate) fn redact_secret(value: &mut Value, secrets: &[String]) -> bool {
     match value {
         Value::String(text) => {
             if let Cow::Owned(cleaned) = redact_str(text, secrets) {
                 *text = cleaned;
                 true
-            } else { false }
+            } else {
+                false
+            }
         }
         Value::Array(items) => {
             let mut hit = false;
@@ -50,14 +54,17 @@ fn redact_secret(value: &mut Value, secrets: &[String]) -> bool {
 }
 
 pub fn collect_secret_values<'a>(extra_env: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut secrets: Vec<_> = extra_env.into_iter().filter_map(|name| std::env::var(name).ok())
-        .filter(|key| !key.is_empty()).collect();
+    let mut secrets: Vec<_> = extra_env
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .filter(|key| !key.is_empty())
+        .collect();
     for (name, value) in std::env::vars_os() {
         let name_str = name.to_string_lossy();
         let upper = name_str.to_ascii_uppercase();
         let is_secret_var = ["API_KEY", "_TOKEN", "_SECRET", "PASSWORD"]
-                .iter()
-                .any(|&tag| upper.contains(tag));
+            .iter()
+            .any(|&tag| upper.contains(tag));
         if is_secret_var {
             if let Some(secret) = value.to_str().filter(|s| s.len() >= 8) {
                 secrets.push(secret.to_owned());
@@ -96,8 +103,8 @@ pub fn run(command: &str, call_id: &str) -> (bool, String) {
             ));
         }
         let dir = artifact_dir().map_err(|e| failure(e.to_string()))?;
-        let raw =
-            read_file_capped(&dir.join(format!("{call_id}-meta.json")), 768 * 1024).map_err(failure)?;
+        let raw = read_file_capped(&dir.join(format!("{call_id}-meta.json")), 768 * 1024)
+            .map_err(failure)?;
         let mut meta: Map<String, Value> = serde_json::from_str(&raw)
             .map_err(|e| failure(format!("Invalid metadata for '{call_id}': {e}")))?;
 
@@ -143,7 +150,10 @@ pub fn run(command: &str, call_id: &str) -> (bool, String) {
             ));
         }
 
-        let status = meta.get("status").and_then(Value::as_str).unwrap_or("unknown");
+        let status = meta
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
         let dur = meta.get("duration_ms").and_then(Value::as_u64).unwrap_or(0);
         let mut report = format!("Call ID: {call_id}\nStatus: {status}\nDuration: {dur}ms\n");
         let timing = meta.get("timing").unwrap_or(&Value::Null);
@@ -154,9 +164,14 @@ pub fn run(command: &str, call_id: &str) -> (bool, String) {
                 Value::Number(n) => format!("{n}{unit}"),
                 _ => "-".into(),
             };
-            report.push_str(&format!("Timing: total={} | queue={} | ttft={} | tpot={} | tps={}",
-                metric(&timing["duration_ms"], "ms"), metric(&timing["queue_ms"], "ms"),
-                metric(&timing["ttft_ms"], "ms"), metric(&timing["tpot_ms"], "ms"), metric(&timing["tps"], " tok/s")));
+            report.push_str(&format!(
+                "Timing: total={} | queue={} | ttft={} | tpot={} | tps={}",
+                metric(&timing["duration_ms"], "ms"),
+                metric(&timing["queue_ms"], "ms"),
+                metric(&timing["ttft_ms"], "ms"),
+                metric(&timing["tpot_ms"], "ms"),
+                metric(&timing["tps"], " tok/s")
+            ));
             if let Some(api) = timing["api_duration_ms"].as_u64() {
                 report.push_str(&format!(" | api={api}ms"));
             }
@@ -165,16 +180,23 @@ pub fn run(command: &str, call_id: &str) -> (bool, String) {
                 Some(false) => "native",
                 None => "-",
             };
-            report.push_str(&format!("\nTokens: in={} | out={} | total={} | cached={} | reasoning={} ({source})",
-                metric(&usage["input_tokens"], ""), metric(&usage["output_tokens"], ""),
-                metric(&usage["total_tokens"], ""), metric(&usage["cached_tokens"], ""), metric(&usage["reasoning_tokens"], "")));
+            report.push_str(&format!(
+                "\nTokens: in={} | out={} | total={} | cached={} | reasoning={} ({source})",
+                metric(&usage["input_tokens"], ""),
+                metric(&usage["output_tokens"], ""),
+                metric(&usage["total_tokens"], ""),
+                metric(&usage["cached_tokens"], ""),
+                metric(&usage["reasoning_tokens"], "")
+            ));
             if let Some(cost) = usage["cost_usd"].as_f64() {
                 report.push_str(&format!(" | cost=${cost:.6}"));
             }
             report.push('\n');
         }
-        report.push_str(&format!("Metadata:\n{}\n",
-            serde_json::to_string_pretty(&meta).map_err(|e| failure(e.to_string()))?));
+        report.push_str(&format!(
+            "Metadata:\n{}\n",
+            serde_json::to_string_pretty(&meta).map_err(|e| failure(e.to_string()))?
+        ));
 
         if let Some(path) = meta.get("artifact").and_then(Value::as_str) {
             report.push_str("\nOutput artifact (up to 32 KiB):\n");

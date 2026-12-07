@@ -1,4 +1,7 @@
-use std::{env, ffi::{OsStr, OsString}};
+use std::{
+    env,
+    ffi::{OsStr, OsString},
+};
 
 pub struct EnvVar(&'static str, Option<OsString>);
 

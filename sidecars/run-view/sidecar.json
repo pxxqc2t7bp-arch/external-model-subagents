@@ -1,0 +1,24 @@
+{
+  "command": "/bin/sh",
+  "args": [
+    "-c",
+    "exec \"${EXT_MODELS_BIN:-$HOME/.gemini/config/plugins/external-model-subagents/bin/ext-models-mcp}\" ui"
+  ],
+  "env": {
+    "EXT_MODELS_MAX_HEAP_MB": "16"
+  },
+  "restart_policy": "always",
+  "display_name": "Subagent Monitor",
+  "description": "Live monitor, event timeline, and steering panel for external model subagents (Codex, Claude Code, Trae, ZCode).",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "Subagent Monitor",
+    "views": [
+      {
+        "title": "Subagent Monitor",
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE"
+      }
+    ]
+  }
+}

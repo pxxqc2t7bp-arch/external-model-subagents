@@ -1,17 +1,17 @@
-//! `ext-models-mcp` entrypoint:
-//! - `ext-models-mcp [mcp]`         : Run heap-bounded stdio MCP server (default)
-//! - `ext-models-mcp status ...`    : Print discovered harnesses, providers, models, MCPs, and heap usage
-//! - `ext-models-mcp run ...`       : Direct headless CLI runner (ideal for async background jobs)
+// `ext-models-mcp` entrypoint:
+// - `ext-models-mcp [mcp]`         : Run heap-bounded stdio MCP server (default)
+// - `ext-models-mcp status ...`    : Print discovered harnesses, providers, models, MCPs, and heap usage
+// - `ext-models-mcp run ...`       : Direct headless CLI runner (ideal for async background jobs)
 
-use ext_models_mcp::alloc_cap;
-use ext_models_mcp::{debug_cli, usage};
 use ext_models_mcp::harness::{build_status_report_with_options, execute_dispatch};
 use ext_models_mcp::mcp_server::serve_stdio;
+use ext_models_mcp::stream::{read_config, read_input};
+use ext_models_mcp::{alloc_cap, events::follow_events};
+use ext_models_mcp::{debug_cli, usage};
 use serde_json::{json, Map, Value};
 use std::env;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
-use ext_models_mcp::stream::{read_config, read_input};
 use std::process;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -24,10 +24,12 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         None | Some("mcp") => serve_stdio(),
         Some("status") => cmd_status(&args[1..]),
+        Some("ui") => cmd_ui(&args[1..]),
+        Some("watch") => cmd_watch(&args[1..]),
         Some("stats") => cmd_stats(&args[1..]),
         Some("run") => {
             let code = cmd_run(&args[1..]);
-            ext_models_mcp::sandbox::cli_signal_received().map_or(code,|signo|128+signo)
+            ext_models_mcp::sandbox::cli_signal_received().map_or(code, |signo| 128 + signo)
         }
         Some(cmd @ ("debug" | "trace" | "replay")) => cmd_debug_or_replay(cmd, &args[1..]),
         Some("-h") | Some("--help") | Some("help") => {
@@ -53,8 +55,52 @@ fn cmd_debug_or_replay(cmd: &str, args: &[String]) -> i32 {
     };
     let (is_err, out) = debug_cli::run(cmd, call_id);
     println!("{out}");
-    if is_err { 1 } else { 0 }
+    if is_err {
+        1
+    } else {
+        0
+    }
 }
+
+fn cmd_ui(args: &[String]) -> i32 {
+    let port = match args {
+        [] => env::var("ANTIGRAVITY_SIDECAR_WEB_PORT").ok(),
+        [flag, port] if flag == "--port" => Some(port.clone()),
+        _ => {
+            eprintln!("Usage: ext-models-mcp ui [--port <N>]");
+            return 2;
+        }
+    };
+    match port.as_deref().unwrap_or("0").parse() {
+        Ok(port) => ext_models_mcp::ui_server::serve(port),
+        Err(_) => {
+            eprintln!("ui port must be an integer from 0 to 65535");
+            2
+        }
+    }
+}
+
+fn cmd_watch(args: &[String]) -> i32 {
+    let [call_id] = args else {
+        eprintln!("Usage: ext-models watch <call_id>");
+        return 2;
+    };
+    if matches!(call_id.as_str(), "--help" | "-h") {
+        println!("Usage: ext-models watch <call_id>");
+        return 0;
+    }
+    let mut out = io::stdout().lock();
+    match follow_events(call_id, |event| write_event(&mut out, event)) {
+        Ok(()) => 0,
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => 0,
+        Err(err) => {
+            eprintln!("Cannot watch {call_id:?}: {err}");
+            1
+        }
+    }
+}
+
+use ext_models_mcp::events::write_event;
 
 fn cmd_status(args: &[String]) -> i32 {
     let mut probe = false;
@@ -80,20 +126,37 @@ fn cmd_status(args: &[String]) -> i32 {
 const STATS_HELP: &str = "ext-models-mcp stats [-H H] [-m M] [--since 24h|7d|all] [-n N] [--json]";
 
 fn cmd_stats(args: &[String]) -> i32 {
-    let mut query = usage::UsageQuery { harness: None, model: None, since_ms: None, last: 10 };
+    let mut query = usage::UsageQuery {
+        harness: None,
+        model: None,
+        since_ms: None,
+        last: 10,
+    };
     let mut json = false;
     let mut args = args.iter().map(String::as_str);
     while let Some(flag) = args.next() {
-        let mut value = || args.next().filter(|v| !v.is_empty() && !v.starts_with('-'))
-            .ok_or_else(|| format!("Missing value for {flag}"));
+        let mut value = || {
+            args.next()
+                .filter(|v| !v.is_empty() && !v.starts_with('-'))
+                .ok_or_else(|| format!("Missing value for {flag}"))
+        };
         let result = match flag {
             "-H" | "--harness" => value().map(|v| query.harness = Some(v.to_owned())),
             "-m" | "--model" => value().map(|v| query.model = Some(v.to_owned())),
-            "--since" => value().and_then(usage::parse_since).map(|v| query.since_ms = v),
-            "-n" | "--last" => value().and_then(|v| v.parse().map_err(|_| format!("Invalid count: {v}")))
+            "--since" => value()
+                .and_then(usage::parse_since)
+                .map(|v| query.since_ms = v),
+            "-n" | "--last" => value()
+                .and_then(|v| v.parse().map_err(|_| format!("Invalid count: {v}")))
                 .map(|n| query.last = n),
-            "--json" => { json = true; continue; }
-            "-h" | "--help" => { println!("{STATS_HELP}"); return 0; }
+            "--json" => {
+                json = true;
+                continue;
+            }
+            "-h" | "--help" => {
+                println!("{STATS_HELP}");
+                return 0;
+            }
             _ => Err(format!("Unknown stats option: {flag}")),
         };
         if let Err(error) = result {
@@ -103,7 +166,10 @@ fn cmd_stats(args: &[String]) -> i32 {
     }
     let summary = usage::summarize(&query);
     if json {
-        println!("{}", serde_json::to_string_pretty(&usage::summary_json(&summary)).expect("JSON value"));
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&usage::summary_json(&summary)).expect("JSON value")
+        );
     } else {
         println!("{}", usage::render_table(&summary));
     }
@@ -125,6 +191,7 @@ fn cmd_run(args: &[String]) -> i32 {
     let mut obj = Map::new();
     let mut mcps: Vec<Value> = Vec::new();
     let mut context_files: Vec<Value> = Vec::new();
+    let mut quiet = false;
     let mut positional_prompt: Vec<String> = Vec::new();
 
     let mut i = 0;
@@ -134,6 +201,12 @@ fn cmd_run(args: &[String]) -> i32 {
             "--harness" | "-H" => "harness",
             "--provider" | "-P" => "provider",
             "--model" | "-m" => "model",
+            "-q" | "--quiet" => {
+                quiet = true;
+                i += 1;
+                continue;
+            }
+            "--service-tier" => "service_tier",
             "--effort" => "effort",
             "--cwd" | "-C" => "cwd",
             "--mode" => "mode",
@@ -150,7 +223,11 @@ fn cmd_run(args: &[String]) -> i32 {
             "--idle-timeout-ms" => "idle_timeout_ms",
             "--max-chars" => "max_chars",
             "--keep-session" | "--worktree" | "-w" => {
-                let key = if flag == "--keep-session" { "keep_session" } else { "worktree" };
+                let key = if flag == "--keep-session" {
+                    "keep_session"
+                } else {
+                    "worktree"
+                };
                 obj.insert(key.into(), json!(true));
                 i += 1;
                 continue;
@@ -193,8 +270,13 @@ fn cmd_run(args: &[String]) -> i32 {
                 obj.insert(key.into(), json!(n));
             }
             "swarm" | "targets" => match json_argument(value) {
-                Ok(parsed) => { obj.insert(key.into(), parsed); }
-                Err(err) => { eprintln!("Invalid {flag} JSON: {err}"); return 2; }
+                Ok(parsed) => {
+                    obj.insert(key.into(), parsed);
+                }
+                Err(err) => {
+                    eprintln!("Invalid {flag} JSON: {err}");
+                    return 2;
+                }
             },
             _ => {
                 obj.insert(key.into(), json!(value));
@@ -224,8 +306,19 @@ fn cmd_run(args: &[String]) -> i32 {
     };
     obj.insert("prompt".into(), json!(prompt));
 
+    let _control = match ext_models_mcp::control::start_server() {
+        Ok(guard) => guard,
+        Err(err) => {
+            eprintln!("control socket: {err}");
+            return 1;
+        }
+    };
+    ext_models_mcp::events::set_stderr_mirror(!quiet);
     let cancel = Arc::new(AtomicBool::new(false));
-    if let Err(err) = ext_models_mcp::sandbox::install_cli_signal_handlers() { eprintln!("signal handlers: {err}"); return 1; }
+    if let Err(err) = ext_models_mcp::sandbox::install_cli_signal_handlers() {
+        eprintln!("signal handlers: {err}");
+        return 1;
+    }
     let (is_err, out) = execute_dispatch(&Value::Object(obj), cancel);
     println!("{out}");
     if is_err {
@@ -241,18 +334,21 @@ fn print_help() {
          USAGE:\n  \
            ext-models-mcp [mcp]                                  Start stdio MCP server\n  \
            ext-models-mcp status [--probe] [--metrics] [--cwd D] Inspect harnesses, models, metrics & heap\n  \
+           ext-models-mcp ui [--port <N>] | watch <call_id>\n  \
            {STATS_HELP}\n  \
            ext-models-mcp run [OPTIONS] [PROMPT|-]               Run a task directly (reads stdin if '-')\n  \
            ext-models-mcp debug|trace|replay <call_id>           Inspect or replay a previous dispatch\n\n\
          RUN OPTIONS:\n  \
-           -H, --harness <codex|claude|trae|zcode|auto>\n  \
+           -H, --harness <id|auto>   Built-in or configured harness ID\n  \
            -P, --provider <id>       Provider override (e.g. 'openai' vs 'litellm')\n  \
            -m, --model <id>          Model ID or shorthand\n  \
-           --effort <low|medium|high|xhigh|max>\n  \
            --file <path>             Attach a context file (repeatable)\n  \
            --timeout-ms <ms>         Total timeout in milliseconds\n  \
            --idle-timeout-ms <ms>    Idle watchdog timeout without output\n  \
            --max-chars <n>           Inline output character budget\n  \
+           --effort <low|medium|high|xhigh|max>  Reasoning effort\n  \
+           --service-tier <fast|default>         Codex service tier\n  \
+           -q, --quiet                          Disable stderr progress\n  \
            -C, --cwd <dir>           Target project directory\n  \
            --mode <plan|write|full>  Permission mode (default: plan)\n  \
            --rules <smart|on|off>    Project AGENTS.md/CLAUDE.md policy (default: smart)\n  \

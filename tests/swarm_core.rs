@@ -25,7 +25,10 @@ fn registry_capability_lookup_and_message_routing() {
     let rx1 = reg.register("a1".into(), sample_agent("reviewer", "Security-Audit"));
     let rx2 = reg.register("a2".into(), sample_agent("proposer", "rust-core"));
 
-    assert_eq!(reg.find_by_capability("security-audit"), vec!["a1".to_string()]);
+    assert_eq!(
+        reg.find_by_capability("security-audit"),
+        vec!["a1".to_string()]
+    );
     assert_eq!(reg.find_by_capability("PROPOSER"), vec!["a2".to_string()]);
 
     let bcast = SwarmMessage {
@@ -53,7 +56,11 @@ fn registry_capability_lookup_and_message_routing() {
         },
         correlation_id: None,
     };
-    assert_eq!(reg.send(direct), 0, "completed agent must not receive messages");
+    assert_eq!(
+        reg.send(direct),
+        0,
+        "completed agent must not receive messages"
+    );
     reg.unregister("a1");
     assert!(reg.find_by_capability("reviewer").is_empty());
 }
@@ -100,8 +107,10 @@ fn context_single_pass_template_note_truncation_and_handoff() {
 
 #[test]
 fn consensus_vote_extraction_weighted_majority_tie_and_abstain() {
-    let out1 = "Checked files.\nSWARM_VOTE: APPROVE | confidence=0.90 | summary=solid implementation\n";
-    let out2 = "Found edge case.\nSWARM_VOTE: REJECT | confidence=0.80 | summary=missing cancel check\n";
+    let out1 =
+        "Checked files.\nSWARM_VOTE: APPROVE | confidence=0.90 | summary=solid implementation\n";
+    let out2 =
+        "Found edge case.\nSWARM_VOTE: REJECT | confidence=0.80 | summary=missing cancel check\n";
     let out3 = "No explicit marker here\nFinal thought on module.\n";
 
     let v1 = extract_vote("a1", "lead", 2.0, out1);

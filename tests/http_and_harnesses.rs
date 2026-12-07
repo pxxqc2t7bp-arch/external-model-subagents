@@ -252,7 +252,8 @@ fn dead_owner_is_reconciled_without_mutating_snapshots() {
     assert_eq!(live["turn"]["state"], "running");
     worker.kill().unwrap();
     worker.wait().unwrap();
-    let reconciled = rpc.status(json!({"turn_id":"t9","since_rev":live["rev"]}))["structuredContent"].take();
+    let reconciled =
+        rpc.status(json!({"turn_id":"t9","since_rev":live["rev"]}))["structuredContent"].take();
     assert_eq!(reconciled["changed"], true);
     assert_eq!(reconciled["turn"]["state"], "interrupted");
     let data = rpc.status(json!({"view":"turns","cwd":"."}))["structuredContent"].take();
@@ -404,7 +405,13 @@ fn cli_sigterm_cleans_detached_pipes_and_publishes_cancelled() {
 #[test]
 fn claude_stream_final_replaces_partial_and_custom_raw_is_not_a_reply() {
     let fixture = Fixture::new();
-    fixture.script("CLAUDE_BIN", RECORD);
+    fixture.script(
+        "CLAUDE_BIN",
+        &RECORD.replace(
+            "cat > stdin",
+            "IFS= read -r input; printf '%s\\n' \"$input\" > stdin",
+        ),
+    );
     fixture.write(
         "response",
         r#"{"type":"stream_event","event":{"delta":{"text":"Hello"}}}
@@ -465,9 +472,18 @@ __HTTP_STATUS__:200"#,
     );
     assert!(run(&["-m", "claude-custom-1", "hi"], true).ends_with("Hello Anthropic\n"));
     let mut rpc = Rpc::new(&f);
-    let slot = rpc.status(json!({"view":"turns"}))["structuredContent"]["latest_turn"]["slots"][0].take();
-    assert_eq!(slot["reply_md"],"Hello Anthropic");
-    assert_eq!(slot["steps"].as_array().unwrap().iter().filter(|step|step["label"] == "Reasoning").count(),1);
+    let slot =
+        rpc.status(json!({"view":"turns"}))["structuredContent"]["latest_turn"]["slots"][0].take();
+    assert_eq!(slot["reply_md"], "Hello Anthropic");
+    assert_eq!(
+        slot["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|step| step["label"] == "Reasoning")
+            .count(),
+        1
+    );
     assert!(!slot.to_string().contains("private reasoning"));
     f.write(
         "response",
@@ -727,7 +743,13 @@ fn trae_legacy_uses_coco_flags_and_preserves_result_errors() {
 #[test]
 fn trae_catalog_reprobes_empty_cache_and_routes_using_config_names() {
     let f = Fixture::new();
-    f.script("CLAUDE_BIN", RECORD);
+    f.script(
+        "CLAUDE_BIN",
+        &RECORD.replace(
+            "cat > stdin",
+            "IFS= read -r input; printf '%s\\n' \"$input\" > stdin",
+        ),
+    );
     f.write(
         "response",
         r#"{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}"#,
@@ -934,7 +956,13 @@ fn deepseek_cli_passes_model_and_stdin_prompt() {
 #[test]
 fn claude_reports_string_and_nested_result_errors() {
     let f = Fixture::new();
-    f.script("CLAUDE_BIN", RECORD);
+    f.script(
+        "CLAUDE_BIN",
+        &RECORD.replace(
+            "cat > stdin",
+            "IFS= read -r input; printf '%s\\n' \"$input\" > stdin",
+        ),
+    );
     for err in [
         json!("gateway rejected model"),
         json!({"message":"gateway rejected model"}),
@@ -1091,6 +1119,7 @@ fn check_http_stream(adapter: &dyn HarnessAdapter) {
         provider: None,
         model: None,
         effort: None,
+        service_tier: None,
         session_id: None,
         keep_session: false,
         review_base: None,

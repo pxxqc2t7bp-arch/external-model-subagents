@@ -58,7 +58,9 @@ flowchart TD
 
 ## 原生 Subagents 对话面板
 
-短任务直接调 `dispatch`。长任务用 `run_command(WaitMsBeforeAsync=500)` 启动 `ext-models-mcp run`，从 stderr 取首行 `turn=t…`，随即调用 `status({view:"turn", turn_id:"t…"})` 打开右侧 **Subagents**。主代理无需设定时器轮询；面板可见时会自行刷新运行中的会话。
+调用 `dispatch` 即可启动任务。协商了 MCP Apps 能力的客户端直接在 `dispatch` 上显示实时面板；附着、事件、引导和取消四个工具仅供面板使用，模型仍只看到 `dispatch` 和 `status`。命令行任务用 `ext-models-mcp run` 启动，stderr 输出会话 ID 和实时进度。`status({view:"turn", turn_id:"t…"})` 返回结构化只读快照。
+
+用 `ext-models-mcp ui [--port N]` 启动仅监听本机的 Sidecar（宿主也可通过 `ANTIGRAVITY_SIDECAR_WEB_PORT` 指定端口），用 `ext-models-mcp watch <call_id>` 在终端跟踪单个 worker。非 Unix 平台的 Sidecar 仅读取磁盘事件日志，不提供控制操作。子进程不继承 `ANTIGRAVITY_*` 和 `AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP`；默认禁止递归派发，可用 `EXT_MODELS_MAX_DEPTH` 显式放开有限层数。
 
 并行目标用 `--targets <json|file>`，评审团、流水线或辩论用 `--swarm <json|file>`。通过 **+ → Subagents** 可重开最新会话，`status({view:"turns", cwd:"/项目路径"})` 可查看该工作区最近八次会话。`t…` 标识整次会话，`c…` 用于单个 worker 的产物和交接。
 

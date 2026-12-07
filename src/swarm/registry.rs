@@ -31,25 +31,36 @@ impl AgentRegistry {
 
     pub fn register(&self, id: String, agent: SwarmAgent) -> Receiver<SwarmMessage> {
         let (sender, receiver) = mpsc::channel();
-        self.entries.write().expect("agent registry poisoned").insert(
-            id,
-            Entry {
-                agent,
-                status: AgentStatus::Running,
-                sender,
-            },
-        );
+        self.entries
+            .write()
+            .expect("agent registry poisoned")
+            .insert(
+                id,
+                Entry {
+                    agent,
+                    status: AgentStatus::Running,
+                    sender,
+                },
+            );
         receiver
     }
 
     pub fn set_status(&self, id: &str, status: AgentStatus) {
-        if let Some(entry) = self.entries.write().expect("agent registry poisoned").get_mut(id) {
+        if let Some(entry) = self
+            .entries
+            .write()
+            .expect("agent registry poisoned")
+            .get_mut(id)
+        {
             entry.status = status;
         }
     }
 
     pub fn unregister(&self, id: &str) {
-        self.entries.write().expect("agent registry poisoned").remove(id);
+        self.entries
+            .write()
+            .expect("agent registry poisoned")
+            .remove(id);
     }
 
     /// Return matching running agents in ID order.
@@ -89,7 +100,9 @@ impl AgentRegistry {
                 let Some(last) = running.next_back() else {
                     return 0;
                 };
-                running.filter(|entry| entry.sender.send(msg.clone()).is_ok()).count()
+                running
+                    .filter(|entry| entry.sender.send(msg.clone()).is_ok())
+                    .count()
                     + usize::from(last.sender.send(msg).is_ok())
             }
         }

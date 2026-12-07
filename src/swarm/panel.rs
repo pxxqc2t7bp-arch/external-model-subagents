@@ -24,19 +24,22 @@ pub fn execute_panel(
         "{task}\nChoose one decision and end your response with a line in this format: SWARM_VOTE: APPROVE|REJECT|NEEDS_CHANGES|ABSTAIN | confidence=0.85 | summary=..."
     );
     let per_budget = (total_max_chars / agents.len()).max(800);
-    let run = |index:usize,id: &str, agent: &SwarmAgent| {
-        crate::observability::event("info", "swarm_panel_agent_started", || {
-            serde_json::json!({ "agent_id": id, "parallel": parallel })
-        });
+    let run = |index: usize, id: &str, agent: &SwarmAgent| {
+        crate::observability::event(
+            "info",
+            "swarm_panel_agent_started",
+            || serde_json::json!({ "agent_id": id, "parallel": parallel }),
+        );
         let res = env.run_target(
-            (index,&agent.role,&agent_to_target(agent)),
+            (index, &agent.role, &agent_to_target(agent)),
             &format!("You are {}.\n\n{prompt}", agent.role),
             handoff_from,
             None,
             false,
             per_budget,
         );
-        let vote = (!res.failed).then(|| extract_vote(id, &agent.role, agent.weight, &res.raw_body));
+        let vote =
+            (!res.failed).then(|| extract_vote(id, &agent.role, agent.weight, &res.raw_body));
         (vote, res.formatted, res.metrics)
     };
     let mut all_failed = true;
@@ -52,21 +55,22 @@ pub fn execute_panel(
                     let worker_id = id.clone();
                     thread::Builder::new()
                         .stack_size(256 * 1024)
-                        .spawn_scoped(scope, move || run(i,&worker_id, agent))
+                        .spawn_scoped(scope, move || run(i, &worker_id, agent))
                 });
-                (i,id, agent, worker)
+                (i, id, agent, worker)
             })
             .collect();
-        for (i,id, agent, worker) in nodes {
+        for (i, id, agent, worker) in nodes {
             let result = match worker {
                 Some(Ok(worker)) => worker
                     .join()
                     .map_err(|payload| record_worker_panic(&id, payload.as_ref())),
                 Some(Err(err)) => Err(RichError::new(ErrorKind::ExecutionFailed, err.to_string())),
-                None if is_cancelled(&env.cancel) => {
-                    Err(RichError::new(ErrorKind::ExecutionFailed, "Panel agent cancelled"))
-                }
-                None => Ok(run(i,&id, agent)),
+                None if is_cancelled(&env.cancel) => Err(RichError::new(
+                    ErrorKind::ExecutionFailed,
+                    "Panel agent cancelled",
+                )),
+                None => Ok(run(i, &id, agent)),
             };
             let (vote, output) = match result {
                 Ok((vote, output, metrics)) => {
@@ -78,13 +82,15 @@ pub fn execute_panel(
             crate::observability::event(
                 if vote.is_none() { "warn" } else { "info" },
                 "swarm_panel_vote",
-                || serde_json::json!({
-                    "agent_id": id,
-                    "failed": vote.is_none(),
-                    "decision": vote.as_ref().map_or(Decision::Abstain, |v| v.decision).as_str(),
-                    "confidence": vote.as_ref().map_or(0.0, |v| v.confidence),
-                    "weight": agent.weight,
-                }),
+                || {
+                    serde_json::json!({
+                        "agent_id": id,
+                        "failed": vote.is_none(),
+                        "decision": vote.as_ref().map_or(Decision::Abstain, |v| v.decision).as_str(),
+                        "confidence": vote.as_ref().map_or(0.0, |v| v.confidence),
+                        "weight": agent.weight,
+                    })
+                },
             );
             outputs.push_str(&format!("\n\n### Agent {id} ({})\n", agent.role));
             outputs.push_str(&output);
@@ -100,7 +106,7 @@ pub fn execute_panel(
                     confidence: 0.0,
                     weight: agent.weight,
                     summary: "Execution failed".into(),
-                }
+                },
             });
         }
     });
@@ -123,9 +129,24 @@ pub fn execute_panel(
     for vote in result.votes {
         report.push_str(&format!(
             "\n- {} ({}): {} | confidence={:.2} | weight={:.2} | summary={}",
-            vote.agent_id, vote.role, vote.decision.as_str(), vote.confidence, vote.weight, vote.summary,
+            vote.agent_id,
+            vote.role,
+            vote.decision.as_str(),
+            vote.confidence,
+            vote.weight,
+            vote.summary,
         ));
     }
     report.push_str(&outputs);
-    (all_failed, report, format!("{} · reached={} · approval {:.0}% · confidence {:.0}%", result.decision.as_str(), result.reached, result.approval_ratio*100.0, result.confidence*100.0))
+    (
+        all_failed,
+        report,
+        format!(
+            "{} · reached={} · approval {:.0}% · confidence {:.0}%",
+            result.decision.as_str(),
+            result.reached,
+            result.approval_ratio * 100.0,
+            result.confidence * 100.0
+        ),
+    )
 }

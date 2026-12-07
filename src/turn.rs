@@ -23,7 +23,7 @@ fn publish(name: &str, data: &Value) -> Result<(), RichError> {
     let (tmp, file) =
         open_artifact_writer(&format!("{name}.tmp.{}", std::process::id())).map_err(failure)?;
     let mut writer = BufWriter::new(file);
-    serde_json::to_writer(&mut writer, data).map_err(failure)?;
+    crate::protocol::write_json(&mut writer, data).map_err(failure)?;
     writer.flush().map_err(failure)?;
     drop(writer);
     fs::rename(&tmp, tmp.with_file_name(name)).map_err(failure)
@@ -38,15 +38,28 @@ fn read(path: &Path, id: &str, slot: Option<usize>) -> Result<Snapshot, RichErro
     let invalid = |reason: &str| failure(format!("{}: {reason}", path.display()));
     let file = fs::File::open(path).map_err(|err| invalid(&err.to_string()))?;
     const CAP: u64 = 64 * 1024;
-    if file.metadata().map_err(|err| invalid(&err.to_string()))?.len() > CAP {
+    if file
+        .metadata()
+        .map_err(|err| invalid(&err.to_string()))?
+        .len()
+        > CAP
+    {
         return Err(invalid("snapshot exceeds 64 KiB"));
     }
     let mut bytes = Vec::new();
-    file.take(CAP).read_to_end(&mut bytes).map_err(|err| invalid(&err.to_string()))?;
-    let mut data: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)
+    file.take(CAP)
+        .read_to_end(&mut bytes)
         .map_err(|err| invalid(&err.to_string()))?;
-    let rev = data.remove("rev").and_then(|v| v.as_u64()).ok_or_else(|| invalid("invalid rev"))?;
-    let pid = data.remove("pid").and_then(|v| v.as_u64()).filter(|pid| (1..=i32::MAX as u64).contains(pid))
+    let mut data: serde_json::Map<String, Value> =
+        serde_json::from_slice(&bytes).map_err(|err| invalid(&err.to_string()))?;
+    let rev = data
+        .remove("rev")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| invalid("invalid rev"))?;
+    let pid = data
+        .remove("pid")
+        .and_then(|v| v.as_u64())
+        .filter(|pid| (1..=i32::MAX as u64).contains(pid))
         .ok_or_else(|| invalid("invalid pid"))? as u32;
     let mut data = Value::Object(data);
     if !data["state"].is_string() || !data["started_ms"].is_u64() {
@@ -54,8 +67,18 @@ fn read(path: &Path, id: &str, slot: Option<usize>) -> Result<Snapshot, RichErro
     }
     match slot {
         Some(index) if data["slot"] != index => return Err(invalid("invalid slot index")),
-        None if data["turn_id"] != id || !["cwd", "kind", "prompt"].iter().all(|key| data[*key].is_string())
-            || !data["duration_ms"].is_u64() || !data["recent_turns"].is_null() && !data["recent_turns"].as_array().is_some_and(|rows| rows.iter().all(Value::is_object)) => return Err(invalid("invalid turn fields")),
+        None if data["turn_id"] != id
+            || !["cwd", "kind", "prompt"]
+                .iter()
+                .all(|key| data[*key].is_string())
+            || !data["duration_ms"].is_u64()
+            || !data["recent_turns"].is_null()
+                && !data["recent_turns"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().all(Value::is_object)) =>
+        {
+            return Err(invalid("invalid turn fields"))
+        }
         _ => {}
     }
     let interrupted = data["state"] == "running" && !pid_alive(pid);
@@ -64,7 +87,10 @@ fn read(path: &Path, id: &str, slot: Option<usize>) -> Result<Snapshot, RichErro
     } else if data["state"] == "running" {
         data["duration_ms"] = elapsed(&data).into();
     }
-    Ok(Snapshot { data, rev: rev.wrapping_mul(32) + u64::from(interrupted) })
+    Ok(Snapshot {
+        data,
+        rev: rev.wrapping_mul(32) + u64::from(interrupted),
+    })
 }
 
 fn clipped(text: &str, max: usize) -> &str {
@@ -94,10 +120,16 @@ fn recent(dir: &Path, cwd: &Path) -> io::Result<Vec<Value>> {
     let mut list = Vec::with_capacity(9);
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
-        let Some(id) = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_suffix(".turn.json")) else {
+        let Some(id) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".turn.json"))
+        else {
             continue;
         };
-        let Ok(Snapshot { data: root, .. }) = read(&path, id, None) else { continue };
+        let Ok(Snapshot { data: root, .. }) = read(&path, id, None) else {
+            continue;
+        };
         if root["cwd"].as_str().map(Path::new) != Some(cwd) {
             continue;
         }
@@ -144,7 +176,7 @@ impl Turn {
                 redact_str(&label.to_string_lossy(), secrets).into_owned()
             })
             .collect();
-        let mut root = json!({"turn_id":id,"pid":pid,"cwd":cwd,"kind":kind,"mode":mode,"state":"running",
+        let mut root = json!({"turn_id":id,"pid":pid,"cwd":redact_str(&cwd.to_string_lossy(),secrets),"kind":kind,"mode":mode,"state":"running",
             "started_ms":start,"duration_ms":0,"prompt":clipped(&redact_str(prompt,secrets),2048),"files":files,"verdict":null,"rev":1});
         let mut history = recent(&artifact_dir().map_err(failure)?, cwd).map_err(failure)?;
         history.insert(0, summary(&root));
@@ -220,7 +252,10 @@ impl SlotTracker {
     pub(crate) fn set_model(&mut self, model: Option<&str>) {
         let model = model.map(|text| redact_str(text, &self.secrets));
         let harness = self.data["harness"].as_str().unwrap_or("");
-        self.data["label"] = model.as_deref().map_or_else(|| harness.to_owned(), |name| format!("{harness} · {name}")).into();
+        self.data["label"] = model
+            .as_deref()
+            .map_or_else(|| harness.to_owned(), |name| format!("{harness} · {name}"))
+            .into();
         self.data["model"] = json!(model);
     }
 
@@ -238,10 +273,10 @@ impl SlotTracker {
             last: Instant::now(),
             total: 0,
             rev: 0,
-            data: json!({"slot":slot,"call_id":call,"role":role,"label":"Routing","harness":null,"provider":null,"model":null,
-            "state":"running","started_ms":crate::usage::now_ms(),"pid":std::process::id(),"ttft_ms":null,"steps_total":0,
-            "current":"Routing","steps":[],"reply_truncated":false,"artifact_path":null,"patch_path":null,
-            "tokens_in":0,"tokens_out":0,"tokens_estimated":false}),
+            data: object!("slot":slot,"call_id":call,"role":role,"label":"Routing","harness":Value::Null,"provider":Value::Null,"model":Value::Null,
+            "state":"running","started_ms":crate::usage::now_ms(),"pid":std::process::id(),"ttft_ms":Value::Null,"steps_total":0,
+            "current":"Routing","steps":Vec::<Value>::new(),"reply_truncated":false,"artifact_path":Value::Null,"patch_path":Value::Null,
+            "tokens_in":0,"tokens_out":0,"tokens_estimated":false),
         };
         tracker.flush()?;
         Ok(tracker)
@@ -260,6 +295,7 @@ impl SlotTracker {
             self.data["reply_truncated"] = true.into();
         }
         self.data["reply_md"] = clipped(&redacted, REPLY_CAP).into();
+        crate::debug_cli::redact_secret(&mut self.data, &self.secrets);
         publish(&self.name, &self.data)?;
         self.last = Instant::now();
         Ok(())
@@ -340,8 +376,18 @@ fn visit_slots(dir: &Path, id: &str, mut visit: impl FnMut(Snapshot)) -> Result<
     for entry in fs::read_dir(dir).map_err(failure)? {
         let entry = entry.map_err(failure)?;
         let name = entry.file_name();
-        let Some(suffix) = name.to_str().and_then(|s| s.strip_prefix(&prefix)).and_then(|s| s.strip_suffix(".json")) else { continue };
-        if let Some(index) = suffix.parse::<usize>().ok().filter(|i| *i < 16 && suffix == i.to_string()) {
+        let Some(suffix) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix(&prefix))
+            .and_then(|s| s.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        if let Some(index) = suffix
+            .parse::<usize>()
+            .ok()
+            .filter(|i| *i < 16 && suffix == i.to_string())
+        {
             visit(read(&entry.path(), id, Some(index))?);
         }
     }
@@ -349,14 +395,21 @@ fn visit_slots(dir: &Path, id: &str, mut visit: impl FnMut(Snapshot)) -> Result<
 }
 
 fn detail(dir: &Path, id: &str) -> Result<(Value, u64), RichError> {
-    let Snapshot { data: mut root, mut rev } = read(&dir.join(format!("{id}.turn.json")), id, None)?;
+    let Snapshot {
+        data: mut root,
+        mut rev,
+    } = read(&dir.join(format!("{id}.turn.json")), id, None)?;
     let mut slots = Vec::new();
     visit_slots(dir, id, |slot| {
         rev = rev.wrapping_add(slot.rev);
-        slots.push(slot.data);
+        let pos = slots
+            .partition_point(|other: &Value| other["slot"].as_u64() < slot.data["slot"].as_u64());
+        slots.insert(pos, slot.data);
     })?;
-    slots.sort_unstable_by_key(|slot| slot["slot"].as_u64());
-    if root["state"] == "running" && slots.iter().any(|s| s["state"] == "interrupted") && !slots.iter().any(|s| s["state"] == "running") {
+    if root["state"] == "running"
+        && slots.iter().any(|s| s["state"] == "interrupted")
+        && !slots.iter().any(|s| s["state"] == "running")
+    {
         root["state"] = "interrupted".into();
     }
     if root["state"] == "interrupted" {
@@ -413,8 +466,12 @@ pub(crate) fn status(args: &Value, cwd: &Path) -> Result<(Value, String), RichEr
     }
     let mut turns = recent(&dir, cwd).map_err(failure)?;
     let (mut latest, rev) = loop {
-        let Some(id) = turns.first().and_then(|row| row["turn_id"].as_str()) else { break (Value::Null, 0) };
-        if let Ok(turn) = detail(&dir, id) { break turn; }
+        let Some(id) = turns.first().and_then(|row| row["turn_id"].as_str()) else {
+            break (Value::Null, 0);
+        };
+        if let Ok(turn) = detail(&dir, id) {
+            break turn;
+        }
         turns.remove(0);
     };
     if !latest.is_null() {

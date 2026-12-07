@@ -134,6 +134,9 @@ impl HarnessAdapter for TraeAdapter {
     fn on_stdout_line(&self, line: &str, state: &mut ParseState) {
         let trimmed = line.trim();
         if !trimmed.starts_with('{') {
+            state.emit(crate::events::AgentEvent::Log {
+                text: trimmed.into(),
+            });
             state.raw_tail.push_line(trimmed);
             return;
         }
@@ -156,7 +159,7 @@ impl HarnessAdapter for TraeAdapter {
         } else if ty == "assistant" {
             if let Some(content) = super::message_content(&v) {
                 state.observe(crate::turn::UiEvent::ReplyReplace(&content));
-                state.last_message = Some(content);
+                state.record_result(&content);
             }
         } else if ty == "result" {
             if v.get("is_error").and_then(Value::as_bool) == Some(true) {
@@ -167,8 +170,12 @@ impl HarnessAdapter for TraeAdapter {
                 .filter(|s| !s.is_empty())
                 .or_else(|| super::error_text(&v))
             {
-                state.observe(if state.is_error { crate::turn::UiEvent::Error(res) } else { crate::turn::UiEvent::ReplyReplace(res) });
-                state.last_message = Some(res.to_string());
+                state.observe(if state.is_error {
+                    crate::turn::UiEvent::Error(res)
+                } else {
+                    crate::turn::UiEvent::ReplyReplace(res)
+                });
+                state.record_result(res);
             }
         } else {
             parse_exec_event(&v, state);
