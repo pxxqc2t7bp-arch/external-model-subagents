@@ -62,7 +62,9 @@ Call `dispatch` to run a job. Clients that negotiate MCP Apps open the live run 
 
 Run `ext-models-mcp ui [--port N]` to open the loopback sidecar server (the host can supply `ANTIGRAVITY_SIDECAR_WEB_PORT`), or `ext-models-mcp watch <call_id>` to follow one worker in a terminal. Non-Unix sidecars read the disk journal without live controls. Worker processes do not inherit `ANTIGRAVITY_*` or `AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP`. Nested dispatch is blocked by default; set `EXT_MODELS_MAX_DEPTH` to explicitly permit a bounded number of nested levels.
 
-Use `--targets <json|file>` for parallel workers or `--swarm <json|file>` for a panel, pipeline or debate. **+ → Subagents** opens the latest conversation. `status({view:"turns", cwd:"/path/to/project"})` lists the eight most recent turns for that workspace. Use the `c…` call ID, not the `t…` turn ID, for artifacts and handoff.
+Use `--targets <json|file>` for parallel workers or `--swarm <json|file>` for a panel, pipeline, debate or DAG. **+ → Subagents** opens the latest conversation. `status({view:"turns", cwd:"/path/to/project"})` lists the eight most recent turns for that workspace. Use the `c…` call ID, not the `t…` turn ID, for artifacts and handoff.
+
+`{"type":"dag","nodes":[{"id":"design","harness":"codex"},{"id":"review","depends_on":["design"],"agent":{"harness":"claude"},"prompt":"Review {task}"}]}` runs a dependency graph of 1–8 nodes. IDs must match `[a-z0-9_-]{1,32}`. Only ready nodes run, up to `EXT_MODELS_MAX_JOBS`. Execution, `output_validation` or delivery failure prunes descendants, not independent branches. Nodes accept `mode`, `worktree`, `allowed_paths`, `scope_mode` and `verify_profile`; write/full nodes in multi-node graphs use isolated worktrees. Each direct parent contributes at most 1 KiB of reply, a bounded diff stat, delivery state and a call ID for artifact lookup. `{context.ID}` and `{prev_output}` refer to these summaries, not full artifacts. Upstream patches are **not** merged automatically.
 
 ## Worktree delivery
 

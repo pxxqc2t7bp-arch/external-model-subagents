@@ -200,6 +200,11 @@ impl Turn {
         let first = states.first().and_then(Value::as_str).unwrap_or("failed");
         let state = if cancelled {
             "cancelled"
+        } else if failed
+            && states.iter().any(|state| state == "pruned")
+            && !states.iter().any(|state| state == "completed")
+        {
+            "failed"
         } else if states.iter().any(|state| state != first) {
             "partial"
         } else if first == "running" || (failed && first == "completed") {
@@ -250,6 +255,19 @@ pub struct SlotTracker {
 }
 
 impl SlotTracker {
+    pub(crate) fn pruned(
+        turn: &str,
+        slot: usize,
+        role: &str,
+        reason: &str,
+    ) -> Result<(), RichError> {
+        publish(
+            &format!("{turn}-s{slot}.json"),
+            &object!("slot":slot,"role":role,"label":role,
+            "state":"pruned","execution_state":"not_started","delivery_state":"not_requested","current":reason,
+            "started_ms":crate::usage::now_ms(),"duration_ms":0,"pid":std::process::id(),"rev":1),
+        )
+    }
     pub(crate) fn set_model(&mut self, model: Option<&str>) {
         let model = model.map(|text| redact_str(text, &self.secrets));
         let harness = self.data["harness"].as_str().unwrap_or("");

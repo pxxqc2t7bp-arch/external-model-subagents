@@ -363,7 +363,7 @@ fn print_help() {
            --mcp <name>              Mount specific MCP server (repeatable)\n  \
            -w, --worktree            Execute inside isolated dirty-aware git worktree\n  \
            --targets <json|file>     Execute parallel targets\n  \
-           --swarm <json|file>       Execute structured Swarm ('panel'|'pipeline'|'debate')\n  \
+           --swarm <json|file>       Execute structured Swarm ('panel'|'pipeline'|'debate'|'dag')\n  \
            --review <base|uncommitted>\n  \
            --allowed-paths <json>    Worktree scope (literal repo-relative paths)\n  \
            --scope-mode <mode>       enforce (default) or warn\n  \

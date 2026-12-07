@@ -1,10 +1,11 @@
 //! Boundary-validated Swarm types (`SwarmSpec`, `SwarmAgent`, `Decision`, `Vote`, `SwarmMessage`).
 //!
-//! All untrusted JSON validation and clamping happens once in [`SwarmSpec::from_json`];
+//! Graph validation happens once in [`SwarmSpec::from_args`];
 //! downstream `swarm::*` modules trust these structs without redundant checks.
 
 use crate::error::{ErrorKind, RichError};
 use crate::harness::catalog::canonical_harness_id;
+use crate::harness::{DispatchTarget, WorkMode};
 use serde_json::Value;
 
 #[derive(Clone, Debug)]
@@ -43,6 +44,17 @@ pub struct DebateSpec {
     pub rounds: usize,
 }
 
+pub(crate) const DAG_LIMIT: usize = 8;
+
+#[derive(Clone, Debug)]
+pub struct DagNode {
+    pub(crate) id: String,
+    pub(crate) parents: u8,
+    pub(crate) role: String,
+    pub(crate) target: DispatchTarget,
+    pub(crate) template: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub enum SwarmSpec {
     Panel {
@@ -54,6 +66,9 @@ pub enum SwarmSpec {
         stages: Vec<SwarmStage>,
     },
     Debate(Box<DebateSpec>),
+    Dag {
+        nodes: Vec<DagNode>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,6 +280,9 @@ impl SwarmSpec {
                 }
                 Ok(Some(Self::Pipeline { stages }))
             }
+            "dag" => Ok(Some(Self::Dag {
+                nodes: parse_dag(&raw["nodes"])?,
+            })),
             "debate" => {
                 let proposer = parse_agent(
                     raw.get("proposer").ok_or_else(|| {
@@ -303,9 +321,128 @@ impl SwarmSpec {
                 ErrorKind::InvalidInput,
                 format!("unknown swarm mode '{other}'"),
             )
-            .with_suggestion("Supported swarm modes: 'panel', 'pipeline', 'debate'")),
+            .with_suggestion("Supported swarm modes: 'panel', 'pipeline', 'debate', 'dag'")),
         }
     }
+}
+
+fn parse_dag(raw: &Value) -> Result<Vec<DagNode>, RichError> {
+    let invalid = |msg| RichError::new(ErrorKind::InvalidInput, msg);
+    let rows = raw
+        .as_array()
+        .filter(|rows| (1..=DAG_LIMIT).contains(&rows.len()))
+        .ok_or_else(|| invalid("dag requires 1..=8 nodes"))?;
+    let mut nodes = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id = row["id"]
+            .as_str()
+            .filter(|id| {
+                (1..=32).contains(&id.len())
+                    && id.bytes().all(|byte| {
+                        byte.is_ascii_lowercase()
+                            || byte.is_ascii_digit()
+                            || matches!(byte, b'_' | b'-')
+                    })
+            })
+            .ok_or_else(|| invalid("dag id must match [a-z0-9_-]{1,32}"))?;
+        if nodes.iter().any(|node: &DagNode| node.id == id) {
+            return Err(invalid("duplicate dag id"));
+        }
+        let route = row.get("agent").unwrap_or(row);
+        let route = route
+            .as_object()
+            .ok_or_else(|| invalid("dag agent must be an object"))?;
+        let field = |key: &str| {
+            route
+                .get(key)
+                .map(|value| {
+                    value
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| invalid("dag agent fields must be nonempty strings"))
+                })
+                .transpose()
+        };
+        let mode = row
+            .get("mode")
+            .map(|value| match value.as_str() {
+                Some("plan") => Ok(WorkMode::Plan),
+                Some("write") => Ok(WorkMode::Write),
+                Some("full") => Ok(WorkMode::Full),
+                _ => Err(invalid("dag mode must be plan, write or full")),
+            })
+            .transpose()?;
+        let worktree = row
+            .get("worktree")
+            .map(|v| {
+                v.as_bool()
+                    .ok_or_else(|| invalid("dag worktree must be boolean"))
+            })
+            .transpose()?;
+        let template = row
+            .get("input_template")
+            .or_else(|| row.get("prompt"))
+            .map(|v| {
+                v.as_str()
+                    .map(String::from)
+                    .ok_or_else(|| invalid("dag prompt must be a string"))
+            })
+            .transpose()?;
+        nodes.push(DagNode {
+            id: id.into(),
+            parents: 0,
+            role: field("role")?.unwrap_or(id).into(),
+            target: DispatchTarget {
+                harness: field("harness")?.map(canonical_harness_id),
+                provider: field("provider")?.map(String::from),
+                model: field("model")?.map(String::from),
+                effort: field("effort")?.map(String::from),
+                service_tier: field("service_tier")?.map(String::from),
+                validations: match row.get("output_validation") {
+                    Some(rules) => parse_validations(Some(rules))?,
+                    None => Vec::new(),
+                },
+                mode,
+                worktree,
+                prompt_override: None,
+                policy: None,
+            },
+            template,
+        });
+    }
+    for (index, row) in rows.iter().enumerate() {
+        let Some(deps) = row.get("depends_on") else {
+            continue;
+        };
+        for dep in deps
+            .as_array()
+            .ok_or_else(|| invalid("depends_on must be a string array"))?
+        {
+            let parent = nodes
+                .iter()
+                .position(|node| dep.as_str() == Some(&node.id))
+                .ok_or_else(|| invalid("unknown depends_on reference"))?;
+            if parent == index {
+                return Err(invalid("dag self dependency"));
+            }
+            let bit = 1 << parent;
+            if nodes[index].parents & bit != 0 {
+                return Err(invalid("duplicate depends_on reference"));
+            }
+            nodes[index].parents |= bit;
+        }
+    }
+    let mut done = 0u8;
+    for _ in rows {
+        let next = nodes
+            .iter()
+            .enumerate()
+            .position(|(index, node)| done & (1 << index) == 0 && node.parents & !done == 0)
+            .ok_or_else(|| invalid("cycle in dag"))?;
+        done |= 1 << next;
+    }
+    Ok(nodes)
 }
 
 fn parse_agent(v: &Value, default_role: &str) -> Result<SwarmAgent, RichError> {
@@ -378,19 +515,24 @@ fn parse_agent(v: &Value, default_role: &str) -> Result<SwarmAgent, RichError> {
 }
 
 fn parse_validations(raw: Option<&Value>) -> Result<Vec<ValidationRule>, RichError> {
-    let Some(arr) = raw.and_then(Value::as_array) else {
+    let Some(raw) = raw else {
         return Ok(vec![ValidationRule::NonEmpty]);
     };
+    let arr = raw.as_array().ok_or_else(|| {
+        RichError::new(
+            ErrorKind::InvalidInput,
+            "output_validation must be an array",
+        )
+    })?;
     let mut rules = Vec::with_capacity(arr.len());
     for item in arr {
         if let Some(s) = item.as_str() {
             rules.push(parse_rule_name(s, None)?);
             continue;
         }
-        let ty = item
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("non_empty");
+        let ty = item.get("type").and_then(Value::as_str).ok_or_else(|| {
+            RichError::new(ErrorKind::InvalidInput, "validation rule requires a type")
+        })?;
         rules.push(parse_rule_name(ty, Some(item))?);
     }
     if rules.is_empty() {

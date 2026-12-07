@@ -62,7 +62,9 @@ flowchart TD
 
 用 `ext-models-mcp ui [--port N]` 启动仅监听本机的 Sidecar（宿主也可通过 `ANTIGRAVITY_SIDECAR_WEB_PORT` 指定端口），用 `ext-models-mcp watch <call_id>` 在终端跟踪单个 worker。非 Unix 平台的 Sidecar 仅读取磁盘事件日志，不提供控制操作。子进程不继承 `ANTIGRAVITY_*` 和 `AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP`；默认禁止递归派发，可用 `EXT_MODELS_MAX_DEPTH` 显式放开有限层数。
 
-并行目标用 `--targets <json|file>`，评审团、流水线或辩论用 `--swarm <json|file>`。通过 **+ → Subagents** 可重开最新会话，`status({view:"turns", cwd:"/项目路径"})` 可查看该工作区最近八次会话。`t…` 标识整次会话，`c…` 用于单个 worker 的产物和交接。
+并行目标用 `--targets <json|file>`，评审团、流水线、辩论或 DAG 用 `--swarm <json|file>`。通过 **+ → Subagents** 可重开最新会话，`status({view:"turns", cwd:"/项目路径"})` 可查看该工作区最近八次会话。`t…` 标识整次会话，`c…` 用于单个 worker 的产物和交接。
+
+示例：`{"type":"dag","nodes":[{"id":"design","harness":"codex"},{"id":"review","depends_on":["design"],"agent":{"harness":"claude"},"prompt":"评审 {task}"}]}`。支持 1–8 个节点，ID 须匹配 `[a-z0-9_-]{1,32}`。仅就绪节点参与调度，并发受 `EXT_MODELS_MAX_JOBS` 限制。执行、`output_validation` 或交付门禁失败只剪枝后代，独立分支继续。节点可覆盖 `mode`、`worktree`、`allowed_paths`、`scope_mode`、`verify_profile`；多节点图中的 write/full 节点使用隔离工作树。每个直接父节点仅提供最多 1 KiB 的正文、截断的 diff stat、交付状态和供查询产物的 call ID。`{context.ID}`、`{prev_output}` 引用摘要，不展开完整产物；**上游补丁尚未自动合入当前工作区**。
 
 ## 工作树交付
 

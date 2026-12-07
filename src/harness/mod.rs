@@ -103,6 +103,8 @@ impl CapabilityMode {
 
 #[derive(Clone, Debug)]
 pub struct DispatchTarget {
+    pub(crate) mode: Option<WorkMode>,
+    pub(crate) worktree: Option<bool>,
     pub harness: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -466,6 +468,7 @@ impl ProgressState {
             "swarm_panel" => 2,
             "swarm_pipeline" => 3,
             "swarm_debate" => 4,
+            "swarm_dag" => 5,
             "running" => 1,
             _ => 0,
         };
@@ -484,6 +487,7 @@ impl ProgressState {
             "swarm_panel",
             "swarm_pipeline",
             "swarm_debate",
+            "swarm_dag",
         ][self.stage.load(Ordering::Acquire) as usize];
         let completed = self.completed.load(Ordering::Relaxed);
         json!({
@@ -644,7 +648,7 @@ fn dispatch_inner(
         .unwrap_or(DEFAULT_MAX_CHARS)
         .clamp(800, 40_000);
 
-    let swarm = match SwarmSpec::from_args(args) {
+    let mut swarm = match SwarmSpec::from_args(args) {
         Ok(spec) => spec,
         Err(err) => return (true, err.to_string()),
     };
@@ -652,6 +656,24 @@ fn dispatch_inner(
         Ok(policy) => policy,
         Err(err) => return (true, err.to_string()),
     };
+    if let Some(SwarmSpec::Dag { nodes }) = &mut swarm {
+        let graph = args.get("swarm").unwrap_or(&args["swarm_mode"]);
+        let multi = nodes.len() > 1;
+        for (index, node) in nodes.iter_mut().enumerate() {
+            let isolate = multi && node.target.mode.unwrap_or(mode) != WorkMode::Plan;
+            let isolated = *node.target.worktree.get_or_insert(worktree || isolate);
+            if !isolated && (isolate || policy.requested()) {
+                return invalid(
+                    "parallel DAG writes and inherited delivery gates require worktree: true",
+                );
+            }
+            node.target.policy =
+                match DeliveryPolicy::parse(&graph["nodes"][index], &policy, &cwd, isolated) {
+                    Ok(policy) => Some(policy),
+                    Err(err) => return (true, err.to_string()),
+                };
+        }
+    }
     let targets = match parse_targets(args, &policy, &cwd, worktree) {
         Ok(targets) => targets,
         Err(err) => return (true, err.to_string()),
@@ -696,6 +718,7 @@ fn dispatch_inner(
         Some(SwarmSpec::Panel { .. }) => "panel",
         Some(SwarmSpec::Pipeline { .. }) => "pipeline",
         Some(SwarmSpec::Debate(_)) => "debate",
+        Some(SwarmSpec::Dag { .. }) => "dag",
         None if args["targets"].is_array() => "targets",
         None => "single",
     };
@@ -888,6 +911,7 @@ pub struct DispatchEnv {
 }
 
 pub struct TargetRunResult {
+    pub(crate) receipt: Option<TargetReceipt>,
     pub metrics: crate::usage::CallMetrics,
     pub call_id: String,
     pub failed: bool,
@@ -895,7 +919,39 @@ pub struct TargetRunResult {
     pub formatted: String,
 }
 
+pub(crate) struct TargetReceipt {
+    pub execution: &'static str,
+    pub delivery: DeliveryState,
+    pub diff_stat: String,
+    pub validation_failed: bool,
+}
+
+impl TargetRunResult {
+    fn error(call_id: String, message: String) -> Self {
+        Self {
+            call_id,
+            formatted: message.clone(),
+            raw_body: message,
+            metrics: Default::default(),
+            failed: true,
+            receipt: None,
+        }
+    }
+}
+
 impl DispatchEnv {
+    pub(crate) fn prune_slot(&self, index: usize, id: &str, reason: &str) -> Result<(), RichError> {
+        SlotTracker::pruned(
+            &self.turn_id,
+            index,
+            id,
+            &crate::debug_cli::redact_str(reason, &self.secrets),
+        )?;
+        if let Some(progress) = &self.progress {
+            progress.inc_completed();
+        }
+        Ok(())
+    }
     pub fn run_target(
         &self,
         (index, role, target): (usize, &str, &DispatchTarget),
@@ -906,6 +962,8 @@ impl DispatchEnv {
         budget_chars: usize,
     ) -> TargetRunResult {
         let call_id = next_call_id();
+        let work_mode = target.mode.unwrap_or(self.mode);
+        let worktree = target.worktree.unwrap_or(self.worktree);
         let policy = target.policy.as_ref().unwrap_or(&self.policy);
         let gate = policy.requested().then_some(policy);
         let mut delivery_state = if gate.is_some() {
@@ -923,13 +981,7 @@ impl DispatchEnv {
             Ok(slot) => slot,
             Err(err) => {
                 let msg = err.to_string();
-                return TargetRunResult {
-                    call_id,
-                    metrics: Default::default(),
-                    failed: true,
-                    raw_body: msg.clone(),
-                    formatted: msg,
-                };
+                return TargetRunResult::error(call_id, msg);
             }
         };
         tracker.data["delivery_state"] = delivery_state.label().into();
@@ -943,12 +995,12 @@ impl DispatchEnv {
             let mut metadata = object!(
                 "call_id": call_id.as_str(), "harness": target.harness.as_deref(), "provider": target.provider.as_deref(),
                 "model": target.model.as_deref(), "cwd": self.cwd.to_string_lossy().as_ref(),
-                "mode": match self.mode { WorkMode::Plan => "plan", WorkMode::Write => "write", WorkMode::Full => "full" },
+                "mode": match work_mode { WorkMode::Plan => "plan", WorkMode::Write => "write", WorkMode::Full => "full" },
                 "project_rules": match self.project_rules { ProjectRulesMode::Smart => "smart", ProjectRulesMode::On => "on", ProjectRulesMode::Off => "off" },
                 "prompt": target.prompt_override.as_deref().unwrap_or(base_prompt),
                 "status": "failed", "artifact": Value::Null, "patch": Value::Null,
                 "execution_state": "failed", "delivery_state": delivery_state.label(),
-                "effort": target.effort.as_deref(), "review_base": self.review_base.as_deref(), "worktree": self.worktree,
+                "effort": target.effort.as_deref(), "review_base": self.review_base.as_deref(), "worktree": worktree,
                 "allowed_paths": json!(policy.allowed_paths), "verify_profile": policy.verifier.as_ref().map(|v| v.name.as_str()),
                 "scope_mode": if policy.scope_mode == ScopeMode::Warn { "warn" } else { "enforce" },
                 "handoff_include_patch": policy.handoff_include_patch,
@@ -978,13 +1030,7 @@ impl DispatchEnv {
                     put_fields!(metadata; "status": "routing_error",
                         "error": msg.as_str());
                     crate::debug_cli::save_meta(&call_id, metadata, None);
-                    return TargetRunResult {
-                        metrics: Default::default(),
-                        call_id,
-                        failed: true,
-                        raw_body: msg.clone(),
-                        formatted: msg,
-                    };
+                    return TargetRunResult::error(call_id, msg);
                 }
             };
 
@@ -1000,13 +1046,7 @@ impl DispatchEnv {
                 "model": route.model.as_deref());
             let Some(adapter) = self.adapters.iter().find(|a| a.id() == route.harness) else {
                 let msg = format!("unknown harness '{}'", route.harness);
-                return TargetRunResult {
-                    metrics: Default::default(),
-                    call_id,
-                    failed: true,
-                    raw_body: msg.clone(),
-                    formatted: msg,
-                };
+                return TargetRunResult::error(call_id, msg);
             };
 
             let use_app_server =
@@ -1020,13 +1060,7 @@ impl DispatchEnv {
                 Ok(journal) => EventSink::new(journal),
                 Err(err) => {
                     let msg = format!("failed to create journal: {err}");
-                    return TargetRunResult {
-                        metrics: Default::default(),
-                        call_id,
-                        failed: true,
-                        raw_body: msg.clone(),
-                        formatted: msg,
-                    };
+                    return TargetRunResult::error(call_id, msg);
                 }
             };
             let prompt = target.prompt_override.as_deref().unwrap_or(base_prompt);
@@ -1035,7 +1069,7 @@ impl DispatchEnv {
                 200,
             )
             .to_owned();
-            let mode = match self.mode {
+            let mode = match work_mode {
                 WorkMode::Plan => "plan",
                 WorkMode::Write => "write",
                 WorkMode::Full => "full",
@@ -1088,7 +1122,7 @@ impl DispatchEnv {
             tracker.data["provider"] = json!(route.provider);
             tracker.set_model(route.model.as_deref());
             state.observe(UiEvent::Phase("Starting worker"));
-            if self.worktree
+            if worktree
                 && self.review_base.as_deref().is_some_and(|b| {
                     b.eq_ignore_ascii_case("uncommitted") || b.eq_ignore_ascii_case("working")
                 })
@@ -1096,13 +1130,7 @@ impl DispatchEnv {
                 let msg = "worktree=true cannot be combined with review_base='uncommitted' \
                 (worktree snapshots dirty state into a baseline commit; run read-only uncommitted review without worktree)"
                 .to_string();
-                return TargetRunResult {
-                    metrics: Default::default(),
-                    call_id,
-                    failed: true,
-                    raw_body: msg.clone(),
-                    formatted: msg,
-                };
+                return TargetRunResult::error(call_id, msg);
             }
 
             if let Some(progress) = &self.progress {
@@ -1112,18 +1140,12 @@ impl DispatchEnv {
             }
 
             let deadline = Instant::now() + Duration::from_millis(self.timeout_ms);
-            let wt_session = if self.worktree {
+            let wt_session = if worktree {
                 match WorktreeSession::create(&self.cwd, &call_id, &self.cancel) {
                     Ok(ws) => Some(ws),
                     Err(e) => {
                         let msg = format!("Failed to create isolated git worktree: {e}");
-                        return TargetRunResult {
-                            metrics: Default::default(),
-                            call_id,
-                            failed: true,
-                            raw_body: msg.clone(),
-                            formatted: msg,
-                        };
+                        return TargetRunResult::error(call_id, msg);
                     }
                 }
             } else {
@@ -1137,7 +1159,7 @@ impl DispatchEnv {
             let prompt_text = target.prompt_override.as_deref().unwrap_or(base_prompt);
             let (effective_prompt, worker_system_patch) = match build_prompts(
                 prompt_text,
-                self.mode,
+                work_mode,
                 self.project_rules,
                 self.review_base.is_some(),
                 handoff_from.map(|id| (id, policy.handoff_include_patch)),
@@ -1151,6 +1173,7 @@ impl DispatchEnv {
                     }
                     let error = crate::debug_cli::redact_str(&e, &self.secrets);
                     return TargetRunResult {
+                        receipt: None,
                         formatted: format!("[id={call_id} | status=failed]\n{error}"),
                         metrics: Default::default(),
                         call_id,
@@ -1178,7 +1201,7 @@ impl DispatchEnv {
                 effective_prompt,
                 worker_system_patch,
                 cwd: exec_cwd.clone(),
-                mode: self.mode,
+                mode: work_mode,
                 project_rules: self.project_rules,
                 capabilities: self.capabilities.clone(),
                 provider: route.provider.clone(),
@@ -1188,7 +1211,7 @@ impl DispatchEnv {
                 session_id: resolved_sid,
                 keep_session,
                 review_base: self.review_base.clone(),
-                worktree: self.worktree,
+                worktree,
                 timeout_ms: self.timeout_ms,
                 idle_timeout_ms: self.idle_timeout_ms,
                 max_chars: budget_chars,
@@ -1203,6 +1226,7 @@ impl DispatchEnv {
                     }
                     let error = crate::debug_cli::redact_str(&e, &self.secrets);
                     return TargetRunResult {
+                        receipt: None,
                         formatted: format!("[id={call_id} | status=failed]\n{error}"),
                         metrics: Default::default(),
                         call_id,
@@ -1216,15 +1240,9 @@ impl DispatchEnv {
             let empty_inv = HarnessInventory::default();
             let inv = self.inventories.get(&route.harness).unwrap_or(&empty_inv);
             if let Err(e) = adapter.apply_capabilities(&self.capabilities, inv, &req, &mut spec) {
-                return TargetRunResult {
-                    metrics: Default::default(),
-                    call_id,
-                    failed: true,
-                    raw_body: e.clone(),
-                    formatted: e,
-                };
+                return TargetRunResult::error(call_id, e);
             }
-            if self.worktree {
+            if worktree {
                 spec.env_remove
                     .extend(["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"].map(String::from));
             }
@@ -1273,6 +1291,7 @@ impl DispatchEnv {
                     crate::debug_cli::save_meta(&call_id, metadata, adapter.response_key_env());
                     let error = crate::debug_cli::redact_str(&e, &self.secrets);
                     return TargetRunResult {
+                        receipt: None,
                         formatted: format!("[id={call_id} | status=failed]\n{error}"),
                         metrics: Default::default(),
                         call_id,
@@ -1289,7 +1308,7 @@ impl DispatchEnv {
             if let Some(wt) = &wt_summary {
                 delivery_state = wt.delivery.state;
             }
-            let direct_diff = if wt_summary.is_none() && self.mode != WorkMode::Plan {
+            let direct_diff = if wt_summary.is_none() && work_mode != WorkMode::Plan {
                 git_diff_stat(&exec_cwd)
             } else {
                 None
@@ -1443,10 +1462,18 @@ impl DispatchEnv {
             }
             out.push('\n');
             out.push_str(&budgeted_body);
-            if let Some(err) = validation_error {
+            if let Some(err) = &validation_error {
                 out.push_str(&format!("\n{err}"));
             }
 
+            let stat = wt_summary
+                .as_ref()
+                .map(|wt| wt.diff_stat.as_str())
+                .or(direct_diff.as_deref())
+                .unwrap_or("");
+            let diff_stat =
+                crate::debug_cli::redact_str(&stat[..stat.floor_char_boundary(256)], &self.secrets)
+                    .into_owned();
             if let Some(wt) = wt_summary {
                 if !wt.delivery.out_of_scope_files.is_empty() {
                     out.push_str(&format!(
@@ -1501,6 +1528,12 @@ impl DispatchEnv {
             }
 
             TargetRunResult {
+                receipt: Some(TargetReceipt {
+                    execution: execution_state,
+                    delivery: delivery_state,
+                    diff_stat,
+                    validation_failed: validation_error.is_some(),
+                }),
                 metrics,
                 call_id,
                 failed,
@@ -1513,12 +1546,20 @@ impl DispatchEnv {
         result.raw_body =
             crate::debug_cli::redact_str(&result.raw_body, &self.secrets).into_owned();
         let tracker = state.tracker.as_mut().expect("dispatch tracker");
+        let cancelled = registered
+            .as_ref()
+            .is_some_and(|handle| handle.cancel.load(Ordering::Acquire))
+            || crate::sandbox::is_cancelled(&self.cancel);
+        if cancelled {
+            result.failed = true;
+            if let Some(receipt) = &mut result.receipt {
+                receipt.execution = "cancelled";
+                tracker.data["state"] = "cancelled".into();
+                tracker.data["execution_state"] = "cancelled".into();
+            }
+        }
         if tracker.data["state"] == "running" {
-            tracker.data["state"] = if registered
-                .as_ref()
-                .is_some_and(|h| h.cancel.load(Ordering::Acquire))
-                || crate::sandbox::is_cancelled(&self.cancel)
-            {
+            tracker.data["state"] = if cancelled {
                 "cancelled"
             } else if result.raw_body.starts_with("[status=timeout]") {
                 "timeout"
@@ -1545,8 +1586,6 @@ impl DispatchEnv {
         }
         if let Some(handle) = registered {
             let sink = handle.events.as_ref().expect("registered journal");
-            let cancelled =
-                handle.cancel.load(Ordering::Acquire) || crate::sandbox::is_cancelled(&self.cancel);
             let status = if cancelled {
                 RunStatus::Cancelled
             } else if result.failed {
@@ -1607,6 +1646,9 @@ fn run_turns(
     let handle = prep.handle.clone();
     let original_task = crate::stream::truncate_chars(&prep.req.prompt, 4096).to_owned();
     loop {
+        if crate::sandbox::is_cancelled(&dispatch_cancel) || handle.cancel.load(Ordering::Acquire) {
+            return Err("cancelled before worker launch".into());
+        }
         let app_outcome =
             if prep.adapter.id() == "codex" && handle.steering_mode() == Steering::Live {
                 codex_app_server::run(
@@ -1842,6 +1884,8 @@ fn parse_targets(
                 .iter()
                 .map(|t| {
                     Ok(DispatchTarget {
+                        mode: None,
+                        worktree: None,
                         policy: Some(DeliveryPolicy::parse(t, base, cwd, worktree)?),
                         validations: Vec::new(),
                         harness: t
@@ -1862,6 +1906,8 @@ fn parse_targets(
         }
     }
     Ok(vec![DispatchTarget {
+        mode: None,
+        worktree: None,
         policy: None,
         validations: Vec::new(),
         harness: args

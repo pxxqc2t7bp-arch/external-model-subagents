@@ -118,7 +118,7 @@
           "type": "string"
         },
         "swarm": {
-          "description": "Structured multi-agent collaboration: {type: 'panel'|'pipeline'|'debate', agents/stages/proposer+challenger+judge, consensus_threshold, rounds}.",
+          "description": "Structured multi-agent collaboration: {type: 'panel'|'pipeline'|'debate'|'dag', agents/stages/proposer+challenger+judge/nodes, consensus_threshold, rounds}.",
           "type": "object"
         },
         "targets": {
