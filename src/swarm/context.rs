@@ -73,7 +73,7 @@ impl SwarmContext {
             .get(stage)
             .cloned()
             .ok_or_else(|| format!("no handoff recorded for swarm stage '{stage}'"))?;
-        read_handoff(&call_id, max_bytes)
+        read_handoff(&call_id, max_bytes, false)
     }
 
     /// Expand known placeholders once, leaving unknown ones verbatim.

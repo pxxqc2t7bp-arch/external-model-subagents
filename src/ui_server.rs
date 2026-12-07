@@ -175,19 +175,25 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
         } else if key.eq_ignore_ascii_case("Transfer-Encoding") {
             return Err(bad("Transfer-Encoding not supported"));
         } else if key.eq_ignore_ascii_case("Host") {
-            host = Some(value);
-        } else if key.eq_ignore_ascii_case("Origin") {
-            origin = Some(value);
+            if host.replace(value).is_some() {
+                return Err((403, "duplicate Host".into()));
+            }
+        } else if key.eq_ignore_ascii_case("Origin") && origin.replace(value).is_some() {
+            return Err((403, "duplicate Origin".into()));
         }
     }
-    let local_host =
-        host.is_none_or(|h| matches!(h.split(':').next(), Some("127.0.0.1" | "localhost")));
+    let local_host = host.is_none_or(|h| {
+        let (name, port) = h
+            .split_once(':')
+            .map_or((h, None), |(name, port)| (name, Some(port)));
+        matches!(name, "127.0.0.1" | "localhost") && port.is_none_or(|p| p.parse::<u16>().is_ok())
+    });
     let allowed_origin = |orig: &str| {
         orig.starts_with("plugin://")
             || orig.starts_with("vscode-webview://")
             || (host.is_some() && orig.strip_prefix("http://") == host)
     };
-    if !local_host || (method == "POST" && origin.is_some_and(|orig| !allowed_origin(orig))) {
+    if !local_host || origin.is_some_and(|orig| !allowed_origin(orig)) {
         return Err((403, "local requests only".into()));
     }
     let length = length.unwrap_or(0);
@@ -226,14 +232,34 @@ fn route(method: &str, target: &str, body: &[u8]) -> Response {
         return Err(bad("invalid call_id"));
     }
     let value = match (method, action) {
+        ("GET", "diff") => {
+            let file_error = |err: io::Error| {
+                (
+                    if err.kind() == io::ErrorKind::NotFound {
+                        404
+                    } else {
+                        500
+                    },
+                    err.to_string(),
+                )
+            };
+            let dir = stream::artifact_dir().map_err(file_error)?;
+            let manifest = stream::patch_summary(&dir.join(format!("{id}.patch.json")))
+                .map_err(file_error)?
+                .ok_or_else(missing)?;
+            let path = dir.join(format!("{id}.patch"));
+            let (text, truncated) =
+                stream::patch_preview(&path, stream::DIFF_LIMIT).map_err(file_error)?;
+            object!("ok":true,"manifest":manifest,"patch_path":path.to_string_lossy().as_ref(),"diff":text,"truncated":truncated)
+        }
         ("GET", "events") => poll(id, query)?,
         ("GET", "artifact") => {
-            object!("ok":true, "text":stream::read_handoff(id, 256 * 1024).map_err(|reason| (404, reason))?)
+            object!("ok":true, "text":stream::read_handoff(id, 256 * 1024,false).map_err(|reason| (404, reason))?)
         }
         ("POST", "steer" | "cancel") => {
             let mut req = object!("call_id":id,"op":action);
             if action == "steer" {
-                let mut input: Value = serde_json::from_slice(body).map_err(bad)?;
+                let mut input: Value = crate::protocol::read_json(body).map_err(bad)?;
                 req["text"] = input
                     .get_mut("text")
                     .ok_or_else(|| bad("missing text"))?

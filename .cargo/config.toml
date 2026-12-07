@@ -7,4 +7,7 @@ rustflags = [
     "-Cllvm-args=-homogeneous-prolog-epilog",
     "-Cllvm-args=-emit-dwarf-unwind=no-compact-unwind",
     "-Cllvm-args=-emit-compact-unwind-non-canonical",
+    "-Cllvm-args=-ir-outliner",
+    "-Cllvm-args=-enable-linkonceodr-outlining",
+    "-Clink-arg=-Wl,-Oz,-fixup_chains,-no_function_starts",
 ]

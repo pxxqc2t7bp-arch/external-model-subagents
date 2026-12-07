@@ -1,6 +1,9 @@
 //! Process-group supervisor (total + idle timeout, cancellation, stderr drain, concurrency cap)
 //! and dirty-aware isolated Git worktree manager.
 
+use crate::delivery::{
+    DeliveryPolicy, DeliveryReport, DeliveryState, ScopeMode, Sha256, TrustedVerifier,
+};
 use crate::stream::{
     artifact_dir, open_artifact_writer, read_bounded_line, TailBuffer, MAX_LINE_BYTES,
 };
@@ -261,20 +264,21 @@ struct WriteReceipt {
     notify: Box<dyn FnOnce(bool)>,
 }
 
+#[cfg(unix)]
+fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
+    let fd = pipe.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 impl StdinHandle {
     fn new(pipe: Option<ChildStdin>) -> Result<Self, String> {
         #[cfg(unix)]
         if let Some(stdin) = &pipe {
-            let fd = stdin.as_raw_fd();
-            // SAFETY: fd is borrowed from a live ChildStdin for both calls.
-            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
-            {
-                return Err(format!(
-                    "setting live stdin nonblocking: {}",
-                    io::Error::last_os_error()
-                ));
-            }
+            nonblocking(stdin).map_err(|err| format!("setting live stdin nonblocking: {err}"))?;
         }
         Ok(Self {
             pipe,
@@ -739,6 +743,7 @@ pub struct WorktreeSession {
 }
 
 pub struct WorktreeSummary {
+    pub delivery: DeliveryReport,
     pub diff_stat: String,
     pub patch_path: Option<PathBuf>,
     pub export_error: Option<String>,
@@ -746,21 +751,17 @@ pub struct WorktreeSummary {
     pub skipped_untracked: usize,
 }
 
+pub(crate) fn repository_root(cwd: &Path) -> Result<PathBuf, String> {
+    let bytes = run_git_bytes(cwd, &["rev-parse", "--show-toplevel"])?;
+    let root = sys::bytes_to_path_buf(bytes.strip_suffix(b"\n").unwrap_or(&bytes));
+    fs::canonicalize(root).map_err(|err| err.to_string())
+}
+
 impl WorktreeSession {
     pub fn create(cwd: &Path, call_id: &str, cancel: &AtomicBool) -> Result<Self, String> {
         let canon_cwd = fs::canonicalize(cwd)
             .map_err(|e| format!("failed to canonicalize cwd {}: {e}", cwd.display()))?;
-        let mut root_bytes = run_git_bytes(&canon_cwd, &["rev-parse", "--show-toplevel"])?;
-        while matches!(root_bytes.last(), Some(b'\n' | b'\r')) {
-            root_bytes.pop();
-        }
-        let raw_root = sys::bytes_to_path_buf(&root_bytes);
-        let repo_root = fs::canonicalize(&raw_root).map_err(|e| {
-            format!(
-                "failed to canonicalize git repository root {}: {e}",
-                raw_root.display()
-            )
-        })?;
+        let repo_root = repository_root(&canon_cwd)?;
         let rel_sub = canon_cwd
             .strip_prefix(&repo_root)
             .map_err(|_| {
@@ -929,28 +930,113 @@ impl WorktreeSession {
 
     /// Export lossless binary/commit-aware unified diff patch vs original baseline tree in O(1) RAM.
     /// If staging, diffing, or writing the patch fails, preserves `wt_root` on disk so zero work is lost.
-    pub fn finalize(mut self) -> WorktreeSummary {
-        let export_res = (|| -> Result<(String, Option<PathBuf>), String> {
-            run_git(&self.wt_root, &["add", "-A"])?;
+    pub fn finalize(self, policy: Option<&DeliveryPolicy>, cancel: &AtomicBool) -> WorktreeSummary {
+        self.finalize_until(policy, &|| is_cancelled(cancel))
+    }
+
+    pub(crate) fn finalize_until(
+        mut self,
+        policy: Option<&DeliveryPolicy>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> WorktreeSummary {
+        let mut delivery = DeliveryReport {
+            verify_status: "skipped",
+            ..Default::default()
+        };
+        let export_res = (|| -> Result<(String, PathBuf), String> {
+            let stage = || {
+                run_git(&self.wt_root, &["add", "-A"])?;
+                run_git(&self.wt_root, &["write-tree"]).map(|oid| oid.trim_end().to_owned())
+            };
+            let tree = stage()?;
+            match run_git_bytes_capped(
+                &self.wt_root,
+                &[
+                    "diff",
+                    "--cached",
+                    "--name-status",
+                    "--no-relative",
+                    "--no-ext-diff",
+                    "--no-renames",
+                    "--ignore-submodules=none",
+                    "-z",
+                    &self.baseline_tree,
+                    "--",
+                ],
+                64 * 1024,
+            ) {
+                Ok((names, _, truncated)) => delivery.inventory(&names, truncated, policy),
+                Err(err) => {
+                    eprintln!("file inventory: {err}");
+                    delivery.state = DeliveryState::Inconclusive;
+                }
+            }
+            let verifier = policy.and_then(|p| p.verifier.as_ref());
+            if let Some(verifier) = verifier.filter(|_| {
+                policy.is_some_and(|p| p.scope_mode == ScopeMode::Warn)
+                    || delivery.out_of_scope_files.is_empty()
+            }) {
+                run_verifier(verifier, &self.wt_root, cancelled, &mut delivery);
+                match stage() {
+                    Ok(after) if after == tree => (),
+                    other => {
+                        match other {
+                            Ok(_) => delivery.verifier_mutated_tree = true,
+                            Err(err) => {
+                                delivery.verify_status = "tree_check_failed";
+                                eprintln!("{err}");
+                            }
+                        }
+                        delivery.state = DeliveryState::Inconclusive;
+                        if let Err(err) = run_git(&self.wt_root, &["read-tree", "--reset", &tree]) {
+                            eprintln!("restore worker index: {err}");
+                        }
+                    }
+                }
+            }
             let stat = run_git_capped(
                 &self.wt_root,
                 &[
                     "diff",
                     "--no-color",
-                    "--cached",
-                    "--stat",
+                    "--shortstat",
+                    "--no-relative",
+                    "--no-renames",
+                    "--ignore-submodules=none",
                     "--no-ext-diff",
                     &self.baseline_tree,
+                    &tree,
+                    "--",
                 ],
                 64 * 1024,
-            )?
-            .trim()
-            .to_string();
-            let patch_path = stream_git_diff_to_artifact(
+            )
+            .map_or_else(
+                |err| {
+                    delivery.state = DeliveryState::Inconclusive;
+                    format!("stat unavailable: {err}")
+                },
+                |stat| stat.trim().to_owned(),
+            );
+            let (patch_path, sha) = stream_git_diff_to_artifact(
                 &self.wt_root,
                 &self.baseline_tree,
+                &tree,
                 &format!("{}.patch", self.call_id),
             )?;
+            if policy.is_some() && cancelled() {
+                delivery.state = DeliveryState::Inconclusive;
+            }
+            crate::delivery::PatchManifest {
+                call_id: &self.call_id,
+                repo_root: &self.repo_root,
+                baseline_tree: &self.baseline_tree,
+                result_tree: &tree,
+                patch_sha256: &sha,
+                diff_stat: &stat,
+                report: &delivery,
+                verifier,
+            }
+            .write()?;
             Ok((stat, patch_path))
         })();
 
@@ -959,20 +1045,25 @@ impl WorktreeSession {
             Ok((diff_stat, patch_path)) => {
                 cleanup_worktree(&self.repo_root, &self.wt_root);
                 WorktreeSummary {
+                    delivery,
                     diff_stat,
-                    patch_path,
+                    patch_path: Some(patch_path),
                     export_error: None,
                     preserved_worktree: None,
                     skipped_untracked: self.skipped_untracked,
                 }
             }
-            Err(err) => WorktreeSummary {
-                diff_stat: String::new(),
-                patch_path: None,
-                export_error: Some(err),
-                preserved_worktree: Some(self.wt_root.clone()),
-                skipped_untracked: self.skipped_untracked,
-            },
+            Err(err) => {
+                delivery.state = DeliveryState::Inconclusive;
+                WorktreeSummary {
+                    delivery,
+                    diff_stat: String::new(),
+                    patch_path: None,
+                    export_error: Some(err),
+                    preserved_worktree: Some(self.wt_root.clone()),
+                    skipped_untracked: self.skipped_untracked,
+                }
+            }
         }
     }
 }
@@ -983,6 +1074,167 @@ impl Drop for WorktreeSession {
             cleanup_worktree(&self.repo_root, &self.wt_root);
             self.cleaned = true;
         }
+    }
+}
+
+fn read_verifier_pipe(pipe: &mut io::PipeReader, buffer: &mut [u8]) -> io::Result<usize> {
+    #[cfg(windows)]
+    {
+        use std::{ffi::c_void, os::windows::io::AsRawHandle, ptr::null_mut};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn PeekNamedPipe(
+                handle: *mut c_void,
+                buffer: *mut c_void,
+                size: u32,
+                read: *mut u32,
+                available: *mut u32,
+                remaining: *mut u32,
+            ) -> i32;
+        }
+        let mut available = 0;
+        if unsafe {
+            PeekNamedPipe(
+                pipe.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                &mut available,
+                null_mut(),
+            )
+        } == 0
+        {
+            let err = io::Error::last_os_error();
+            return if err.kind() == io::ErrorKind::BrokenPipe {
+                Ok(0)
+            } else {
+                Err(err)
+            };
+        }
+        if available == 0 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+    }
+    pipe.read(buffer)
+}
+
+fn run_verifier(
+    profile: &TrustedVerifier,
+    cwd: &Path,
+    cancelled: &dyn Fn() -> bool,
+    report: &mut DeliveryReport,
+) {
+    let start = Instant::now();
+    let deadline = start + profile.timeout;
+    let mut secrets = crate::debug_cli::collect_secret_values([]);
+    secrets.extend(
+        profile
+            .env
+            .iter()
+            .filter(|(key, value)| crate::debug_cli::secret_key(key) && !value.is_empty())
+            .map(|(_, value)| value.clone()),
+    );
+    secrets.sort_unstable_by_key(|secret| std::cmp::Reverse(secret.len()));
+    let capacity = STDERR_CAP + secrets.first().map_or(0, String::len);
+    let (mut output, mut truncated) = (Vec::new(), false);
+    let result = (|| -> Result<(&'static str, Option<i32>), String> {
+        let _permit = permit_until(cancelled, Some(deadline))?;
+        let mut cmd = child_command(&profile.argv[0]).map_err(|err| err.to_string())?;
+        let (mut reader, writer) = io::pipe().map_err(|err| err.to_string())?;
+        #[cfg(unix)]
+        nonblocking(&reader).map_err(|err| err.to_string())?;
+        cmd.args(&profile.argv[1..])
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(writer.try_clone().map_err(|err| err.to_string())?)
+            .stderr(writer);
+        for (key, value) in &profile.env {
+            if !host_only(key.as_ref()) && !key.eq_ignore_ascii_case("EXT_MODELS_NESTED_DEPTH") {
+                cmd.env(key, value);
+            }
+        }
+        cmd.env_remove("GIT_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_WORK_TREE");
+        sys::configure_group(&mut cmd);
+        let mut owner = ReapChild(cmd.spawn().map_err(|err| err.to_string())?);
+        drop(cmd);
+        let pid = owner.0.id();
+        let mut chunk = [0; STDERR_CAP];
+        let status = loop {
+            if cancelled() {
+                break Ok(("cancelled", None));
+            }
+            if Instant::now() >= deadline {
+                break Ok(("timeout", None));
+            }
+            let exit = match owner.0.try_wait() {
+                Ok(exit) => exit,
+                Err(err) => break Err(err.to_string()),
+            };
+            match read_verifier_pipe(&mut reader, &mut chunk) {
+                Ok(0) => {
+                    if let Some(exit) = exit {
+                        break Ok((
+                            if exit.success() { "passed" } else { "failed" },
+                            exit.code(),
+                        ));
+                    }
+                }
+                Ok(size) => {
+                    let discard = (output.len() + size).saturating_sub(capacity);
+                    truncated |= discard != 0;
+                    output.drain(..discard);
+                    output.extend_from_slice(&chunk[..size]);
+                    continue;
+                }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    if let Some(exit) = exit {
+                        break Ok(("output_still_open", exit.code()));
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => break Err(err.to_string()),
+            }
+            thread::sleep(Duration::from_millis(15));
+        };
+        sys::kill_group(pid);
+        owner.0.wait().map_err(|err| err.to_string())?;
+        status
+    })();
+    let (status, code) = match result {
+        Ok(status) => status,
+        Err(err) => {
+            output.extend_from_slice(err.as_bytes());
+            (
+                if cancelled() {
+                    "cancelled"
+                } else if Instant::now() >= deadline {
+                    "timeout"
+                } else {
+                    "error"
+                },
+                None,
+            )
+        }
+    };
+    report.verify_exit_code = code;
+    report.verify_duration_ms = Some(start.elapsed().as_millis() as u64);
+    report.verify_status = status;
+    let text = String::from_utf8_lossy(&output);
+    let text = crate::debug_cli::redact_str(&text, &secrets);
+    let partial = if truncated { capacity - STDERR_CAP } else { 0 };
+    let start = text
+        .len()
+        .saturating_sub(STDERR_CAP)
+        .max(partial.min(text.len()));
+    report.verify_output_tail = text[text.ceil_char_boundary(start)..].into();
+    match status {
+        "passed" => (),
+        "failed" if report.state != DeliveryState::Inconclusive => {
+            report.state = DeliveryState::Rejected
+        }
+        _ => report.state = DeliveryState::Inconclusive,
     }
 }
 
@@ -1051,15 +1303,8 @@ fn snapshot_tracked_without_touching_index(
 }
 
 fn run_git_with_index(cwd: &Path, index_file: &Path, args: &[&str]) -> Result<String, String> {
-    let out = child_command("git")
-        .map_err(|e| e.to_string())?
-        .args(["-c", "core.hooksPath=/dev/null"])
-        .args(args)
-        .current_dir(cwd)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
+    let out = git_command(cwd, args)?
         .env("GIT_INDEX_FILE", index_file)
-        .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("git {:?} failed to start: {e}", args))?;
     if out.status.success() {
@@ -1091,112 +1336,73 @@ pub fn git_diff_stat(cwd: &Path) -> Option<String> {
     }
 }
 
+fn git_command(cwd: &Path, args: &[&str]) -> Result<Command, String> {
+    let mut command = child_command("git").map_err(|err| err.to_string())?;
+    command
+        .args(["-c", "core.hooksPath=/dev/null"])
+        .args(args)
+        .current_dir(cwd)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .stdin(Stdio::null());
+    Ok(command)
+}
+
 fn stream_git_diff_to_artifact(
     cwd: &Path,
     baseline_tree: &str,
+    result_tree: &str,
     filename: &str,
-) -> Result<Option<PathBuf>, String> {
-    let mut owner = ReapChild(
-        child_command("git")
-            .map_err(|e| e.to_string())?
-            .args(["-c", "core.hooksPath=/dev/null"])
-            .args([
+) -> Result<(PathBuf, String), String> {
+    let (path, mut file) = open_artifact_writer(filename)?;
+    let result = (|| -> io::Result<String> {
+        let mut command = git_command(
+            cwd,
+            &[
                 "diff",
                 "--no-color",
-                "--cached",
                 "--binary",
                 "--full-index",
+                "--no-relative",
                 "--src-prefix=a/",
                 "--dst-prefix=b/",
                 "--no-renames",
                 "--no-ext-diff",
                 "--no-textconv",
+                "--ignore-submodules=none",
                 baseline_tree,
-            ])
-            .current_dir(cwd)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("git diff failed to start: {e}"))?,
-    );
-    let child = &mut owner.0;
-
-    let stderr_pipe = child.stderr.take().ok_or("missing git diff stderr")?;
-    let err_handle = thread::Builder::new()
-        .name("ext-git-err".into())
-        .stack_size(128 * 1024)
-        .spawn(move || {
-            let mut err_buf = Vec::with_capacity(1024);
-            let _ = stderr_pipe.take(4096).read_to_end(&mut err_buf);
-            String::from_utf8_lossy(&err_buf).trim().to_string()
-        })
-        .map_err(|e| format!("git stderr thread failed: {e}"))?;
-
-    let mut stdout_pipe = child.stdout.take().ok_or("missing git diff stdout")?;
-    let mut chunk = [0u8; 8192];
-    let mut out_file: Option<(PathBuf, fs::File)> = None;
-    let mut stream_err: Option<String> = None;
-
-    loop {
-        match stdout_pipe.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                if out_file.is_none() {
-                    match open_artifact_writer(filename) {
-                        Ok(pair) => out_file = Some(pair),
-                        Err(e) => {
-                            stream_err = Some(e);
-                            let _ = child.kill();
-                            break;
-                        }
-                    }
-                }
-                if let Some((ref path, ref mut f)) = out_file {
-                    if let Err(e) = f.write_all(&chunk[..n]) {
-                        stream_err =
-                            Some(format!("failed to write artifact {}: {e}", path.display()));
-                        let _ = child.kill();
-                        break;
-                    }
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => {
-                stream_err = Some(format!("failed reading git diff stdout: {e}"));
-                let _ = child.kill();
+                result_tree,
+                "--",
+            ],
+        )
+        .map_err(io::Error::other)?;
+        let mut child = ReapChild(command.stdout(Stdio::piped()).spawn()?);
+        let mut pipe = child.0.stdout.take().expect("piped stdout");
+        let mut sha = Sha256::new();
+        let mut bytes = [0; 8192];
+        loop {
+            let size = pipe.read(&mut bytes)?;
+            if size == 0 {
                 break;
             }
+            file.write_all(&bytes[..size])?;
+            sha.update(&bytes[..size]);
         }
-    }
-    drop(stdout_pipe);
-
-    let status = child
-        .wait()
-        .map_err(|e| format!("git diff wait failed: {e}"))?;
-    let stderr_msg = err_handle.join().unwrap_or_default();
-
-    if let Some(err) = stream_err {
-        if let Some((ref p, _)) = out_file {
-            let _ = fs::remove_file(p);
+        let status = child.0.wait()?;
+        if !status.success() {
+            return Err(io::Error::other(format!("git diff exited {status}")));
         }
-        return Err(err);
-    }
-    if !status.success() {
-        if let Some((ref p, _)) = out_file {
-            let _ = fs::remove_file(p);
+        file.flush()?;
+        Ok(sha.finish())
+    })();
+    match result {
+        Ok(sha) => Ok((path, sha)),
+        Err(err) => {
+            drop(file);
+            let _ = fs::remove_file(path);
+            Err(err.to_string())
         }
-        return Err(format!("git diff exited {status}: {stderr_msg}"));
-    }
-    if let Some((path, mut f)) = out_file {
-        f.flush()
-            .map_err(|e| format!("failed to flush artifact {}: {e}", path.display()))?;
-        Ok(Some(path))
-    } else {
-        Ok(None)
     }
 }
 
@@ -1211,37 +1417,18 @@ fn run_git_bytes_capped(
     max_bytes: usize,
 ) -> Result<(Vec<u8>, usize, bool), String> {
     let mut owner = ReapChild(
-        child_command("git")
-            .map_err(|e| e.to_string())?
-            .args(["-c", "core.hooksPath=/dev/null"])
-            .args(args)
-            .current_dir(cwd)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .stdin(Stdio::null())
+        git_command(cwd, args)?
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("git {:?} failed to start: {e}", args))?,
+            .map_err(|err| err.to_string())?,
     );
     let child = &mut owner.0;
-
-    let stderr_pipe = child.stderr.take().ok_or("missing git stderr")?;
-    let err_handle = thread::Builder::new()
-        .name("ext-git-err".into())
-        .stack_size(128 * 1024)
-        .spawn(move || {
-            let mut err_buf = Vec::with_capacity(1024);
-            let _ = stderr_pipe.take(4096).read_to_end(&mut err_buf);
-            String::from_utf8_lossy(&err_buf).trim().to_string()
-        })
-        .map_err(|e| format!("git stderr thread failed: {e}"))?;
-
     let stdout_pipe = child.stdout.take().ok_or("missing git stdout")?;
     let mut buf = Vec::with_capacity(max_bytes.min(8192));
     let mut limited = stdout_pipe.take((max_bytes as u64).saturating_add(1));
-    let _ = limited.read_to_end(&mut buf);
+    limited
+        .read_to_end(&mut buf)
+        .map_err(|err| err.to_string())?;
     let was_capped = buf.len() > max_bytes;
     let mut drained_nuls = 0usize;
     if was_capped {
@@ -1253,7 +1440,8 @@ fn run_git_bytes_capped(
     // Drain any remainder in O(1) memory (counting NUL terminators) so git doesn't SIGPIPE.
     let mut rest = limited.into_inner();
     let mut sink = [0u8; 4096];
-    while let Ok(n) = rest.read(&mut sink) {
+    loop {
+        let n = rest.read(&mut sink).map_err(|err| err.to_string())?;
         if n == 0 {
             break;
         }
@@ -1264,24 +1452,15 @@ fn run_git_bytes_capped(
     let status = child
         .wait()
         .map_err(|e| format!("git {:?} wait failed: {e}", args))?;
-    let stderr_msg = err_handle.join().unwrap_or_default();
     if status.success() {
         Ok((buf, drained_nuls, was_capped))
     } else {
-        Err(format!("git {:?} exited {status}: {stderr_msg}", args))
+        Err(format!("git {:?} exited {status}", args))
     }
 }
 
 fn run_git_bytes(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = child_command("git")
-        .map_err(|e| e.to_string())?
-        .args(["-c", "core.hooksPath=/dev/null"])
-        .args(args)
-        .current_dir(cwd)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .stdin(Stdio::null())
+    let out = git_command(cwd, args)?
         .output()
         .map_err(|e| format!("git {:?} failed to start: {e}", args))?;
     if out.status.success() {

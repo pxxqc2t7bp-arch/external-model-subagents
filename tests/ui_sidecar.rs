@@ -72,6 +72,9 @@ fn sidecar_ui_routes_events_and_cross_process_controls() {
         transport: "cli".into(),
     });
     disk_journal.append(&AgentEvent::Status {
+        execution_state: "completed".into(),
+        delivery_state: Default::default(),
+        has_patch: false,
         state: "completed".into(),
         duration_ms: 420,
     });

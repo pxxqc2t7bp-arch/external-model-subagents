@@ -71,38 +71,53 @@ fn config() -> Option<&'static Config> {
 
 /// Fields are evaluated only for enabled events. Records over 8 KiB are rejected on stderr.
 pub fn event(level: &str, event: &str, fields: impl FnOnce() -> Value) {
-    let Some(config) = config() else { return };
+    if let Some(config) = enabled(level) {
+        append(config, level, event, &fields());
+    }
+}
+
+#[inline(never)]
+fn enabled(level: &str) -> Option<&'static Config> {
+    let config = config()?;
     let Some(priority) = rank(level) else {
         eprintln!("observability: invalid event level {level:?}");
-        return;
+        return None;
     };
-    if priority > config.level {
-        return;
-    }
-    let append = || -> Result<(), Box<dyn std::error::Error>> {
-        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
-        let mut buffer = Cursor::new([0u8; 8192]);
-        if config.json {
-            write!(
-                buffer,
-                "{{\"timestamp_ms\":{timestamp},\"level\":\"{level}\",\"event\":"
-            )?;
-        } else {
-            write!(buffer, "{timestamp} {level} ")?;
-        }
-        serde_json::to_writer(&mut buffer, event)?;
-        buffer.write_all(if config.json { b",\"fields\":" } else { b" " })?;
-        crate::protocol::write_json(&mut buffer, &fields())?;
-        buffer.write_all(if config.json { b"}\n" } else { b"\n" })?;
-        let length = buffer.position() as usize;
-        config
-            .file
-            .lock()
-            .map_err(|_| "log file lock poisoned")?
-            .write_all(&buffer.get_ref()[..length])?;
-        Ok(())
-    };
-    if let Err(err) = append() {
+    (priority <= config.level).then_some(config)
+}
+
+fn append(config: &Config, level: &str, event: &str, fields: &Value) {
+    if let Err(err) = write_record(config, level, event, fields) {
         eprintln!("observability append: {err}");
     }
+}
+
+#[inline(never)]
+fn write_record(
+    config: &Config,
+    level: &str,
+    event: &str,
+    fields: &Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+    let mut buffer = Cursor::new([0u8; 8192]);
+    if config.json {
+        write!(
+            buffer,
+            "{{\"timestamp_ms\":{timestamp},\"level\":\"{level}\",\"event\":"
+        )?;
+    } else {
+        write!(buffer, "{timestamp} {level} ")?;
+    }
+    serde_json::to_writer(&mut buffer, event)?;
+    buffer.write_all(if config.json { b",\"fields\":" } else { b" " })?;
+    crate::protocol::write_json(&mut buffer, fields)?;
+    buffer.write_all(if config.json { b"}\n" } else { b"\n" })?;
+    let length = buffer.position() as usize;
+    config
+        .file
+        .lock()
+        .map_err(|_| "log file lock poisoned")?
+        .write_all(&buffer.get_ref()[..length])?;
+    Ok(())
 }

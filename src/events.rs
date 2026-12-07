@@ -112,6 +112,9 @@ pub enum AgentEvent {
         text: String,
     },
     Status {
+        execution_state: String,
+        delivery_state: crate::delivery::DeliveryState,
+        has_patch: bool,
         state: String,
         duration_ms: u64,
     },
@@ -165,8 +168,14 @@ impl AgentEvent {
                 object!("type": "turn", "turn": *turn, "state": field(state))
             }
             Self::Log { text } => object!("type": "log", "text": field(text)),
-            Self::Status { state, duration_ms } => {
-                object!("type": "status", "state": field(state), "duration_ms": *duration_ms)
+            Self::Status {
+                state,
+                duration_ms,
+                execution_state,
+                delivery_state,
+                has_patch,
+            } => {
+                object!("type": "status", "state": field(state), "execution_state": execution_state.as_str(),"delivery_state":delivery_state.label(),"has_patch":*has_patch, "duration_ms": *duration_ms)
             }
         };
         v["seq"] = seq.into();
@@ -212,7 +221,7 @@ pub fn read_disk_summary(path: &Path) -> Option<DiskRunSummary> {
         .take((LINE_LIMIT + 1) as u64)
         .read_until(b'\n', &mut bytes)
         .ok()?;
-    let first: Value = serde_json::from_slice(&bytes).ok()?;
+    let first: Value = crate::protocol::read_json(&bytes).ok()?;
     if first["type"] != "started" {
         return None;
     }
@@ -237,7 +246,7 @@ pub fn read_disk_summary(path: &Path) -> Option<DiskRunSummary> {
     bytes.clear();
     reader.take(tail).read_to_end(&mut bytes).ok()?;
     for line in bytes.split(|&byte| byte == b'\n') {
-        let Ok(event) = serde_json::from_slice::<Value>(line) else {
+        let Ok(event) = crate::protocol::read_json(line) else {
             continue;
         };
         let (Some(kind), Some(seq)) = (event["type"].as_str(), event["seq"].as_u64()) else {
@@ -278,7 +287,7 @@ pub fn follow_events(
             .take(limit as u64)
             .read_until(b'\n', &mut line)?;
         if line.last() == Some(&b'\n') {
-            let event: Value = serde_json::from_slice(&line)?;
+            let event: Value = crate::protocol::read_json(&line)?;
             visit(&event)?;
             if event["type"] == "status" && event["state"] != "running" {
                 return Ok(());

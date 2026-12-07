@@ -214,6 +214,9 @@ fn cmd_run(args: &[String]) -> i32 {
             "--caps" | "--capabilities" => "capabilities",
             "--mcp" => "mcps",
             "--file" => "context_files",
+            "--scope-mode" => "scope_mode",
+            "--verify-profile" => "verify_profile",
+            "--allowed-paths" => "allowed_paths",
             "--handoff" => "handoff_from",
             "--review" => "review_base",
             "--session" | "--resume" => "session_id",
@@ -222,8 +225,10 @@ fn cmd_run(args: &[String]) -> i32 {
             "--timeout-ms" => "timeout_ms",
             "--idle-timeout-ms" => "idle_timeout_ms",
             "--max-chars" => "max_chars",
-            "--keep-session" | "--worktree" | "-w" => {
-                let key = if flag == "--keep-session" {
+            "--keep-session" | "--worktree" | "-w" | "--handoff-include-patch" => {
+                let key = if flag == "--handoff-include-patch" {
+                    "handoff_include_patch"
+                } else if flag == "--keep-session" {
                     "keep_session"
                 } else {
                     "worktree"
@@ -269,7 +274,7 @@ fn cmd_run(args: &[String]) -> i32 {
                 };
                 obj.insert(key.into(), json!(n));
             }
-            "swarm" | "targets" => match json_argument(value) {
+            "swarm" | "targets" | "allowed_paths" => match json_argument(value) {
                 Ok(parsed) => {
                     obj.insert(key.into(), parsed);
                 }
@@ -358,6 +363,10 @@ fn print_help() {
            --targets <json|file>     Execute parallel targets\n  \
            --swarm <json|file>       Execute structured Swarm ('panel'|'pipeline'|'debate')\n  \
            --review <base|uncommitted>\n  \
+           --allowed-paths <json>    Worktree scope (literal repo-relative paths)\n  \
+           --scope-mode <mode>       enforce (default) or warn\n  \
+           --verify-profile <name>   Trusted worktree verifier\n  \
+           --handoff-include-patch   Attach patch content within handoff budget\n  \
            --handoff <call_id>       Zero-copy pipe previous call artifact\n  \
            --session <id|last>       Resume session\n  \
            --keep-session            Persist session on disk",

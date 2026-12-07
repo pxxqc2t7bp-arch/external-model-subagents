@@ -186,39 +186,134 @@ pub fn write_artifact(filename: &str, content: &str) -> Option<PathBuf> {
     write_artifact_bytes(filename, content.as_bytes()).ok()
 }
 
-/// Resolve a `handoff_from` call ID (e.g. `"c1234_1"`) to its saved Markdown artifact content.
-pub fn read_handoff(call_id: &str, max_bytes: usize) -> Result<String, String> {
-    if call_id.is_empty()
-        || call_id.len() > 128
-        || !call_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+pub(crate) const DIFF_LIMIT: usize = 256 * 1024;
+
+fn patch_file(path: &Path) -> io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("expected regular artifact"));
+    }
+    Ok(file)
+}
+
+pub(crate) fn patch_summary(path: &Path) -> io::Result<Option<serde_json::Value>> {
+    let file = match patch_file(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let mut bytes = Vec::new();
+    let mut input = io::BufReader::new(file.take(DIFF_LIMIT as u64 + 1));
+    input.read_until(b'\n', &mut bytes)?;
+    if bytes.ends_with(b",\n") {
+        bytes.truncate(bytes.len() - 2);
+        bytes.push(b'}');
+    } else {
+        input.read_to_end(&mut bytes)?;
+    }
+    if bytes.len() > DIFF_LIMIT {
+        return Err(io::Error::other("patch manifest exceeds preview limit"));
+    }
+    let mut summary: serde_json::Value = crate::protocol::read_json(&bytes)?;
+    if !summary["delivery_state"].is_string() {
+        return Err(io::Error::other("invalid patch manifest"));
+    }
+    if let Some(fields) = summary.as_object_mut() {
+        fields.remove("changed_files");
+        if let Some(files) = fields.remove("out_of_scope_files") {
+            if let Some(paths) = files.as_array() {
+                fields.insert("out_of_scope_count".into(), paths.len().into());
+                fields.insert(
+                    "out_of_scope_preview".into(),
+                    paths.iter().take(8).cloned().collect(),
+                );
+            }
+        }
+    }
+    Ok(Some(summary))
+}
+
+pub(crate) fn patch_preview(path: &Path, limit: usize) -> io::Result<(String, bool)> {
+    let mut bytes = Vec::new();
+    patch_file(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > limit;
+    if truncated {
+        bytes.truncate(limit);
+        trim_incomplete_utf8_tail(&mut bytes);
+    }
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    let truncated = truncated || text.len() > limit;
+    text.truncate(truncate_chars(&text, limit).len());
+    Ok((text, truncated))
+}
+
+pub fn read_handoff(
+    call_id: &str,
+    max_bytes: usize,
+    include_patch: bool,
+) -> Result<String, String> {
+    if !valid_call_id(call_id) {
         return Err(format!("invalid handoff_from id: '{call_id}'"));
     }
     let dir = artifact_dir().map_err(|e| e.to_string())?;
+    let mut text = String::new();
+    if let Some(summary) =
+        patch_summary(&dir.join(format!("{call_id}.patch.json"))).map_err(|e| e.to_string())?
+    {
+        let patch = dir.join(format!("{call_id}.patch"));
+        text = format!(
+            "[delivery_state={} | diff_stat={} | patch={}]\n",
+            summary["delivery_state"].as_str().expect("manifest state"),
+            summary["diff_stat"].as_str().unwrap_or(""),
+            patch.display()
+        );
+        if include_patch {
+            let (preview, truncated) = patch_preview(&patch, max_bytes.saturating_sub(text.len()))
+                .map_err(|e| e.to_string())?;
+            text.push_str(&preview);
+            if truncated {
+                text.push_str("\n[truncated patch]");
+            }
+            text.push('\n');
+        }
+    }
     let exact = dir.join(format!("{call_id}.md"));
-    let target = if exact.exists() {
-        exact
+    let mut target = None;
+    if exact.try_exists().map_err(|e| e.to_string())? {
+        target = Some(exact);
     } else {
         let prefix = format!("{call_id}-");
-        fs::read_dir(&dir)
-            .map_err(|e| e.to_string())?
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .find(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".md"))
-            })
-            .ok_or_else(|| {
-                format!(
-                    "handoff artifact not found for '{call_id}' in {}",
-                    dir.display()
-                )
-            })?
-    };
-    read_file_capped(&target, max_bytes)
+        for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|s| s.starts_with(&prefix) && s.ends_with(".md"))
+            {
+                target = Some(entry.path());
+                break;
+            }
+        }
+    }
+    if let Some(path) = target {
+        text.push_str(&read_file_capped(
+            &path,
+            max_bytes.saturating_sub(text.len()),
+        )?);
+    } else if text.is_empty() {
+        return Err(format!("handoff artifact not found for '{call_id}'"));
+    }
+    text.truncate(truncate_chars(&text, max_bytes).len());
+    Ok(text)
 }
 
 /// Read a local context file capped at `max_bytes` on a valid UTF-8 boundary without loading

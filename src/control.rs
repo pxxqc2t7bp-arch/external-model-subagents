@@ -97,7 +97,7 @@ mod platform {
                 "expected JSON line of at most 64 KiB",
             ));
         }
-        Ok(serde_json::from_slice(&line)?)
+        crate::protocol::read_json(&line)
     }
 
     fn write_json(stream: &UnixStream, value: &Value) -> io::Result<()> {

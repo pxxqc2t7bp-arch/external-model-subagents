@@ -53,6 +53,12 @@ pub(crate) fn redact_secret(value: &mut Value, secrets: &[String]) -> bool {
     }
 }
 
+pub(crate) fn secret_key(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    ["API_KEY", "_TOKEN", "_SECRET", "PASSWORD"]
+        .iter()
+        .any(|&tag| upper.contains(tag))
+}
 pub fn collect_secret_values<'a>(extra_env: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut secrets: Vec<_> = extra_env
         .into_iter()
@@ -61,11 +67,7 @@ pub fn collect_secret_values<'a>(extra_env: impl IntoIterator<Item = &'a str>) -
         .collect();
     for (name, value) in std::env::vars_os() {
         let name_str = name.to_string_lossy();
-        let upper = name_str.to_ascii_uppercase();
-        let is_secret_var = ["API_KEY", "_TOKEN", "_SECRET", "PASSWORD"]
-            .iter()
-            .any(|&tag| upper.contains(tag));
-        if is_secret_var {
+        if secret_key(&name_str) {
             if let Some(secret) = value.to_str().filter(|s| s.len() >= 8) {
                 secrets.push(secret.to_owned());
             }
@@ -130,6 +132,10 @@ pub fn run(command: &str, call_id: &str) -> (bool, String) {
                 "mcps",
                 "context_files",
                 "handoff_from",
+                "handoff_include_patch",
+                "verify_profile",
+                "scope_mode",
+                "allowed_paths",
                 "review_base",
                 "session_id",
                 "keep_session",

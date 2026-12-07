@@ -15,6 +15,7 @@ pub mod trae;
 pub mod zcode;
 
 use crate::alloc_cap::heap_stats_kb;
+use crate::delivery::{DeliveryPolicy, DeliveryState, ScopeMode};
 use crate::error::{record_worker_panic, ErrorKind, RichError};
 use crate::events::{AgentEvent, EventSink, Journal, Steering};
 use crate::harness::catalog::{
@@ -108,6 +109,7 @@ pub struct DispatchTarget {
     pub effort: Option<String>,
     pub service_tier: Option<String>,
     pub prompt_override: Option<String>,
+    pub(crate) policy: Option<DeliveryPolicy>,
     pub(crate) validations: Vec<crate::swarm::types::ValidationRule>,
 }
 
@@ -400,14 +402,14 @@ fn build_prompts(
     mode: WorkMode,
     rules: ProjectRulesMode,
     is_review: bool,
-    handoff_from: Option<&str>,
+    handoff_from: Option<(&str, bool)>,
     context_files: &[String],
     cwd: &Path,
 ) -> Result<(String, Option<String>), String> {
     let mut sections = Vec::new();
 
-    if let Some(hid) = handoff_from {
-        let prev = read_handoff(hid, 48 * 1024)?;
+    if let Some((hid, patch)) = handoff_from {
+        let prev = read_handoff(hid, 48 * 1024, patch)?;
         sections.push(format!(
             "<previous_agent_handoff id=\"{hid}\">\n{prev}\n</previous_agent_handoff>"
         ));
@@ -646,7 +648,14 @@ fn dispatch_inner(
         Ok(spec) => spec,
         Err(err) => return (true, err.to_string()),
     };
-    let targets = parse_targets(args);
+    let policy = match DeliveryPolicy::parse(args, &DeliveryPolicy::default(), &cwd, worktree) {
+        Ok(policy) => policy,
+        Err(err) => return (true, err.to_string()),
+    };
+    let targets = match parse_targets(args, &policy, &cwd, worktree) {
+        Ok(targets) => targets,
+        Err(err) => return (true, err.to_string()),
+    };
     if targets.len() > 4 {
         return (
             true,
@@ -720,6 +729,7 @@ fn dispatch_inner(
     let inventories = cached_inventories(&cwd, &adapters);
 
     let env = DispatchEnv {
+        policy,
         fingerprint: Arc::new(args.clone()),
         turn_id: turn.id.clone().into(),
         secrets: secrets.into(),
@@ -856,6 +866,7 @@ fn run_targets(
 
 #[derive(Clone)]
 pub struct DispatchEnv {
+    policy: DeliveryPolicy,
     fingerprint: Arc<Value>,
     turn_id: Arc<str>,
     secrets: Arc<[String]>,
@@ -895,7 +906,14 @@ impl DispatchEnv {
         budget_chars: usize,
     ) -> TargetRunResult {
         let call_id = next_call_id();
-        let tracker = match SlotTracker::start(
+        let policy = target.policy.as_ref().unwrap_or(&self.policy);
+        let gate = policy.requested().then_some(policy);
+        let mut delivery_state = if gate.is_some() {
+            DeliveryState::Inconclusive
+        } else {
+            DeliveryState::NotRequested
+        };
+        let mut tracker = match SlotTracker::start(
             &self.turn_id,
             index,
             role,
@@ -914,6 +932,7 @@ impl DispatchEnv {
                 };
             }
         };
+        tracker.data["delivery_state"] = delivery_state.label().into();
         let mut state = ParseState {
             tracker: Some(tracker),
             ..ParseState::new()
@@ -921,21 +940,25 @@ impl DispatchEnv {
         let mut registered = None;
         let start = Instant::now();
         let mut result = (|| {
-            let mut metadata = json!({
-                "call_id": call_id, "harness": target.harness, "provider": target.provider,
-                "model": target.model, "cwd": self.cwd,
+            let mut metadata = object!(
+                "call_id": call_id.as_str(), "harness": target.harness.as_deref(), "provider": target.provider.as_deref(),
+                "model": target.model.as_deref(), "cwd": self.cwd.to_string_lossy().as_ref(),
                 "mode": match self.mode { WorkMode::Plan => "plan", WorkMode::Write => "write", WorkMode::Full => "full" },
                 "project_rules": match self.project_rules { ProjectRulesMode::Smart => "smart", ProjectRulesMode::On => "on", ProjectRulesMode::Off => "off" },
                 "prompt": target.prompt_override.as_deref().unwrap_or(base_prompt),
-                "status": "failed", "artifact": null, "patch": null,
-                "effort": target.effort, "review_base": self.review_base, "worktree": self.worktree,
-                "context_files": self.context_files, "handoff_from": handoff_from,
-                "session_id": session_req, "keep_session": keep_session,
+                "status": "failed", "artifact": Value::Null, "patch": Value::Null,
+                "execution_state": "failed", "delivery_state": delivery_state.label(),
+                "effort": target.effort.as_deref(), "review_base": self.review_base.as_deref(), "worktree": self.worktree,
+                "allowed_paths": json!(policy.allowed_paths), "verify_profile": policy.verifier.as_ref().map(|v| v.name.as_str()),
+                "scope_mode": if policy.scope_mode == ScopeMode::Warn { "warn" } else { "enforce" },
+                "handoff_include_patch": policy.handoff_include_patch,
+                "context_files": self.context_files.as_slice(), "handoff_from": handoff_from,
+                "session_id": session_req.as_deref(), "keep_session": keep_session,
                 "timeout_ms": self.timeout_ms, "idle_timeout_ms": self.idle_timeout_ms,
                 "max_chars": budget_chars,
                 "capabilities": if self.capabilities == CapabilityMode::Full { "full" } else { "code" },
-                "mcps": match &self.capabilities { CapabilityMode::Selective(names) => json!(names), _ => json!([]) }
-            });
+                "mcps": match &self.capabilities { CapabilityMode::Selective(names) => json!(names), _ => Value::Array(Vec::new()) }
+            );
             let route = match resolve_route_rich(
                 target.harness.as_deref(),
                 target.provider.as_deref(),
@@ -952,8 +975,8 @@ impl DispatchEnv {
                         || json!({"call_id": call_id}),
                     );
                     let msg = format!("Routing error: {e}");
-                    metadata["status"] = json!("routing_error");
-                    metadata["error"] = json!(msg);
+                    put_fields!(metadata; "status": "routing_error",
+                        "error": msg.as_str());
                     crate::debug_cli::save_meta(&call_id, metadata, None);
                     return TargetRunResult {
                         metrics: Default::default(),
@@ -972,9 +995,9 @@ impl DispatchEnv {
                 "routing_result",
                 || json!({"call_id": call_id, "harness": route.harness, "automatic": automatic}),
             );
-            metadata["harness"] = json!(route.harness);
-            metadata["provider"] = json!(route.provider);
-            metadata["model"] = json!(route.model);
+            put_fields!(metadata; "harness": route.harness.as_str(),
+                "provider": route.provider.as_deref(),
+                "model": route.model.as_deref());
             let Some(adapter) = self.adapters.iter().find(|a| a.id() == route.harness) else {
                 let msg = format!("unknown harness '{}'", route.harness);
                 return TargetRunResult {
@@ -1117,7 +1140,7 @@ impl DispatchEnv {
                 self.mode,
                 self.project_rules,
                 self.review_base.is_some(),
-                handoff_from,
+                handoff_from.map(|id| (id, policy.handoff_include_patch)),
                 &self.context_files,
                 &exec_cwd,
             ) {
@@ -1214,6 +1237,12 @@ impl DispatchEnv {
                 adapter: adapter.as_ref(),
                 inventory: inv,
             };
+            let finalize = |ws: WorktreeSession| {
+                ws.finalize_until(gate, &|| {
+                    handle.cancel.load(Ordering::Acquire)
+                        || crate::sandbox::is_cancelled(&self.cancel)
+                })
+            };
             let TurnsOutcome {
                 exec: mut outcome,
                 reply,
@@ -1221,7 +1250,14 @@ impl DispatchEnv {
                 Ok(result) => result,
                 Err(mut e) => {
                     if let Some(ws) = wt_session {
-                        let summary = ws.finalize();
+                        let summary = finalize(ws);
+                        delivery_state = summary.delivery.state;
+                        put_fields!(metadata; "delivery_state": delivery_state.label());
+                        if let Some(path) = &summary.patch_path {
+                            state.tracker.as_mut().expect("dispatch tracker").data["patch_path"] =
+                                json!(path);
+                            put_fields!(metadata; "patch": json!(path));
+                        }
                         if let Some(path) = summary.patch_path {
                             e.push_str(&format!("\n[patch ready: `git apply {}`]", path.display()));
                         }
@@ -1234,6 +1270,7 @@ impl DispatchEnv {
                             ));
                         }
                     }
+                    crate::debug_cli::save_meta(&call_id, metadata, adapter.response_key_env());
                     let error = crate::debug_cli::redact_str(&e, &self.secrets);
                     return TargetRunResult {
                         formatted: format!("[id={call_id} | status=failed]\n{error}"),
@@ -1248,23 +1285,28 @@ impl DispatchEnv {
             let raw_reply = crate::debug_cli::redact_str(&reply, &self.secrets).into_owned();
             outcome.stderr_tail =
                 crate::debug_cli::redact_str(&outcome.stderr_tail, &self.secrets).into_owned();
-            let wt_summary = wt_session.map(|ws| ws.finalize());
+            let wt_summary = wt_session.map(finalize);
+            if let Some(wt) = &wt_summary {
+                delivery_state = wt.delivery.state;
+            }
             let direct_diff = if wt_summary.is_none() && self.mode != WorkMode::Plan {
                 git_diff_stat(&exec_cwd)
             } else {
                 None
             };
 
-            let export_failed = wt_summary
-                .as_ref()
-                .is_some_and(|w| w.export_error.is_some());
-            let failed = outcome.cancelled
-                || outcome.timed_out
-                || outcome.idle_timed_out
-                || state.is_error
-                || outcome.exit_code != 0
-                || export_failed;
-
+            let execution_state = if outcome.cancelled {
+                "cancelled"
+            } else if outcome.timed_out {
+                "timeout"
+            } else if outcome.idle_timed_out {
+                "idle_timeout"
+            } else if state.is_error || outcome.exit_code != 0 {
+                "failed"
+            } else {
+                "completed"
+            };
+            let failed = execution_state != "completed" || delivery_state.blocks();
             let validation_error = if failed {
                 None
             } else {
@@ -1299,8 +1341,8 @@ impl DispatchEnv {
             );
             crate::metrics::record_usage(&metrics);
             let (timing, usage) = metrics.to_meta_json();
-            metadata["timing"] = timing;
-            metadata["usage"] = usage;
+            put_fields!(metadata; "timing": timing,
+                "usage": usage);
             let no_stdout = raw_reply.trim().is_empty();
             let mut full_body = if outcome.idle_timed_out && no_stdout {
                 format!(
@@ -1342,7 +1384,7 @@ impl DispatchEnv {
             }
             let model = state.used_model.as_deref().or(route.model.as_deref());
             if let Some(m) = model {
-                metadata["model"] = json!(m);
+                put_fields!(metadata; "model": m);
                 meta.push(format!("model={m}"));
             }
             if let Some(sid) = &state.session_id {
@@ -1350,6 +1392,12 @@ impl DispatchEnv {
             }
             meta.push(format!("{}ms", outcome.duration_ms));
             meta.extend(metrics.inline_fields());
+            meta.push(format!(
+                "execution={execution_state} | delivery={}",
+                delivery_state.label()
+            ));
+            put_fields!(metadata; "execution_state": execution_state,
+                "delivery_state": delivery_state.label());
             let status_label = if outcome.cancelled {
                 meta.push("status=cancelled".into());
                 "cancelled"
@@ -1373,7 +1421,7 @@ impl DispatchEnv {
                 status_label,
                 &metrics,
             ) {
-                metadata["usage_ledger_error"] = json!(e.to_string());
+                put_fields!(metadata; "usage_ledger_error": e.to_string());
                 crate::observability::event(
                     "warn",
                     "usage_ledger_error",
@@ -1382,12 +1430,12 @@ impl DispatchEnv {
             }
             if let Some(ref p) = saved_path {
                 meta.push(format!("artifact={}", p.display()));
-                metadata["artifact"] = json!(p);
+                put_fields!(metadata; "artifact": json!(p));
             }
-            metadata["duration_ms"] = json!(outcome.duration_ms);
-            metadata["exit_code"] = json!(outcome.exit_code);
-            metadata["failed"] = json!(failed);
-            metadata["status"] = json!(status_label);
+            put_fields!(metadata; "duration_ms": outcome.duration_ms,
+                "exit_code": outcome.exit_code,
+                "failed": failed,
+                "status": status_label);
 
             let mut out = format!("[{}]\n", meta.join(" | "));
             if let Some(note) = route.note {
@@ -1400,6 +1448,12 @@ impl DispatchEnv {
             }
 
             if let Some(wt) = wt_summary {
+                if !wt.delivery.out_of_scope_files.is_empty() {
+                    out.push_str(&format!(
+                        "\n[scope warning: {} out-of-scope files; see patch manifest]",
+                        wt.delivery.out_of_scope_files.len()
+                    ));
+                }
                 if wt.skipped_untracked > 0 {
                     out.push_str(&format!(
                     "\n\n[worktree note: skipped {} untracked item(s) (symlinks, >2 MiB, or >50 file cap)]",
@@ -1417,7 +1471,7 @@ impl DispatchEnv {
                         out.push_str(&format!("\n\n[worktree diff]\n{}", wt.diff_stat));
                     }
                     if let Some(pp) = wt.patch_path {
-                        metadata["patch"] = json!(pp);
+                        put_fields!(metadata; "patch": json!(pp));
                         out.push_str(&format!("\n[patch ready: `git apply {}`]", pp.display()));
                     }
                 }
@@ -1426,13 +1480,16 @@ impl DispatchEnv {
             }
 
             let slot = &mut state.tracker.as_mut().expect("dispatch tracker").data;
-            slot["state"] = if failed { status_label } else { "completed" }.into();
-            slot["artifact_path"] = metadata["artifact"].clone();
-            slot["patch_path"] = metadata["patch"].clone();
-            slot["ttft_ms"] = json!(metrics.ttft_ms);
-            slot["tokens_in"] = json!(metrics.usage.input_tokens);
-            slot["tokens_out"] = json!(metrics.usage.output_tokens);
-            slot["tokens_estimated"] = metrics.estimated.into();
+            put_fields!(slot; "state": if failed { status_label } else { "completed" },
+                "execution_state": execution_state,
+                "delivery_state": delivery_state.label(),
+                "tps": metrics.tps,
+                "artifact_path": metadata["artifact"].clone(),
+                "patch_path": metadata["patch"].clone(),
+                "ttft_ms": metrics.ttft_ms,
+                "tokens_in": metrics.usage.input_tokens,
+                "tokens_out": metrics.usage.output_tokens,
+                "tokens_estimated": metrics.estimated);
             state
                 .tracker
                 .as_mut()
@@ -1469,6 +1526,13 @@ impl DispatchEnv {
                 "failed"
             }
             .into();
+            tracker.data["execution_state"] = tracker.data["state"].clone();
+            tracker.data["delivery_state"] = delivery_state.label().into();
+            result.formatted.push_str(&format!(
+                "\n[execution={} | delivery={}]",
+                tracker.data["state"].as_str().expect("slot state"),
+                delivery_state.label()
+            ));
             if let Err(err) = tracker.observe(UiEvent::Error(&result.raw_body)) {
                 state.projection_error = Some(err);
             }
@@ -1501,6 +1565,12 @@ impl DispatchEnv {
                 status,
                 Some(AgentEvent::Status {
                     state: status.status_str().into(),
+                    execution_state: tracker.data["execution_state"]
+                        .as_str()
+                        .expect("slot state")
+                        .into(),
+                    delivery_state,
+                    has_patch: tracker.data["patch_path"].is_string(),
                     duration_ms: start.elapsed().as_millis() as u64,
                 }),
             );
@@ -1760,30 +1830,39 @@ fn prepare_followup(
     Ok(())
 }
 
-fn parse_targets(args: &Value) -> Vec<DispatchTarget> {
+fn parse_targets(
+    args: &Value,
+    base: &DeliveryPolicy,
+    cwd: &Path,
+    worktree: bool,
+) -> Result<Vec<DispatchTarget>, RichError> {
     if let Some(arr) = args.get("targets").and_then(Value::as_array) {
         if !arr.is_empty() {
             return arr
                 .iter()
-                .map(|t| DispatchTarget {
-                    validations: Vec::new(),
-                    harness: t
-                        .get("harness")
-                        .and_then(Value::as_str)
-                        .map(canonical_harness_id),
-                    provider: t.get("provider").and_then(Value::as_str).map(String::from),
-                    model: t.get("model").and_then(Value::as_str).map(String::from),
-                    service_tier: t["service_tier"]
-                        .as_str()
-                        .or(args["service_tier"].as_str())
-                        .map(str::to_owned),
-                    effort: t.get("effort").and_then(Value::as_str).map(String::from),
-                    prompt_override: t.get("prompt").and_then(Value::as_str).map(String::from),
+                .map(|t| {
+                    Ok(DispatchTarget {
+                        policy: Some(DeliveryPolicy::parse(t, base, cwd, worktree)?),
+                        validations: Vec::new(),
+                        harness: t
+                            .get("harness")
+                            .and_then(Value::as_str)
+                            .map(canonical_harness_id),
+                        provider: t.get("provider").and_then(Value::as_str).map(String::from),
+                        model: t.get("model").and_then(Value::as_str).map(String::from),
+                        service_tier: t["service_tier"]
+                            .as_str()
+                            .or(args["service_tier"].as_str())
+                            .map(str::to_owned),
+                        effort: t.get("effort").and_then(Value::as_str).map(String::from),
+                        prompt_override: t.get("prompt").and_then(Value::as_str).map(String::from),
+                    })
                 })
                 .collect();
         }
     }
-    vec![DispatchTarget {
+    Ok(vec![DispatchTarget {
+        policy: None,
         validations: Vec::new(),
         harness: args
             .get("harness")
@@ -1797,7 +1876,7 @@ fn parse_targets(args: &Value) -> Vec<DispatchTarget> {
         service_tier: args["service_tier"].as_str().map(str::to_owned),
         effort: args.get("effort").and_then(Value::as_str).map(String::from),
         prompt_override: None,
-    }]
+    }])
 }
 
 /// Build the `status` JSON report (capabilities, models, providers, and live Rust heap stats).

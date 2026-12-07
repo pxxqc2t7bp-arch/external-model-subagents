@@ -3,6 +3,13 @@
     "description": "Dispatch coding, review, or analysis work to external CLI harnesses (codex, claude, trae, zcode, or custom). Supports single run, parallel `targets`, isolated git `worktree`, zero-copy `handoff_from`, selective `mcps`, and decoupled `project_rules`.",
     "inputSchema": {
       "properties": {
+        "allowed_paths": {
+          "description": "Worktree gate: literal repo-relative files or directory prefixes.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "capabilities": {
           "description": "'code' (default: built-in+skills, 0 MCP) or 'full' (all plugins/MCPs).",
           "enum": [
@@ -35,6 +42,9 @@
         "handoff_from": {
           "description": "Previous `id` (`c...`) to pipe locally without re-copying text.",
           "type": "string"
+        },
+        "handoff_include_patch": {
+          "type": "boolean"
         },
         "harness": {
           "description": "Target CLI ('codex'|'claude'|'trae'|'zcode'|'auto').",
@@ -93,6 +103,12 @@
           "description": "Git branch/commit or 'uncommitted' for adversarial diff review.",
           "type": "string"
         },
+        "scope_mode": {
+          "enum": [
+            "enforce",
+            "warn"
+          ]
+        },
         "service_tier": {
           "description": "Optional Codex service tier.",
           "type": "string"
@@ -108,6 +124,26 @@
         "targets": {
           "description": "Up to 4 parallel targets: [{harness, provider, model, effort, prompt}].",
           "items": {
+            "properties": {
+              "allowed_paths": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "handoff_include_patch": {
+                "type": "boolean"
+              },
+              "scope_mode": {
+                "enum": [
+                  "enforce",
+                  "warn"
+                ]
+              },
+              "verify_profile": {
+                "type": "string"
+              }
+            },
             "type": "object"
           },
           "type": "array"
@@ -115,6 +151,9 @@
         "timeout_ms": {
           "description": "Total timeout ms (default 300000).",
           "type": "integer"
+        },
+        "verify_profile": {
+          "type": "string"
         },
         "worktree": {
           "description": "Run in isolated dirty-aware git worktree and emit a `.patch`.",

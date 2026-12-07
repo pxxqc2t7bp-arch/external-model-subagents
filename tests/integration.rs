@@ -906,7 +906,7 @@ fn worktree_subdir_canonicalization_commits_binary_unicode_and_export_failure_pr
     let _ = fs::remove_file(&poison_patch);
     symlink(&outside_secret, &poison_patch).unwrap();
 
-    let summary = ws.finalize();
+    let summary = ws.finalize(None, &AtomicBool::new(false));
     let _ = fs::remove_file(&poison_patch);
     assert!(
         summary.export_error.is_some(),

@@ -1,3 +1,10 @@
+macro_rules! put_fields {
+    ($object:expr; $($key:literal : $value:expr),+ $(,)?) => {{
+        let fields = $object.as_object_mut().expect("object fields");
+        $($crate::protocol::insert_field(fields, $key, serde_json::Value::from($value));)+
+    }};
+}
+
 macro_rules! object {
     ($($key:literal : $value:expr),* $(,)?) => {{
         let mut fields = serde_json::Map::new();
@@ -9,6 +16,7 @@ macro_rules! object {
 pub mod alloc_cap;
 pub mod control;
 pub mod debug_cli;
+pub mod delivery;
 pub mod error;
 pub mod events;
 pub mod harness;

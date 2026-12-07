@@ -16,6 +16,11 @@ pub(crate) fn write_json(writer: &mut dyn Write, data: &Value) -> io::Result<()>
     Ok(())
 }
 
+pub(crate) fn read_json(bytes: &[u8]) -> io::Result<Value> {
+    let text = std::str::from_utf8(bytes).map_err(io::Error::other)?;
+    Ok(serde_json::from_str(text)?)
+}
+
 /// Thread-safe JSON-RPC line emitter over `stdout`.
 #[derive(Clone, Default)]
 pub struct RpcWriter {
@@ -97,10 +102,10 @@ pub fn id_to_key(id: &Value) -> String {
     }
 }
 
-/// Ultra-compact MCP tool definitions (`dispatch` + `status`) minimizing schema context tokens.
 pub const UI_URI: &str = "ui://ext-models/subagents.html";
 pub const UI_MIME: &str = "text/html;profile=mcp-app";
 
+/// Ultra-compact MCP tool definitions (`dispatch` + `status`) minimizing schema context tokens.
 pub fn tools_schema() -> Value {
     serde_json::from_str(&crate::ui_assets::tools()).expect("static tools schema")
 }

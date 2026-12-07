@@ -617,6 +617,10 @@
     border: 1px solid var(--line);
   }
   .file-badge.add { color: var(--ok); background: var(--ok-bg); border-color: transparent; }
+  .patch-preview { max-height: 24rem; overflow: auto; white-space: pre; }
+  .patch-preview .add { color: var(--ok); }
+  .patch-preview .delete { color: var(--err); }
+  .patch-preview .hunk { color: var(--accent); }
   .file-badge.delete { color: var(--err); background: var(--err-bg); border-color: transparent; }
   .file-badge.update { color: var(--accent); background: var(--accent-bg); border-color: transparent; }
 
@@ -1206,6 +1210,44 @@ function addDisclosure(body, label) {
   body.append(box);
   return box;
 }
+function copyButton(label, command) {
+  const button = el('button', '', label);
+  button.onclick = () => copyText(command, '命令已复制');
+  return button;
+}
+function showDelivery(body, view, event) {
+  const states = {passed: ['通过','add'], rejected: ['拒绝','delete'], inconclusive: ['未能确认','update'], not_requested: ['未请求','']};
+  const [label, cls] = states[event.delivery_state] || [event.delivery_state, ''];
+  body.append(el('span', 'file-badge ' + cls, '交付：' + label),
+    copyButton('复制 watch 命令', 'ext-models-mcp watch ' + view.id));
+  if (!event.has_patch) return;
+  const box = addDisclosure(body, '查看补丁与验证结果');
+  box.ontoggle = async () => {
+    if (!box.open) return;
+    box.ontoggle = null;
+    const status = el('div', '', '正在读取本地补丁…');
+    box.append(status);
+    try {
+      const res = await fetch(`/api/runs/${encodeURIComponent(view.id)}/diff`, {cache:'no-store'});
+      const data = await res.json();
+      if (!res.ok) throw Error(data.reason || res.statusText);
+      const m = data.manifest;
+      status.textContent = m.diff_stat || '工作树没有变更';
+      if (m.out_of_scope_count) box.append(el('pre', '', `范围外文件（${m.out_of_scope_count}）\n` + m.out_of_scope_preview.join('\n')));
+      if (m.verify) {
+        const v = m.verify;
+        box.append(el('div', '', `验证 ${v.profile}：${v.status} · exit ${v.exit_code ?? '—'} · ${v.duration_ms ?? '—'} ms` + (v.verifier_mutated_tree ? ' · 验证器修改了工作树' : '')));
+        if (v.output_tail) box.append(el('pre', '', v.output_tail));
+      }
+      box.append(copyButton('复制 git apply 命令', "git apply '" + data.patch_path.replaceAll("'", "'\\''") + "'"));
+      const pre = el('pre', 'patch-preview');
+      const lines = data.diff.split('\n', 1201);
+      for (const line of lines.slice(0,1200)) pre.append(el('span', line.startsWith('+') ? 'add' : line.startsWith('-') ? 'delete' : line.startsWith('@@') ? 'hunk' : '', line + '\n'));
+      if (data.truncated || lines.length > 1200) pre.append('… 预览已截断，完整内容见本地补丁。');
+      box.append(pre);
+    } catch (err) { status.textContent = '无法读取补丁：' + err.message; }
+  };
+}
 function renderToolStep(view, event, isResult) {
   if (!view.toolGroup) {
     const box = addDisclosure(addEntry(view, event, '', 'tools', 'tools'), '工具调用');
@@ -1282,6 +1324,7 @@ const RENDERERS = {
     const sym = {completed: 'check', failed: 'cross', cancelled: 'stop', timeout: 'cross'}[e.state] || 'turn';
     const body = addEntry(view, e, STATUS_LABEL[e.state] || e.state, sym, 'end');
     body.parentElement.dataset.s = e.state;
+    if (e.delivery_state) showDelivery(body, view, e);
     if (e.metrics) {
       const {usage = {}, timing = {}} = e.metrics;
       const values = [['输入 tokens',usage.input_tokens],['输出 tokens',usage.output_tokens],['TTFT (ms)',timing.ttft_ms],['TPOT (ms)',timing.tpot_ms],['TPS',timing.tps]];

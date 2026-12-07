@@ -64,6 +64,12 @@ flowchart TD
 
 并行目标用 `--targets <json|file>`，评审团、流水线或辩论用 `--swarm <json|file>`。通过 **+ → Subagents** 可重开最新会话，`status({view:"turns", cwd:"/项目路径"})` 可查看该工作区最近八次会话。`t…` 标识整次会话，`c…` 用于单个 worker 的产物和交接。
 
+## 工作树交付
+
+在 `run -w` 中用 `--allowed-paths '["src"]'` 检查导出的改动。路径匹配其自身及后代；默认 `enforce` 拒绝越界改动，`--scope-mode warn` 仅告警。这是交付检查，不限制进程的文件访问。`--handoff ID` 附带私有补丁路径与统计；显式增加 `--handoff-include-patch` 才会在提示词预算内附带 diff。
+
+`--verify-profile check` 从本机 `~/.gemini/config/plugins/external-model-subagents/verify-profiles.json` 选择配置（可用 `EXT_MODELS_VERIFY_PROFILES_FILE` 覆盖）。示例：`{"profiles":{"check":{"allowed_repo_roots":["/absolute/trusted/repo"],"argv":["cargo","test","--locked"]}}}`。仅授权可信仓库与命令：即使固定测试命令也可能执行仓库代码。执行状态与交付状态分开报告；被拒绝的补丁仍可供检查。
+
 ## 快速示例
 
 ```bash

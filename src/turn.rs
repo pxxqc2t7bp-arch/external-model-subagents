@@ -50,18 +50,19 @@ fn read(path: &Path, id: &str, slot: Option<usize>) -> Result<Snapshot, RichErro
     file.take(CAP)
         .read_to_end(&mut bytes)
         .map_err(|err| invalid(&err.to_string()))?;
-    let mut data: serde_json::Map<String, Value> =
-        serde_json::from_slice(&bytes).map_err(|err| invalid(&err.to_string()))?;
-    let rev = data
+    let mut data = crate::protocol::read_json(&bytes).map_err(|err| invalid(&err.to_string()))?;
+    let fields = data
+        .as_object_mut()
+        .ok_or_else(|| invalid("invalid snapshot"))?;
+    let rev = fields
         .remove("rev")
         .and_then(|v| v.as_u64())
         .ok_or_else(|| invalid("invalid rev"))?;
-    let pid = data
+    let pid = fields
         .remove("pid")
         .and_then(|v| v.as_u64())
         .filter(|pid| (1..=i32::MAX as u64).contains(pid))
         .ok_or_else(|| invalid("invalid pid"))? as u32;
-    let mut data = Value::Object(data);
     if !data["state"].is_string() || !data["started_ms"].is_u64() {
         return Err(invalid("invalid state or started_ms"));
     }
@@ -274,7 +275,7 @@ impl SlotTracker {
             total: 0,
             rev: 0,
             data: object!("slot":slot,"call_id":call,"role":role,"label":"Routing","harness":Value::Null,"provider":Value::Null,"model":Value::Null,
-            "state":"running","started_ms":crate::usage::now_ms(),"pid":std::process::id(),"ttft_ms":Value::Null,"steps_total":0,
+            "state":"running","execution_state":"running","delivery_state":"not_requested","started_ms":crate::usage::now_ms(),"pid":std::process::id(),"ttft_ms":Value::Null,"steps_total":0,
             "current":"Routing","steps":Vec::<Value>::new(),"reply_truncated":false,"artifact_path":Value::Null,"patch_path":Value::Null,
             "tokens_in":0,"tokens_out":0,"tokens_estimated":false),
         };

@@ -64,6 +64,12 @@ Run `ext-models-mcp ui [--port N]` to open the loopback sidecar server (the host
 
 Use `--targets <json|file>` for parallel workers or `--swarm <json|file>` for a panel, pipeline or debate. **+ → Subagents** opens the latest conversation. `status({view:"turns", cwd:"/path/to/project"})` lists the eight most recent turns for that workspace. Use the `c…` call ID, not the `t…` turn ID, for artifacts and handoff.
 
+## Worktree delivery
+
+With `run -w`, use `--allowed-paths '["src"]'` to gate the exported changes. A path matches itself and its descendants. The default `enforce` rejects out-of-scope changes; `--scope-mode warn` reports them without rejecting. This checks delivery, not filesystem access. `--handoff ID` includes the private patch path and stat; add `--handoff-include-patch` to include the diff within the prompt budget.
+
+`--verify-profile check` selects a local profile from `~/.gemini/config/plugins/external-model-subagents/verify-profiles.json` (override: `EXT_MODELS_VERIFY_PROFILES_FILE`). Example: `{"profiles":{"check":{"allowed_repo_roots":["/absolute/trusted/repo"],"argv":["cargo","test","--locked"]}}}`. Use only trusted repositories and commands: even a fixed test command may execute repository code. Execution and delivery are reported separately; a rejected patch is still available for inspection.
+
 ## Quick Examples
 
 ```bash
