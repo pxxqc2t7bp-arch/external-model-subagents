@@ -188,13 +188,17 @@ pub fn write_artifact(filename: &str, content: &str) -> Option<PathBuf> {
 
 pub(crate) const DIFF_LIMIT: usize = 256 * 1024;
 
-fn patch_file(path: &Path) -> io::Result<fs::File> {
+pub(crate) fn patch_file(path: &Path) -> io::Result<fs::File> {
     let mut opts = fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    if fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Err(io::Error::other("expected regular artifact"));
     }
     let file = opts.open(path)?;
     if !file.metadata()?.is_file() {

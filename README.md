@@ -70,6 +70,10 @@ With `run -w`, use `--allowed-paths '["src"]'` to gate the exported changes. A p
 
 `--verify-profile check` selects a local profile from `~/.gemini/config/plugins/external-model-subagents/verify-profiles.json` (override: `EXT_MODELS_VERIFY_PROFILES_FILE`). Example: `{"profiles":{"check":{"allowed_repo_roots":["/absolute/trusted/repo"],"argv":["cargo","test","--locked"]}}}`. Use only trusted repositories and commands: even a fixed test command may execute repository code. Execution and delivery are reported separately; a rejected patch is still available for inspection.
 
+`ext-models-mcp preview <call_id> [--target <ref> | --against-working-tree] [--json]` checks the private patch against `HEAD` (or the named commit) **without applying it**. `working_tree_dirty` reports local changes even in commit mode. Use `--against-working-tree` to check a temporary tree of tracked files, including staged additions and unstaged edits but not untracked files. `target_oid` identifies the exact commit or snapshot tree checked. No changes are made to the repository index, HEAD, refs or working files.
+
+Exit codes: `0` applies (including an empty patch), `1` conflict, `2` unknown or invalid arguments. JSON reports the actual patch SHA-256, delivery state, bounded conflict paths and a diagnostic; unavailable fields are `null`. Applicability is independent of delivery approval. Preview accepts a local call ID, never a patch path.
+
 ## Quick Examples
 
 ```bash

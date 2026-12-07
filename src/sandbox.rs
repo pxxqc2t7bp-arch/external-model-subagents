@@ -784,7 +784,7 @@ impl WorktreeSession {
 
         // Snapshot tracked staged + unstaged modifications using a private temporary index copy so
         // the source `.git/index` is never mutated or locked (`0` byte-for-byte side effects).
-        let base_ref = snapshot_tracked_without_touching_index(&repo_root, call_id)?;
+        let base_ref = snapshot_commit(&repo_root)?;
 
         let raw_wt_root = artifact_dir()
             .map_err(|e| e.to_string())?
@@ -1238,85 +1238,104 @@ fn run_verifier(
     }
 }
 
-fn snapshot_tracked_without_touching_index(
-    repo_root: &Path,
-    call_id: &str,
-) -> Result<String, String> {
+fn snapshot_commit(repo_root: &Path) -> Result<String, String> {
     let head_oid = run_git(repo_root, &["rev-parse", "--verify", "HEAD"])
         .map_err(|e| format!("repository has no commits yet (HEAD is unborn); create an initial commit before using worktree=true: {e}"))?
         .trim()
         .to_string();
-    let head_tree = run_git(repo_root, &["rev-parse", "--verify", "HEAD^{tree}"])?
-        .trim()
-        .to_string();
-
-    let mut idx_bytes = run_git_bytes(repo_root, &["rev-parse", "--git-path", "index"])?;
-    while matches!(idx_bytes.last(), Some(b'\n' | b'\r')) {
-        idx_bytes.pop();
+    let head_tree = run_git(
+        repo_root,
+        &["rev-parse", "--verify", &format!("{head_oid}^{{tree}}")],
+    )?
+    .trim()
+    .to_string();
+    let index = PrivateIndex::new().map_err(|err| err.to_string())?;
+    let tree = snapshot_tracked_without_touching_index(repo_root, &index)?;
+    if tree == head_tree {
+        return Ok(head_oid);
     }
-    let idx_rel = sys::bytes_to_path_buf(&idx_bytes);
-    let src_index = if idx_rel.is_absolute() {
-        idx_rel.to_path_buf()
-    } else {
-        repo_root.join(idx_rel)
-    };
-
-    let tmp_index = artifact_dir()
-        .map_err(|e| e.to_string())?
-        .join(format!("idx-{call_id}"));
-    let _ = fs::remove_file(&tmp_index);
-    if src_index.is_file() {
-        fs::copy(&src_index, &tmp_index)
-            .map_err(|e| format!("failed to copy git index for snapshot: {e}"))?;
-    }
-
-    let snap_res = (|| -> Result<String, String> {
-        run_git_with_index(repo_root, &tmp_index, &["add", "-u"])?;
-        let tree_oid = run_git_with_index(repo_root, &tmp_index, &["write-tree"])?
-            .trim()
-            .to_string();
-        if tree_oid == head_tree {
-            return Ok(head_oid);
-        }
-        let commit_oid = run_git(
-            repo_root,
-            &[
-                "-c",
-                "user.name=ext-models",
-                "-c",
-                "user.email=ext@localhost",
-                "commit-tree",
-                &tree_oid,
-                "-p",
-                &head_oid,
-                "-m",
-                "ext-models-tracked-snapshot",
-            ],
-        )?
-        .trim()
-        .to_string();
-        Ok(commit_oid)
-    })();
-
-    let _ = fs::remove_file(&tmp_index);
-    snap_res
+    run_git(
+        repo_root,
+        &[
+            "-c",
+            "user.name=ext-models",
+            "-c",
+            "user.email=ext@localhost",
+            "commit-tree",
+            &tree,
+            "-p",
+            &head_oid,
+            "-m",
+            "ext-models-tracked-snapshot",
+        ],
+    )
+    .map(|oid| oid.trim_end().to_owned())
 }
 
-fn run_git_with_index(cwd: &Path, index_file: &Path, args: &[&str]) -> Result<String, String> {
-    let out = git_command(cwd, args)?
-        .env("GIT_INDEX_FILE", index_file)
-        .output()
-        .map_err(|e| format!("git {:?} failed to start: {e}", args))?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        Err(format!(
-            "git {:?} exited {}: {}",
-            args,
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
+pub(crate) struct PrivateIndex {
+    pub(crate) dir: PathBuf,
+    alternates: Option<std::ffi::OsString>,
+}
+
+impl PrivateIndex {
+    pub(crate) fn new() -> io::Result<Self> {
+        let dir = artifact_dir()?.join(format!("idx-{}", crate::stream::next_call_id()));
+        fs::create_dir(&dir)?;
+        Ok(Self {
+            dir,
+            alternates: None,
+        })
     }
+
+    pub(crate) fn isolate_objects(&mut self, repo: &Path) -> Result<(), String> {
+        let objects = git_path(repo, "objects")?;
+        self.alternates = Some(std::env::join_paths([objects]).map_err(|err| err.to_string())?);
+        fs::create_dir(self.dir.join("objects")).map_err(|err| err.to_string())
+    }
+
+    pub(crate) fn command(&self, repo: &Path, args: &[&str]) -> Result<Command, String> {
+        let mut cmd = git_command(
+            repo,
+            &["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false"],
+        )?;
+        cmd.args(args).env("GIT_INDEX_FILE", self.dir.join("index"));
+        if let Some(alternates) = &self.alternates {
+            cmd.env("GIT_OBJECT_DIRECTORY", self.dir.join("objects"))
+                .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", alternates);
+        }
+        Ok(cmd)
+    }
+
+    pub(crate) fn run(&self, repo: &Path, args: &[&str]) -> Result<String, String> {
+        git_output(self.command(repo, args)?, args)
+            .map(|bytes| String::from_utf8_lossy(&bytes).trim_end().to_owned())
+    }
+}
+
+impl Drop for PrivateIndex {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn git_path(repo: &Path, name: &str) -> Result<PathBuf, String> {
+    let bytes = run_git_bytes(repo, &["rev-parse", "--git-path", name])?;
+    Ok(repo.join(sys::bytes_to_path_buf(
+        bytes.strip_suffix(b"\n").unwrap_or(&bytes),
+    )))
+}
+
+pub(crate) fn snapshot_tracked_without_touching_index(
+    repo: &Path,
+    index: &PrivateIndex,
+) -> Result<String, String> {
+    match fs::copy(git_path(repo, "index")?, index.dir.join("index")) {
+        Ok(_) => (),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+        Err(err) => return Err(format!("copy repository index: {err}")),
+    }
+    index.run(repo, &["add", "-u"])?;
+    index.run(repo, &["write-tree"])
 }
 
 fn cleanup_worktree(repo_root: &Path, wt_root: &Path) {
@@ -1379,22 +1398,13 @@ fn stream_git_diff_to_artifact(
         .map_err(io::Error::other)?;
         let mut child = ReapChild(command.stdout(Stdio::piped()).spawn()?);
         let mut pipe = child.0.stdout.take().expect("piped stdout");
-        let mut sha = Sha256::new();
-        let mut bytes = [0; 8192];
-        loop {
-            let size = pipe.read(&mut bytes)?;
-            if size == 0 {
-                break;
-            }
-            file.write_all(&bytes[..size])?;
-            sha.update(&bytes[..size]);
-        }
+        let sha = Sha256::copy(&mut pipe, &mut file)?;
         let status = child.0.wait()?;
         if !status.success() {
             return Err(io::Error::other(format!("git diff exited {status}")));
         }
         file.flush()?;
-        Ok(sha.finish())
+        Ok(sha)
     })();
     match result {
         Ok(sha) => Ok((path, sha)),
@@ -1406,7 +1416,11 @@ fn stream_git_diff_to_artifact(
     }
 }
 
-fn run_git_capped(cwd: &Path, args: &[&str], max_bytes: usize) -> Result<String, String> {
+pub(crate) fn run_git_capped(
+    cwd: &Path,
+    args: &[&str],
+    max_bytes: usize,
+) -> Result<String, String> {
     let (bytes, _, _) = run_git_bytes_capped(cwd, args, max_bytes)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -1460,7 +1474,11 @@ fn run_git_bytes_capped(
 }
 
 fn run_git_bytes(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = git_command(cwd, args)?
+    git_output(git_command(cwd, args)?, args)
+}
+
+fn git_output(mut cmd: Command, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = cmd
         .output()
         .map_err(|e| format!("git {:?} failed to start: {e}", args))?;
     if out.status.success() {

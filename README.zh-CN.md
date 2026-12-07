@@ -70,6 +70,10 @@ flowchart TD
 
 `--verify-profile check` 从本机 `~/.gemini/config/plugins/external-model-subagents/verify-profiles.json` 选择配置（可用 `EXT_MODELS_VERIFY_PROFILES_FILE` 覆盖）。示例：`{"profiles":{"check":{"allowed_repo_roots":["/absolute/trusted/repo"],"argv":["cargo","test","--locked"]}}}`。仅授权可信仓库与命令：即使固定测试命令也可能执行仓库代码。执行状态与交付状态分开报告；被拒绝的补丁仍可供检查。
 
+`ext-models-mcp preview <call_id> [--target <ref> | --against-working-tree] [--json]` 默认对 `HEAD`（或指定提交）检查私有补丁，**不会应用补丁**。即使按提交检查，`working_tree_dirty` 也如实报告本地改动。显式传 `--against-working-tree` 才会检查已跟踪文件的临时快照：包含已暂存的新增文件和未暂存的修改，不包含未跟踪文件。`target_oid` 指明实际检查的提交或快照树；仓库索引、HEAD、refs 和工作区文件不变。
+
+退出码：`0` 可应用（含空补丁），`1` 有冲突，`2` 无法判定或参数错误。JSON 包含补丁的实际 SHA-256、交付状态、有界冲突路径和诊断；无法获知的字段为 `null`。可应用不代表交付已获批准。预检只接受本地调用 ID，不接受补丁路径。
+
 ## 快速示例
 
 ```bash

@@ -289,6 +289,21 @@ pub(crate) struct Sha256 {
     length: u64,
 }
 impl Sha256 {
+    pub(crate) fn copy(
+        reader: &mut dyn std::io::Read,
+        writer: &mut dyn std::io::Write,
+    ) -> std::io::Result<String> {
+        let mut hash = Self::new();
+        let mut buffer = [0; 8192];
+        loop {
+            let size = reader.read(&mut buffer)?;
+            if size == 0 {
+                return Ok(hash.finish());
+            }
+            writer.write_all(&buffer[..size])?;
+            hash.update(&buffer[..size]);
+        }
+    }
     pub(crate) fn new() -> Self {
         Self {
             hash: [

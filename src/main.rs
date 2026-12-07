@@ -26,6 +26,7 @@ fn main() {
         Some("status") => cmd_status(&args[1..]),
         Some("ui") => cmd_ui(&args[1..]),
         Some("watch") => cmd_watch(&args[1..]),
+        Some("preview") => ext_models_mcp::preview::run(&args[1..]),
         Some("stats") => cmd_stats(&args[1..]),
         Some("run") => {
             let code = cmd_run(&args[1..]);
@@ -341,6 +342,7 @@ fn print_help() {
            ext-models-mcp status [--probe] [--metrics] [--cwd D] Inspect harnesses, models, metrics & heap\n  \
            ext-models-mcp ui [--port <N>] | watch <call_id>\n  \
            {STATS_HELP}\n  \
+           {preview_help}\n  \
            ext-models-mcp run [OPTIONS] [PROMPT|-]               Run a task directly (reads stdin if '-')\n  \
            ext-models-mcp debug|trace|replay <call_id>           Inspect or replay a previous dispatch\n\n\
          RUN OPTIONS:\n  \
@@ -370,6 +372,6 @@ fn print_help() {
            --handoff <call_id>       Zero-copy pipe previous call artifact\n  \
            --session <id|last>       Resume session\n  \
            --keep-session            Persist session on disk",
-        env!("CARGO_PKG_VERSION")
+        env!("CARGO_PKG_VERSION"), preview_help = ext_models_mcp::preview::USAGE
     );
 }
