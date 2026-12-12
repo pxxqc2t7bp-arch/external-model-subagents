@@ -20,6 +20,8 @@ Users often run official subscriptions alongside custom Model Gateways (LiteLLM,
 - Call `status` once per session before routing unfamiliar models or MCPs.
 - Switch providers per call without mutating global configs via `provider` (e.g. `harness: "codex", provider: "openai", model: "gpt-5.4"` vs gateway models).
 - Never guess downgraded versions: the hub enforces version-preserving matching and passes uncached corporate gateway IDs through when `harness` is explicit.
+- For Codex, preserve the requested effort (`xhigh`, `max`, `ultra`, or `persistent` on supported models) and speed independently. Omit unspecified options to inherit Codex settings. For Ultra + Fast use `--effort ultra --service-tier fast` or `{"effort":"ultra","service_tier":"priority"}`. Use `default` for standard speed. Each target can override either option.
+- Check the `Codex thread` log for the returned effort and service tier. Only report Fast as configured when the thread reports `priority`. If the model or gateway rejects a requested setting, surface the error and preserve the user's selection.
 
 ## 3. Three Orthogonal Axes (100% Decoupled — Combine Freely)
 1. **`project_rules` (`"smart"` | `"on"` | `"off"`)** — *controls only `AGENTS.md` / `CLAUDE.md`*:

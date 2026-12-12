@@ -1,6 +1,9 @@
 //! Stdio client for the Codex app-server v2 protocol (one JSON-RPC message per line).
 
-use super::{codex::emit_item, CapabilityMode, ParseState, RunRequest, WorkMode};
+use super::{
+    codex::{emit_item, CodexSettings},
+    CapabilityMode, ParseState, RunRequest, WorkMode,
+};
 use crate::events::{AgentEvent, Steering};
 use crate::runs::{RunHandle, SteerMsg};
 use crate::sandbox::{run_supervised_live, CommandSpec, ExecOutcome, Stdin, StdinHandle};
@@ -51,7 +54,9 @@ fn server_spec(exec: &CommandSpec) -> CommandSpec {
         INIT,
         "initialize",
         json!({
-            "clientInfo": {"name": "ext-models", "version": env!("CARGO_PKG_VERSION")},
+            // Codex uses this name in the User-Agent. Gateways such as Ferry
+            // need the Codex identifier to return the correct model catalog.
+            "clientInfo": {"name": "ext-models-codex", "version": env!("CARGO_PKG_VERSION")},
             "capabilities": null
         }),
     );
@@ -76,6 +81,7 @@ enum Phase {
 
 struct Client<'a> {
     req: &'a RunRequest,
+    settings: CodexSettings,
     state: &'a mut ParseState,
     handle: &'a RunHandle,
     phase: Phase,
@@ -143,11 +149,53 @@ impl Client<'_> {
         self.phase = Phase::Fallback;
         self.state.session_id.clone_from(&self.req.session_id);
         self.state.used_model = None;
+        self.state.codex_thread_settings = None;
         self.state.emit(AgentEvent::Log {
             text: format!("Codex app-server unavailable ({reason}), using codex exec"),
         });
         // Have the supervisor terminate and reap the incompatible server before starting exec.
         Err(reason.into())
+    }
+
+    fn check_thread_settings(&mut self, result: &Value) -> Result<(), String> {
+        let mut fields = Vec::new();
+        for (key, label, requested) in [
+            ("reasoningEffort", "effort", self.settings.effort.as_deref()),
+            (
+                "serviceTier",
+                "service_tier",
+                self.settings.service_tier.as_deref(),
+            ),
+        ] {
+            // Older servers omit these fields. Explicit null means unset.
+            let Some(value) = result.get(key) else {
+                if let Some(want) = requested {
+                    fields.push(format!("{label}=unreported (requested {want})"));
+                }
+                continue;
+            };
+            let actual = value.as_str().unwrap_or("unset");
+            if let Some(want) = requested {
+                if actual != want && !(key == "serviceTier" && want == "default" && value.is_null())
+                {
+                    // This is a configuration failure, not a handshake failure.
+                    // Never retry the task through exec with a different setting.
+                    self.phase = Phase::Rejected;
+                    return Err(format!(
+                        "Codex {label} mismatch: requested {want}, thread returned {actual}. Check the model catalog and provider. No turn started."
+                    ));
+                }
+            }
+            fields.push(format!("{label}={actual}"));
+        }
+        if !fields.is_empty() {
+            let settings = fields.join(" ");
+            self.state.emit(AgentEvent::Log {
+                text: format!("Codex thread {settings}"),
+            });
+            self.state.codex_thread_settings = Some(settings);
+        }
+        Ok(())
     }
 
     fn receive(&mut self, msg: Value, stdin: &mut StdinHandle) -> Result<(), String> {
@@ -235,6 +283,12 @@ impl Client<'_> {
                 let mut params = json!({"cwd": req.cwd, "sandbox": sandbox,
                     "approvalPolicy": "on-request", "model": req.model, "modelProvider": req.provider,
                     "developerInstructions": req.worker_system_patch});
+                if let Some(effort) = &self.settings.effort {
+                    params["config"] = json!({"model_reasoning_effort": effort});
+                }
+                if let Some(tier) = &self.settings.service_tier {
+                    params["serviceTier"] = tier.as_str().into();
+                }
                 let method = if let Some(id) = &req.session_id {
                     params["threadId"] = id.as_str().into();
                     params["excludeTurns"] = true.into();
@@ -252,7 +306,15 @@ impl Client<'_> {
                 };
                 self.state.session_id = Some(thread_id.into());
                 self.state.used_model = result["model"].as_str().map(str::to_owned);
-                let params = json!({"threadId": thread_id, "input": [input(&self.req.effective_prompt)], "effort": self.req.effort});
+                self.check_thread_settings(result)?;
+                let mut params =
+                    json!({"threadId": thread_id, "input": [input(&self.req.effective_prompt)]});
+                if let Some(effort) = &self.settings.effort {
+                    params["effort"] = effort.as_str().into();
+                }
+                if let Some(tier) = &self.settings.service_tier {
+                    params["serviceTier"] = tier.as_str().into();
+                }
                 // Even a failed write may have put bytes on the wire. Only an
                 // explicit method rejection makes it safe to replay the prompt.
                 self.phase = Phase::Turn;
@@ -440,6 +502,7 @@ pub(super) fn run(
     let cancel = handle.cancel.clone();
     let mut client = Client {
         req,
+        settings: CodexSettings::from_request(req),
         state,
         handle,
         phase: Phase::Initialize,

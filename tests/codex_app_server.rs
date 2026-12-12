@@ -16,6 +16,8 @@ enum Scenario {
     StartUnsupported,
     ThreadDisconnect,
     ResumeRejected,
+    FastUnset,
+    EffortDowngraded,
     SteerUnsupported,
     SteerRejected,
     DisconnectedAfterStart,
@@ -32,7 +34,7 @@ fn exercise(scenario: Scenario) {
     INIT.call_once(|| std::env::set_var("CODEX_BIN", "/bin/sh"));
     let cwd = std::env::temp_dir().join(format!("codex-fixture-{}", next_call_id()));
     fs::create_dir(&cwd).unwrap();
-    let mut peer = String::from("set -eu\nprintf '%s\\n' \"$@\" > app-args\n");
+    let mut peer = String::from("set -eu\nprintf '%s\\n' \"$@\" >> app-args\n");
     if scenario == Scenario::BetweenTurns {
         peer.push_str("if test -f release; then turn=turn-b; else turn=turn-a; fi\n");
     }
@@ -50,6 +52,11 @@ fn exercise(scenario: Scenario) {
         let ack = rows.remove(ack);
         rows.push(ack);
     }
+    let mismatch = match scenario {
+        Scenario::FastUnset => Some("service_tier"),
+        Scenario::EffortDowngraded => Some("effort"),
+        _ => None,
+    };
     for row in rows {
         if let Some(client) = row["client"].as_str() {
             if client == "turn/steer" {
@@ -59,9 +66,27 @@ fn exercise(scenario: Scenario) {
                 peer.push_str("touch awaiting-steer\n");
             }
             peer.push_str("IFS= read -r line\nprintf '%s\\n' \"$line\" >> frames\n");
+            if mismatch.is_some() && client == "turn/start" {
+                break;
+            }
             continue;
         }
         let mut message = row["server"].clone();
+        if message["id"] == 2 {
+            match scenario {
+                Scenario::BetweenTurns => {
+                    message["result"]["reasoningEffort"] = "ultra".into();
+                    message["result"]["serviceTier"] = "priority".into();
+                }
+                Scenario::SteerUnsupported => {
+                    message["result"]["reasoningEffort"] = "xhigh".into();
+                    message["result"]["serviceTier"] = "default".into();
+                }
+                Scenario::FastUnset => message["result"]["serviceTier"] = Value::Null,
+                Scenario::EffortDowngraded => message["result"]["reasoningEffort"] = "max".into(),
+                _ => {}
+            }
+        }
         if scenario == Scenario::BetweenTurns && message["id"] == 4 {
             continue;
         }
@@ -123,6 +148,21 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
     if scenario == Scenario::ResumeRejected {
         args["session_id"] = "missing-thread".into();
     }
+    match scenario {
+        Scenario::BetweenTurns | Scenario::SteerUnsupported => {
+            args["effort"] = "ultra".into();
+            args["service_tier"] = "fast".into();
+            args["targets"] = if scenario == Scenario::BetweenTurns {
+                json!([{"harness":"codex"}])
+            } else {
+                json!([{"harness":"codex","effort":"xhigh","service_tier":"default"}])
+            };
+        }
+        Scenario::FastUnset => args["service_tier"] = "fast".into(),
+        Scenario::EffortDowngraded => args["effort"] = "ultra".into(),
+        Scenario::LateSteerAck => args["effort"] = "max".into(),
+        _ => {}
+    }
     let dispatch_args = args.clone();
     let worker = thread::spawn(move || execute_dispatch(&dispatch_args, Arc::default()));
     let steers = matches!(
@@ -156,12 +196,13 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
     let (failed, report) = worker.join().unwrap();
     assert_eq!(
         failed,
-        matches!(
-            scenario,
-            Scenario::DisconnectedAfterStart
-                | Scenario::ResumeRejected
-                | Scenario::DisconnectedAfterSteer
-        ),
+        mismatch.is_some()
+            || matches!(
+                scenario,
+                Scenario::DisconnectedAfterStart
+                    | Scenario::ResumeRejected
+                    | Scenario::DisconnectedAfterSteer
+            ),
         "{report}"
     );
     let frames: Vec<Value> = fs::read_to_string(cwd.join("frames"))
@@ -170,6 +211,10 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
         .map(|f| serde_json::from_str(f).unwrap())
         .collect();
     assert_eq!(frames[0]["method"], "initialize");
+    assert!(frames[0]["params"]["clientInfo"]["name"]
+        .as_str()
+        .unwrap()
+        .contains("codex"));
     let cli = fs::read_to_string(cwd.join("app-args")).unwrap();
     assert!(cli.contains("notify=[]") && cli.contains("mcp_servers.computer-use.enabled=false"));
     assert_eq!(cli.contains("mcp_servers={}"), scenario != Scenario::Live);
@@ -186,6 +231,51 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
         }
         assert_eq!(frames[2]["params"]["cwd"], json!(cwd));
         assert_eq!(frames[2]["params"]["sandbox"], "read-only");
+    }
+    if let Some(field) = mismatch {
+        assert!(report.contains(field), "{report}");
+        assert_eq!(frames.len(), 3, "unexpected turn after a settings mismatch");
+        assert!(!cwd.join("exec-args").exists());
+        fs::remove_dir_all(&cwd).unwrap();
+        return;
+    }
+    let expected = match scenario {
+        Scenario::BetweenTurns => Some(("ultra", "priority", 2)),
+        Scenario::SteerUnsupported => Some(("xhigh", "default", 1)),
+        _ => None,
+    };
+    for frame in &frames {
+        let params = &frame["params"];
+        let effort = match frame["method"].as_str() {
+            Some("thread/start" | "thread/resume") => &params["config"]["model_reasoning_effort"],
+            Some("turn/start") => &params["effort"],
+            _ => continue,
+        };
+        if let Some((level, tier, _)) = expected {
+            assert_eq!(effort, level);
+            assert_eq!(params["serviceTier"], tier);
+        } else {
+            assert!(params.get("serviceTier").is_none());
+            if scenario == Scenario::LateSteerAck {
+                assert_eq!(effort, "max");
+            } else {
+                assert!(effort.is_null());
+            }
+        }
+    }
+    if let Some((level, tier, launches)) = expected {
+        let exec = (scenario == Scenario::SteerUnsupported)
+            .then(|| fs::read_to_string(cwd.join("exec-args")).unwrap());
+        for setting in [
+            format!("model_reasoning_effort=\"{level}\""),
+            format!("service_tier=\"{tier}\""),
+        ] {
+            let flag = format!("-c\n{setting}\n");
+            assert_eq!(cli.matches(&flag).count(), launches, "{cli}");
+            if let Some(args) = &exec {
+                assert!(args.contains(&flag), "{args}");
+            }
+        }
     }
     if !matches!(
         scenario,
@@ -262,6 +352,10 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
     }
     match scenario {
         Scenario::BetweenTurns => {
+            assert!(
+                report.contains("Codex thread effort=ultra service_tier=priority"),
+                "{report}"
+            );
             let turns: Vec<_> = frames
                 .iter()
                 .filter(|frame| frame["method"] == "turn/start")
@@ -276,6 +370,12 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
             assert!(!cwd.join("exec-input").exists());
         }
         Scenario::Live | Scenario::LateSteerAck | Scenario::SteerRejected => {
+            if scenario == Scenario::LateSteerAck {
+                assert!(
+                    report.contains("effort=unreported (requested max)"),
+                    "{report}"
+                );
+            }
             assert!(report.contains("App-server reply."));
             assert!(!cwd.join("exec-input").exists());
         }
@@ -294,6 +394,8 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
             }
             let exec_input = fs::read_to_string(cwd.join("exec-input")).unwrap();
             if scenario == Scenario::SteerUnsupported {
+                assert!(report.contains("Codex settings unverified"), "{report}");
+                assert!(!report.contains("Codex thread effort="));
                 assert!(
                     !exec_input.contains("Initial task.")
                         && exec_input.contains("Adjust the answer.")
@@ -345,6 +447,16 @@ fn disconnect_during_thread_handshake_falls_back() {
 #[test]
 fn invalid_resume_is_reported_without_creating_a_thread() {
     exercise(Scenario::ResumeRejected);
+}
+
+#[test]
+fn explicit_fast_unset_stops_before_turn_without_exec() {
+    exercise(Scenario::FastUnset);
+}
+
+#[test]
+fn ultra_downgraded_to_max_stops_before_turn_without_exec() {
+    exercise(Scenario::EffortDowngraded);
 }
 
 #[test]

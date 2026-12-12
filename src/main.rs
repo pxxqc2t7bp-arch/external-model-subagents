@@ -160,6 +160,10 @@ fn cmd_run(args: &[String]) -> i32 {
                 i += 1;
             }
             "--quiet" | "-q" => quiet = true,
+            "--service-tier" | "--effort" if next.is_none_or(|s| s.starts_with('-')) => {
+                eprintln!("{flag} requires a value.");
+                return 2;
+            }
             "--service-tier" if next.is_some() => {
                 obj.insert("service_tier".into(), json!(next.unwrap()));
                 i += 1;
@@ -277,7 +281,8 @@ fn print_help() {
            -P, --provider <id>       Provider override (e.g. 'openai' vs 'litellm')\n  \
            -m, --model <id>          Model ID or shorthand\n  \
            -q, --quiet               Suppress live progress on stderr\n  \
-           --service-tier <fast|default>  Codex service tier\n  \
+           --effort <level>          Model-specific reasoning level (e.g. xhigh, max, ultra, persistent)\n  \
+           --service-tier <fast|priority|default>  Codex Fast maps to priority\n  \
            -C, --cwd <dir>           Target project directory\n  \
            --mode <plan|write|full>  Permission mode (default: plan)\n  \
            --rules <smart|on|off>    Project AGENTS.md/CLAUDE.md policy (default: smart)\n  \

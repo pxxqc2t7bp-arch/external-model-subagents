@@ -13,6 +13,29 @@ use std::path::Path;
 
 pub struct CodexAdapter;
 
+/// Shared by exec (including review and fallback) and the app-server RPCs.
+/// Fast is a display name. Reasoning levels are distinct, even above xhigh.
+pub(super) struct CodexSettings {
+    pub effort: Option<String>,
+    pub service_tier: Option<String>,
+}
+
+impl CodexSettings {
+    pub fn from_request(req: &RunRequest) -> Self {
+        Self {
+            effort: req.effort.as_deref().map(|s| s.trim().to_ascii_lowercase()),
+            service_tier: req.service_tier.as_deref().map(|s| {
+                let tier = s.trim();
+                match tier.to_ascii_lowercase().as_str() {
+                    "fast" | "priority" => "priority".into(),
+                    "default" => "default".into(),
+                    _ => tier.to_owned(),
+                }
+            }),
+        }
+    }
+}
+
 impl CodexAdapter {
     pub fn build_command(req: &RunRequest, bin: std::path::PathBuf) -> CommandSpec {
         let out_file = artifact_dir()
@@ -32,19 +55,22 @@ impl CodexAdapter {
         }
 
         if let Some(ref prov) = req.provider {
+            // Leave catalog selection to Codex. An empty model_catalog_json
+            // resolves to a directory and prevents even a valid provider starting.
             args.extend(["-c".into(), format!("model_provider=\"{prov}\"")]);
-            // When explicitly switching to official OpenAI subscription, clear custom catalog override.
-            if prov.eq_ignore_ascii_case("openai") {
-                args.extend(["-c".into(), "model_catalog_json=\"\"".into()]);
-            }
         }
         if let Some(ref m) = req.model {
             args.extend(["-m".into(), m.clone()]);
         }
-        if let Some(ref eff) = req.effort {
+        let settings = CodexSettings::from_request(req);
+        if let Some(eff) = settings.effort {
             args.extend(["-c".into(), format!("model_reasoning_effort=\"{eff}\"")]);
         }
-        if let Some(tier) = &req.service_tier {
+        if let Some(tier) = settings.service_tier {
+            if tier == "priority" {
+                // Codex drops priority when the Fast feature is disabled.
+                args.extend(["-c".into(), "features.fast_mode=true".into()]);
+            }
             args.extend(["-c".into(), format!("service_tier=\"{tier}\"")]);
         }
 

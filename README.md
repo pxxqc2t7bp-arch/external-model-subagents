@@ -26,6 +26,24 @@ Ultra-lightweight native **Rust MCP Server & CLI Hub** for orchestrating externa
 
 Requires Rust (`cargo`, edition 2021) on macOS or Linux. No hardcoded paths—works out of the box across `$HOME`, Mise, NVM, FNM, Volta, and Homebrew installations.
 
+## Codex reasoning and Fast mode
+
+Choose reasoning effort and speed independently. For a model that supports Ultra and Fast, run
+
+```sh
+ext-models run -H codex -m gpt-6.3-astra --effort ultra --service-tier fast "Review the current diff."
+```
+
+| Setting | CLI | MCP `dispatch` | Codex value |
+| --- | --- | --- | --- |
+| Reasoning | `--effort ultra` | `"effort": "ultra"` | The requested level, including distinct `xhigh`, `max`, `ultra` and `persistent` when supported |
+| Fast | `--service-tier fast` | `"service_tier": "fast"` | `priority` (also accepted directly) |
+| Standard speed | `--service-tier default` | `"service_tier": "default"` | `default` |
+
+Omit either option to inherit the Codex setting. Each entry in `targets` inherits the top-level effort and tier unless it supplies its own value. For mixed harnesses, set effort on each target according to model support.
+
+The app-server transcript records the thread settings before the prompt is sent. A conflicting response, including an unset tier for an explicit Fast request, stops the run. Older servers can omit a field, which the transcript marks as `unreported` when requested. The exec transport passes the same options without a thread readback. Thread settings describe the Codex session. Individual model requests and server-side scheduling can differ.
+
 ## Follow a dispatch in Antigravity
 
 After installing, restart the plugin's MCP server in Antigravity. Use `status` to check which harnesses are available. In an Antigravity client with MCP Apps support, a `dispatch` tool call opens an inline run view. For a three-harness review, replace the example `cwd` below with your workspace's absolute path.

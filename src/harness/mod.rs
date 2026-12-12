@@ -137,6 +137,8 @@ pub struct ParseState {
     pub events: Option<EventSink>,
     pub session_id: Option<String>,
     pub used_model: Option<String>,
+    /// Settings reported by the most recent app-server thread, if available.
+    pub codex_thread_settings: Option<String>,
     pub last_message: Option<String>,
     /// Number of completed turns seen in this target's Claude transcript.
     pub turn_no: u32,
@@ -196,6 +198,7 @@ impl ParseState {
         Self {
             session_id: None,
             used_model: None,
+            codex_thread_settings: None,
             last_message: None,
             turn_no: 0,
             claude_replayed_user: None,
@@ -404,7 +407,10 @@ pub fn execute_dispatch(args: &Value, cancel: Arc<AtomicBool>) -> (bool, String)
         .unwrap_or(DEFAULT_MAX_CHARS)
         .clamp(800, 40_000);
 
-    let targets = parse_targets(args);
+    let targets = match parse_targets(args) {
+        Ok(targets) => targets,
+        Err(error) => return (true, error),
+    };
     if targets.len() > 4 {
         return (
             true,
@@ -1075,6 +1081,7 @@ fn prepare_followup(
     };
     prep.spec = build_spec(prep.adapter, req, &prep.inventory)?;
     state.raw_tail = TailBuffer::new(32 * 1024);
+    state.codex_thread_settings = None;
     state.last_message = None;
     for msg in messages {
         state.emit(AgentEvent::Steer {
@@ -1165,6 +1172,11 @@ fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, S
     if let Some(m) = state.used_model.take().or(route.model) {
         meta.push(format!("model={m}"));
     }
+    if let Some(settings) = state.codex_thread_settings.take() {
+        meta.push(format!("Codex thread {settings}"));
+    } else if route.harness == "codex" && (req.effort.is_some() || req.service_tier.is_some()) {
+        meta.push("Codex settings unverified".into());
+    }
     if let Some(sid) = &state.session_id {
         meta.push(format!("session_id={sid}"));
     }
@@ -1220,50 +1232,62 @@ fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, S
     (failed, out)
 }
 
-fn parse_targets(args: &Value) -> Vec<DispatchTarget> {
-    fn tier(value: &Value) -> Option<String> {
-        value
-            .get("service_tier")?
-            .as_str()
-            .filter(|s| {
-                (1..=32).contains(&s.len())
-                    && s.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            })
-            .map(String::from)
+fn parse_targets(args: &Value) -> Result<Vec<DispatchTarget>, String> {
+    let parse = |target: &Value, multi: bool| {
+        let setting = |key: &str| -> Result<Option<String>, String> {
+            let Some(value) = target.get(key).or_else(|| args.get(key)) else {
+                return Ok(None);
+            };
+            if value.is_null() {
+                return Ok(None);
+            }
+            let id = value.as_str().unwrap_or_default().trim();
+            if !(1..=32).contains(&id.len())
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            {
+                return Err(format!("Invalid `{key}`: expected a short identifier."));
+            }
+            Ok(Some(id.to_owned()))
+        };
+        Ok(DispatchTarget {
+            harness: target
+                .get("harness")
+                .and_then(Value::as_str)
+                .map(canonical_harness_id),
+            provider: target
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(String::from),
+            model: target
+                .get("model")
+                .and_then(Value::as_str)
+                .map(String::from),
+            effort: setting("effort")?,
+            service_tier: setting("service_tier")?,
+            prompt_override: if multi {
+                target
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+            } else {
+                None
+            },
+        })
+    };
+    match args.get("targets").and_then(Value::as_array) {
+        Some(items) if !items.is_empty() => items.iter().map(|t| parse(t, true)).collect(),
+        _ => Ok(vec![parse(args, false)?]),
     }
-    if let Some(arr) = args.get("targets").and_then(Value::as_array) {
-        if !arr.is_empty() {
-            return arr
-                .iter()
-                .map(|t| DispatchTarget {
-                    service_tier: tier(t).or_else(|| tier(args)),
-                    harness: t
-                        .get("harness")
-                        .and_then(Value::as_str)
-                        .map(canonical_harness_id),
-                    provider: t.get("provider").and_then(Value::as_str).map(String::from),
-                    model: t.get("model").and_then(Value::as_str).map(String::from),
-                    effort: t.get("effort").and_then(Value::as_str).map(String::from),
-                    prompt_override: t.get("prompt").and_then(Value::as_str).map(String::from),
-                })
-                .collect();
-        }
+}
+
+#[test]
+fn malformed_settings_do_not_silently_fall_back_to_defaults() {
+    for (key, value) in [("effort", "max\""), ("service_tier", "fast!")] {
+        let args = json!({"targets":[{"harness":"codex", (key):value}]});
+        assert!(parse_targets(&args).unwrap_err().contains(key));
     }
-    vec![DispatchTarget {
-        service_tier: tier(args),
-        harness: args
-            .get("harness")
-            .and_then(Value::as_str)
-            .map(canonical_harness_id),
-        provider: args
-            .get("provider")
-            .and_then(Value::as_str)
-            .map(String::from),
-        model: args.get("model").and_then(Value::as_str).map(String::from),
-        effort: args.get("effort").and_then(Value::as_str).map(String::from),
-        prompt_override: None,
-    }]
 }
 
 /// Build the `status` JSON report (capabilities, models, providers, and live Rust heap stats).

@@ -188,16 +188,42 @@ fn dummy_request() -> RunRequest {
 }
 
 #[test]
-fn codex_service_tier_is_forwarded() {
-    let req = RunRequest {
-        service_tier: Some("fast".into()),
-        ..dummy_request()
-    };
-    let spec = CodexAdapter::build_command(&req, "codex".into());
-    assert!(spec
+fn codex_exec_keeps_effort_independent_of_speed() {
+    for (effort, tier, expected) in [
+        ("ultra", "fast", "priority"),
+        ("Max", "priority", "priority"),
+        ("XHigh", "Fast", "priority"),
+        ("persistent", "default", "default"),
+        ("high", "custom", "custom"),
+    ] {
+        let req = RunRequest {
+            effort: Some(effort.into()),
+            service_tier: Some(tier.into()),
+            provider: Some("openai".into()),
+            ..dummy_request()
+        };
+        let spec = CodexAdapter::build_command(&req, "codex".into());
+        let flags: Vec<_> = spec
+            .args
+            .windows(2)
+            .filter(|p| p[0] == "-c")
+            .map(|p| p[1].as_str())
+            .collect();
+        assert!(flags.contains(&"model_provider=\"openai\""));
+        assert!(!flags.contains(&"model_catalog_json=\"\""));
+        assert_eq!(
+            flags.contains(&"features.fast_mode=true"),
+            expected == "priority"
+        );
+        let effort_flag = format!("model_reasoning_effort=\"{}\"", effort.to_ascii_lowercase());
+        assert!(flags.contains(&effort_flag.as_str()));
+        assert!(flags.contains(&format!("service_tier=\"{expected}\"").as_str()));
+    }
+    let spec = CodexAdapter::build_command(&dummy_request(), "codex".into());
+    assert!(!spec
         .args
-        .windows(2)
-        .any(|pair| pair == ["-c", "service_tier=\"fast\""]));
+        .iter()
+        .any(|arg| arg.starts_with("service_tier=") || arg.starts_with("model_reasoning_effort=")));
 }
 
 #[test]
