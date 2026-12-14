@@ -8,6 +8,7 @@
 - 符合条件的只读 Codex 任务空闲超时后可在原会话续接，最多两次。保留原模型、推理强度和速度设置。会话默认持久化，可用 `--ephemeral` 创建临时会话。
 - 新增工作树交付检查、补丁预览、DAG 任务编排、调用预算和配额冷却。
 - 提供三平台预编译插件和 SHA-256 校验值。macOS 版适用于 Apple 芯片，使用临时签名，未经 Apple 公证。Windows 的跨进程侧边栏监控为只读。
+- 为满足 1 MiB 体积限制，Linux 和 Windows 的 x64 精简版在发生 Rust panic 时会退出整个 MCP 进程。
 
 ### Highlights
 
@@ -15,6 +16,7 @@
 - Continue eligible idle Codex sessions up to twice with the original settings. Sessions persist by default. Use `--ephemeral` for a temporary session.
 - Preview worktree patches, verify delivery, orchestrate DAGs, set dispatch budgets and respect provider cooldowns.
 - Install prebuilt plugins with SHA-256 checksums. The Apple Silicon binary is ad hoc signed and unnotarized. Windows sidecar monitoring of other processes is read-only.
+- To fit the 1 MiB limit, the compact Linux and Windows x64 builds exit the entire MCP process on a Rust panic.
 
 ## [3.0.0] - 2026-11-28
 

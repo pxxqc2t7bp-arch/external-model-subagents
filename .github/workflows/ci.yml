@@ -58,12 +58,22 @@ jobs:
         run: cargo build --locked --release
       - name: Build compact Windows executable and test PowerShell installation
         shell: bash
+        env:
+          # Keep MSVC unwind tables out of the compact distribution only.
+          CARGO_PROFILE_RELEASE_PANIC: abort
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: >-
+            -Cllvm-args=-enable-machine-outliner=always
+            -Cllvm-args=-enable-merge-functions=1
+            -Cllvm-args=-machine-outliner-reruns=3
+            -Cllvm-args=-ir-outliner
+            -Cllvm-args=-enable-linkonceodr-outlining
+            -Clink-arg=/OPT:REF,ICF
         run: |
           toolchain=nightly-2026-11-25
           rustup toolchain install "$toolchain" --profile minimal --component rust-src --no-self-update
           rustup run "$toolchain" cargo build --release --locked --bin ext-models-mcp \
-            --target x86_64-pc-windows-msvc -Zbuild-std=std,panic_unwind \
-            -Zbuild-std-features=optimize_for_size,panic-unwind
+            --target x86_64-pc-windows-msvc -Zbuild-std=std,panic_abort \
+            -Zbuild-std-features=optimize_for_size
           python scripts/release.py package target/x86_64-pc-windows-msvc/release/ext-models-mcp.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -68,7 +68,7 @@ flowchart TD
 ./scripts/install.sh
 ```
 
-安装脚本通过 rustup 按需安装 `nightly-2026-11-25` 和 `rust-src`，仅用于构建精简发布包。为满足 1 MiB 限制，x86-64 GNU/Linux 发布包遇到 Rust panic 会退出进程。
+安装脚本通过 rustup 按需安装 `nightly-2026-11-25` 和 `rust-src`，仅用于构建精简发布包。为满足 1 MiB 限制，Linux 和 Windows 的 x64 精简版在发生 Rust panic 时会退出整个 MCP 进程。
 
 ## 原生 Subagents 对话面板
 

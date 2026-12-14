@@ -9,7 +9,7 @@ cargo test
 cargo test --release -- --ignored
 ```
 
-Run `./scripts/build-release.sh` to build the same binary as the installer and the 1 MiB CI check. The script prints the executable path and uses rustup to install the pinned nightly and Rust sources if missing. It builds the standard library with size optimizations. Only the x86-64 GNU/Linux distribution uses `panic=abort`. Stable Rust remains the default for development and tests.
+Run `./scripts/build-release.sh` to build the same binary as the installer and the 1 MiB CI check. The script prints the executable path and uses rustup to install the pinned nightly and Rust sources if missing. It builds the standard library with size optimizations. The compact x86-64 GNU/Linux and Windows builds use `panic=abort` to fit the size limit. Stable Rust remains the default for development and tests.
 
 ## Publishing a release
 

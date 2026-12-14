@@ -68,7 +68,7 @@ The installer copies the plugin to `~/.gemini/config/plugins/external-model-suba
 ./scripts/install.sh
 ```
 
-The installer uses rustup to add `nightly-2026-11-25` with `rust-src` if needed. Only the compact release build uses this toolchain. The x86-64 GNU/Linux package exits on Rust panic to meet the 1 MiB limit.
+The installer uses rustup to add `nightly-2026-11-25` with `rust-src` if needed. Only the compact release build uses this toolchain. To fit the 1 MiB limit, the compact Linux and Windows x64 builds exit the entire MCP process on a Rust panic.
 
 ## Live Subagents panel
 
