@@ -190,6 +190,7 @@ fn host_environment_depth_and_secrets_stop_at_the_process_boundary() {
     let fixture = Fixture::new(
         "boundary",
         r#"set -eu
+cat >/dev/null
 test -z "${ANTIGRAVITY_TOP+x}${aNtiGRaviTy_Mixed+x}${AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP+x}"
 printf '%s\n' "$PHASE0_TEST_API_KEY" >&2
 printf '{"reply":"depth=%s %s"}\n' "$EXT_MODELS_NESTED_DEPTH" "$PHASE0_TEST_API_KEY""#,
@@ -217,7 +218,7 @@ printf '{"reply":"depth=%s %s"}\n' "$EXT_MODELS_NESTED_DEPTH" "$PHASE0_TEST_API_
             cmd.env("EXT_MODELS_MAX_DEPTH", max.to_string());
         }
         let output = run(&mut cmd);
-        assert_eq!(output.status.success(), depth <= max);
+        assert_eq!(output.status.success(), depth <= max, "{output:?}");
         let out = String::from_utf8(output.stdout).unwrap();
         let err = String::from_utf8(output.stderr).unwrap();
         assert!(format!("{out}{err}").contains(expected), "{out}{err}");
