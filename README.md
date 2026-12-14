@@ -56,6 +56,8 @@ flowchart TD
 ./scripts/install.sh
 ```
 
+The installer uses rustup to add `nightly-2026-11-25` with `rust-src` if needed. Only the compact release build uses this toolchain. The x86-64 GNU/Linux package exits on Rust panic to meet the 1 MiB limit.
+
 ## Live Subagents panel
 
 Call `dispatch` to run a job. Clients that negotiate MCP Apps open the live run view directly on `dispatch`; the panel uses app-only controls to attach, follow events, steer, cancel and resume. The model still sees just `dispatch` and `status`. For a CLI job, `ext-models-mcp run` prints the turn ID and live progress to stderr. `status({view:"turn", turn_id:"t…"})` returns a structured, read-only snapshot.

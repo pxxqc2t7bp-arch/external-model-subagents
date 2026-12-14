@@ -56,6 +56,8 @@ flowchart TD
 ./scripts/install.sh
 ```
 
+安装脚本通过 rustup 按需安装 `nightly-2026-11-25` 和 `rust-src`，仅用于构建精简发布包。为满足 1 MiB 限制，x86-64 GNU/Linux 发布包遇到 Rust panic 会退出进程。
+
 ## 原生 Subagents 对话面板
 
 调用 `dispatch` 即可启动任务。协商了 MCP Apps 能力的客户端直接在 `dispatch` 上显示实时面板；面板通过专用工具连接任务、读取事件、引导、取消和继续执行。模型仍只看到 `dispatch` 和 `status`。命令行任务用 `ext-models-mcp run` 启动，stderr 输出会话 ID 和实时进度。`status({view:"turn", turn_id:"t…"})` 返回结构化只读快照。
