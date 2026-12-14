@@ -5,7 +5,7 @@ Ultra-lightweight native **Rust MCP Server & CLI Hub** for orchestrating externa
 ## Key Design Highlights
 
 - **Tiny Runtime Footprint**: Replaces multiple idle Node.js MCP servers (`~58 MB` RSS) with **1 native pure-`std` Rust binary** (`~500 KB` binary, `~2 MB` idle RSS, `0.0%` idle CPU) guarded by a `#[global_allocator]` hard heap ceiling (`EXT_MODELS_MAX_HEAP_MB=16`) and structurally bounded `64 KiB` streaming line buffers.
-- **Minimal Passive Context (~76% Fewer Tokens/Turn)**: Exposes just 2 unified MCP tools (`dispatch`, `status`) with zero redundant background subagent definitions.
+- **Three model-visible MCP tools**. Use `status` for inventory, `dispatch` to start work, and `manage_run` to supervise targets. The inline app keeps its own UI controls.
 - **Provider-Aware & Subscription/Gateway Safe Routing**:
   - Cleanly separates **Official Subscriptions (OAuth)** from **Custom Model Gateways** (LiteLLM, OneAPI, OpenRouter, Bedrock, Vertex, corporate hubs) per `(harness, provider)`.
   - Supports per-call `provider` switching (e.g., `provider: "openai"` vs `provider: "litellm"`) without editing global `~/.codex/config.toml`.
@@ -43,6 +43,37 @@ ext-models run -H codex -m gpt-6.3-astra --effort ultra --service-tier fast "Rev
 Omit either option to inherit the Codex setting. Each entry in `targets` inherits the top-level effort and tier unless it supplies its own value. For mixed harnesses, set effort on each target according to model support.
 
 The app-server transcript records the thread settings before the prompt is sent. A conflicting response, including an unset tier for an explicit Fast request, stops the run. Older servers can omit a field, which the transcript marks as `unreported` when requested. The exec transport passes the same options without a thread readback. Thread settings describe the Codex session. Individual model requests and server-side scheduling can differ.
+
+## Supervise subagents from the Antigravity conversation
+
+To keep the main agent free to check work and provide additional instructions, set `background: true` on MCP `dispatch`. The normal synchronous behavior remains the default. A background receipt returns `runs[].call_id` and any rejected targets before execution finishes. Always check each target's final status. Keep the MCP connection open. For independent CLI jobs, `manage_run` also talks to existing workers on the same machine and temporary directory.
+
+```json
+{"background":true,"cwd":"/path/to/project","mode":"plan","prompt":"Review the current diff and identify missing tests.","targets":[{"harness":"codex"},{"harness":"claude"}]}
+```
+
+Use the returned target ID in these `manage_run` calls. A group ID can also identify its first target, so address each sibling explicitly.
+
+| Goal | Arguments |
+| --- | --- |
+| List active targets | `{"action":"list"}` |
+| Check recent progress and delivery mode | `{"action":"inspect","call_id":"c1234_1"}` |
+| Share a verified finding | `{"action":"steer","call_id":"c1234_1","text":"The other reviewer covered parsing. Focus on cancellation during a retry."}` |
+| Watch for delivery after the returned sequence number | `{"action":"inspect","call_id":"c1234_1","after":12,"wait_ms":15000}` |
+| Request cancellation for exactly one target | `{"action":"cancel","call_id":"c1234_1"}` |
+| Read its terminal report | `{"action":"result","call_id":"c1234_1"}` |
+| Continue an eligible failed or timed-out Codex thread | `{"action":"resume","call_id":"c1234_1"}` |
+
+A steer is initially `queued`. Follow the returned `seq` with `inspect`. Delivery can be `live`, `next_turn`, `undelivered` or `unconfirmed`. A live steer does not force an interruption. Next-turn instructions wait for the current turn to succeed. Inspect uncertain delivery before sending anything again. Cancellation also needs a terminal status check.
+
+Progress pages omit reasoning and raw tool output. Without `after`, inspection reads the latest eight journal records. Use `after: 0` for the beginning and then the page's `seq` until `done`. `result` returns the saved report or the worker's artifact. Use `full: true` for the original artifact, and pass each `next_offset` as `offset` with the same options to read the next page. A resumed task returns a fresh call ID for the same native session.
+
+The CLI accepts the same JSON through an argument or stdin. CLI `resume` stays attached until the resumed worker stops.
+
+```sh
+ext-models manage '{"action":"list"}'
+ext-models manage '{"action":"inspect","call_id":"c1234_1"}'
+```
 
 ## Follow a dispatch in Antigravity
 

@@ -276,7 +276,7 @@ fn route(method: &str, target: &str, body: &[u8]) -> Response {
     Ok(Body::Json(value))
 }
 
-fn disk_status(id: &str, status: Option<&str>) -> String {
+pub(crate) fn disk_status(id: &str, status: Option<&str>) -> String {
     match status {
         Some(state) if state != "running" => state,
         _ if control::parse_call_pid(id).is_some_and(control::pid_alive) => "running",
@@ -337,15 +337,7 @@ fn poll(id: &str, query: &str) -> Result<Value, Failure> {
     let path = events::journal_path(id).map_err(|err| (500, err.to_string()))?;
     let deadline = Instant::now() + Duration::from_millis(wait_ms);
     loop {
-        let live = control::forward_control(id, &json!({"op":"list"}))
-            .ok()
-            .and_then(|mut reply| {
-                reply["runs"]
-                    .as_array_mut()?
-                    .iter_mut()
-                    .find(|run| run["call_id"] == id)
-                    .map(Value::take)
-            });
+        let live = control::find_run(id);
         let (status, latest, controllable) = if let Some(run) = live.as_ref() {
             (
                 run["status"].as_str().unwrap_or("running").to_owned(),

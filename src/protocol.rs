@@ -88,7 +88,7 @@ pub fn id_to_key(id: &Value) -> String {
     id.to_string()
 }
 
-/// Ultra-compact MCP tool definitions (`dispatch` + `status`) minimizing schema context tokens.
+/// Model-visible tools work with or without MCP Apps support.
 pub fn tools_schema() -> Value {
     json!([
         {
@@ -98,6 +98,7 @@ pub fn tools_schema() -> Value {
                 "type": "object",
                 "properties": {
                     "prompt": { "type": "string", "description": "Goal, file paths, constraints, and verification commands." },
+                    "background": { "type": "boolean", "default": false, "description": "Return target call IDs immediately for supervision via manage_run. Keep this MCP server connected." },
                     "cwd": { "type": "string", "description": "Workspace directory path." },
                     "harness": { "type": "string", "description": "Target CLI ('codex'|'claude'|'trae'|'zcode'|'auto')." },
                     "provider": { "type": "string", "description": "Optional provider override (e.g. 'openai' subscription vs 'litellm' gateway)." },
@@ -134,6 +135,22 @@ pub fn tools_schema() -> Value {
                 "properties": {
                     "cwd": { "type": "string", "description": "Optional workspace path to include project-scoped MCPs." },
                     "probe_models": { "type": "boolean", "description": "Refresh uncached dynamic CLI model lists (e.g. Trae)." }
+                }
+            }
+        },
+        {
+            "name": "manage_run",
+            "description": "Supervise one of your external subagents, including background CLI runs. List active IDs, inspect progress, steer with text, cancel, resume eligible stopped Codex sessions or read a terminal result. Use a target call_id, never a session ID. Queued is not delivered: check inspect for live or next_turn.",
+            "inputSchema": {
+                "type": "object", "required": ["action"], "additionalProperties": false,
+                "properties": {
+                    "action": {"type":"string","enum":["list","inspect","steer","cancel","resume","result"]},
+                    "call_id": {"type":"string","description":"Required except for list."},
+                    "text": {"type":"string","description":"Steer only. Send a concise correction or verified evidence within the original scope."},
+                    "after": {"type":"integer","minimum":0,"description":"Inspect events after seq. Omit for recent progress."},
+                    "wait_ms": {"type":"integer","minimum":0,"maximum":15000,"description":"Wait for new events with inspect and after."},
+                    "offset": {"type":"integer","minimum":0,"description":"Continue a result page at next_offset."},
+                    "full": {"type":"boolean","description":"Read the original reply artifact instead of the compact report."}
                 }
             }
         }

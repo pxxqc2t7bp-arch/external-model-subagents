@@ -2,6 +2,7 @@ pub mod alloc_cap;
 pub mod control;
 pub mod events;
 pub mod harness;
+pub mod management;
 pub mod mcp_server;
 pub mod protocol;
 pub mod runs;

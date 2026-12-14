@@ -84,7 +84,7 @@ fn write_json(stream: &UnixStream, value: &Value) -> io::Result<()> {
     writer.flush()
 }
 
-fn summary(run: &runs::RunHandle) -> Value {
+pub(crate) fn summary(run: &runs::RunHandle) -> Value {
     let status = *run.status.lock().unwrap_or_else(|err| err.into_inner());
     let (seq, elapsed, duration) = run
         .events
@@ -183,4 +183,17 @@ pub fn forward_control(call_id: &str, req: &Value) -> Result<Value, String> {
     artifact_dir()
         .and_then(|dir| exchange(&dir.join(format!("ctl-{pid}.sock")), req))
         .map_err(|err| err.to_string())
+}
+
+/// Older CLI workers already implement list, including their current transport.
+pub(crate) fn find_run(id: &str) -> Option<Value> {
+    if let Some(run) = runs::registry().get(id) {
+        return Some(summary(&run));
+    }
+    let mut reply = forward_control(id, &json!({"op":"list"})).ok()?;
+    reply["runs"]
+        .as_array_mut()?
+        .iter_mut()
+        .find(|run| run["call_id"] == id)
+        .map(Value::take)
 }

@@ -24,6 +24,7 @@ fn main() {
         None | Some("mcp") => serve_stdio(),
         Some("status") => cmd_status(&args[1..]),
         Some("run") => cmd_run(&args[1..]),
+        Some("manage") => cmd_manage(&args[1..]),
         Some("ui") => cmd_ui(&args[1..]),
         Some("watch") => cmd_watch(&args[1..]),
         Some("-h") | Some("--help") | Some("help") => {
@@ -40,6 +41,55 @@ fn main() {
         }
     };
     process::exit(code);
+}
+
+fn cmd_manage(args: &[String]) -> i32 {
+    let raw = match args {
+        [s] if s == "-" => {
+            let mut text = String::new();
+            if io::stdin().take(65537).read_to_string(&mut text).is_err() || text.len() > 65536 {
+                eprintln!("Expected up to 64 KiB of JSON on stdin.");
+                return 2;
+            }
+            text
+        }
+        [s] if !s.starts_with('-') => s.clone(),
+        _ => {
+            eprintln!("Usage: ext-models manage '<manage_run JSON>' (or - for stdin)");
+            return 2;
+        }
+    };
+    let Ok(args) = serde_json::from_str::<Value>(&raw) else {
+        eprintln!("Expected a manage_run JSON object.");
+        return 2;
+    };
+    let resume = args["action"] == "resume";
+    let _ctl = resume.then(ext_models_mcp::control::start_server);
+    match ext_models_mcp::management::manage(&args, &AtomicBool::new(false)) {
+        Ok(reply) => {
+            println!("{reply}");
+            // A CLI process owns its resumed worker until the run is finished.
+            if resume {
+                let id = reply["call_id"].as_str().unwrap();
+                if let Some(run) = ext_models_mcp::runs::registry().get(id) {
+                    use ext_models_mcp::runs::RunStatus;
+                    loop {
+                        let status = *run.status.lock().unwrap_or_else(|e| e.into_inner());
+                        if status != RunStatus::Running {
+                            return i32::from(status != RunStatus::Completed);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                }
+                return 1;
+            }
+            0
+        }
+        Err(reason) => {
+            println!("{}", json!({"ok":false,"reason":reason}));
+            1
+        }
+    }
 }
 
 fn cmd_ui(args: &[String]) -> i32 {
@@ -279,7 +329,8 @@ fn print_help() {
            ext-models-mcp ui [--port <N>]             Start the local sidecar dashboard\n  \
            ext-models-mcp status [--probe] [--cwd D]  Inspect harnesses, providers, models & heap\n  \
            ext-models-mcp run [OPTIONS] [PROMPT|-]    Run a task directly (reads stdin if '-')\n  \
-           ext-models watch <call_id>                 Follow a target's transcript until it ends\n\n\
+           ext-models watch <call_id>                 Follow a target's transcript until it ends\n  \
+           ext-models manage <JSON|->                 manage_run: list, inspect, steer, cancel, resume, result\n\n\
          RUN OPTIONS:\n  \
            -H, --harness <codex|claude|trae|zcode|auto>\n  \
            -P, --provider <id>       Provider override (e.g. 'openai' vs 'litellm')\n  \

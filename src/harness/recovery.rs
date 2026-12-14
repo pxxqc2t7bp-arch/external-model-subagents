@@ -9,7 +9,7 @@ use crate::{
     stream,
 };
 use serde_json::{json, Value};
-use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt, sync::mpsc, thread, time::Instant};
+use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt, time::Instant};
 
 pub(super) const CONTINUE: &str = "Continue the interrupted task in this session. Preserve the original constraints, use the evidence already collected and finish the remaining work. Do not repeat completed actions. If the result is already complete, return it.";
 
@@ -131,7 +131,7 @@ pub(crate) fn launch(id: &str) -> Result<Value, String> {
         .map(std::path::Path::new)
         .filter(|p| p.is_absolute() && p.is_dir())
         .ok_or("Original workspace unavailable")?;
-    let mut args = json!({"harness":"codex","mode":"plan","capabilities":"code",
+    let mut args = json!({"harness":"codex","mode":"plan","capabilities":"code","background":true,
         "session_id":sid,"cwd":cwd,"prompt":CONTINUE,"max_auto_resumes":0});
     for key in [
         "model",
@@ -163,24 +163,7 @@ pub(crate) fn launch(id: &str) -> Result<Value, String> {
                 e.to_string()
             }
         })?;
-    let (tx, rx) = mpsc::channel();
-    let launched = thread::Builder::new()
-        .name("ext-resume".into())
-        .stack_size(crate::control::THREAD_STACK)
-        .spawn(move || {
-            let _guard = guard;
-            let (_, report) = super::dispatch(&args, Default::default(), Some(tx.clone()));
-            let _ = tx.send(Err(report));
-        });
-    if let Err(e) = launched {
+    super::launch_background(args, Default::default(), guard).inspect_err(|_| {
         let _ = std::fs::remove_file(claim);
-        return Err(e.to_string());
-    }
-    match rx.recv().map_err(|_| "Continuation worker stopped")? {
-        Ok(call_id) => Ok(json!({"ok":true,"call_id":call_id})),
-        Err(reason) => {
-            let _ = std::fs::remove_file(claim);
-            Err(reason)
-        }
-    }
+    })
 }

@@ -213,8 +213,9 @@ impl ParseState {
                     kind: crate::events::ToolKind::Mcp,
                     ..
                 }
-                | AgentEvent::Steer { .. }
-        ) {
+        ) || matches!(&ev, AgentEvent::Steer { delivery, .. }
+            if !matches!(delivery.as_str(), "live" | "next_turn"))
+        {
             self.unsafe_to_continue = true;
         }
         if let Some(sink) = &mut self.events {
@@ -353,10 +354,32 @@ pub fn execute_dispatch(args: &Value, cancel: Arc<AtomicBool>) -> (bool, String)
     dispatch(args, cancel, None)
 }
 
+/// Keep the admission permit until all targets finish. Return only after
+/// registration, so even a very fast first steer can find the exact worker.
+pub(crate) fn launch_background(
+    args: Value,
+    cancel: Arc<AtomicBool>,
+    guard: crate::mcp_server::DispatchAdmissionGuard,
+) -> Result<Value, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::Builder::new()
+        .name("ext-background".into())
+        .stack_size(crate::control::THREAD_STACK)
+        .spawn(move || {
+            let _guard = guard;
+            let (_, report) = dispatch(&args, cancel, Some(tx.clone()));
+            // Validation can fail before any targets are registered.
+            let _ = tx.send(Err(report));
+        })
+        .map_err(|e| e.to_string())?;
+    rx.recv()
+        .map_err(|_| "Background dispatch stopped before registration")?
+}
+
 fn dispatch(
     args: &Value,
     cancel: Arc<AtomicBool>,
-    ready: Option<std::sync::mpsc::Sender<Result<String, String>>>,
+    ready: Option<std::sync::mpsc::Sender<Result<Value, String>>>,
 ) -> (bool, String) {
     runs::registry().sweep();
     let raw_prompt = args
@@ -542,12 +565,22 @@ fn dispatch(
             .map(|plan| plan.recording.handle.clone()),
     );
     if let Some(tx) = ready {
-        let _ = tx.send(
-            plans[0]
-                .as_ref()
-                .map(|_| group_id.clone())
-                .map_err(Clone::clone),
-        );
+        let mut accepted = Vec::new();
+        let mut rejected = Vec::new();
+        for (index, plan) in plans.iter().enumerate() {
+            match plan {
+                Ok(p) => accepted.push(crate::control::summary(&p.recording.handle)),
+                Err(reason) => rejected.push(json!({"index":index + 1, "reason":reason})),
+            }
+        }
+        if !accepted.is_empty() {
+            let mut receipt =
+                json!({"ok":true,"group_id":group_id,"runs":accepted,"rejected":rejected});
+            if !multi {
+                receipt["call_id"] = group_id.clone().into();
+            }
+            let _ = tx.send(Ok(receipt));
+        }
     }
 
     let execute = move |plan: Result<TargetPlan, String>, deps: &Deps| match plan
@@ -744,11 +777,28 @@ impl RunRecording {
                 text: message.clone(),
             });
         }
-        format!(
+        let report = format!(
             "[id={} | transcript={}]\n\n{message}",
             self.handle.call_id,
             self.transcript().display()
-        )
+        );
+        self.save_report(&report);
+        report
+    }
+
+    fn save_report(&self, text: &str) {
+        // The caller already received its background receipt. Preserve the
+        // dispatch header and worktree patch details alongside the raw reply.
+        if self.handle.fingerprint["background"] == true {
+            let name = format!("{}.report", self.handle.call_id);
+            if crate::stream::write_artifact(&name, text).is_none() {
+                if let Some(events) = &self.handle.events {
+                    events.emit(AgentEvent::Log {
+                        text: "Could not save the background report".into(),
+                    });
+                }
+            }
+        }
     }
 
     fn finish(&mut self, status: RunStatus, name: &str, duration_ms: u64) {
@@ -1417,6 +1467,7 @@ fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, S
     } else {
         RunStatus::Completed
     };
+    recording.save_report(&out);
     recording.finish(status, status.status_str(), outcome.duration_ms);
     if let Some(error) = recording.state.events.as_ref().unwrap().journal().error() {
         out.push_str(&format!("\n[transcript write failed: {error}]"));

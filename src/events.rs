@@ -255,6 +255,7 @@ pub struct DiskRunSummary {
     pub steering: String,
     pub transport: String,
     pub status: Option<String>,
+    pub(crate) session_id: Option<String>,
     pub(crate) continuation: Option<Value>,
     pub duration_ms: Option<u64>,
     pub seq: u64,
@@ -288,6 +289,7 @@ pub fn read_disk_summary(path: &Path) -> Option<DiskRunSummary> {
         steering: field("steering"),
         transport: field("transport"),
         status: None,
+        session_id: None,
         continuation: None,
         duration_ms: None,
         seq: first["seq"].as_u64().unwrap_or_default(),
@@ -307,6 +309,7 @@ pub fn read_disk_summary(path: &Path) -> Option<DiskRunSummary> {
         summary.seq = seq;
         match kind {
             "session" => {
+                summary.session_id = event["session_id"].as_str().map(str::to_owned);
                 summary.continuation = event.get("continuation").cloned();
             }
             "status" => {

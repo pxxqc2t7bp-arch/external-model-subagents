@@ -207,6 +207,11 @@ fn spawn_tool_call(id: Value, params: &Value, ctx: &ToolCtx) {
     let ui = ctx.caps.ui();
     let result = match name {
         "dispatch" => {
+            if args.get("background").is_some_and(|v| !v.is_boolean()) {
+                ctx.writer
+                    .send_result(id, text_result("background must be a boolean".into(), true));
+                return;
+            }
             let guard = match try_admit_dispatch(args) {
                 Ok(g) => g,
                 Err(msg) => {
@@ -216,9 +221,19 @@ fn spawn_tool_call(id: Value, params: &Value, ctx: &ToolCtx) {
             };
             let args = args.clone();
             spawn_worker(id, ctx, token(), move |cancel| {
+                if args["background"] == true {
+                    return app_result(crate::harness::launch_background(args, cancel, guard));
+                }
                 let _guard = guard;
                 let (is_error, text) = execute_dispatch(&args, cancel);
                 text_result(text, is_error)
+            });
+            return;
+        }
+        "manage_run" => {
+            let args = args.clone();
+            spawn_worker(id, ctx, None, move |cancel| {
+                app_result(crate::management::manage(&args, &cancel))
             });
             return;
         }

@@ -15,8 +15,17 @@ static CALL_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Generate a short deterministic call ID (`c<pid>_<seq>`) for zero-copy handoff files.
 pub fn next_call_id() -> String {
-    let seq = CALL_SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("c{}_{}", std::process::id(), seq)
+    // A reused PID must not overwrite an earlier task or expose a stale report.
+    loop {
+        let seq = CALL_SEQ.fetch_add(1, Ordering::Relaxed);
+        let id = format!("c{}_{}", std::process::id(), seq);
+        let dir = std::env::temp_dir().join("ext-models");
+        if !dir.join(format!("{id}.events.jsonl")).exists()
+            && !dir.join(format!("{id}.report")).exists()
+        {
+            return id;
+        }
+    }
 }
 
 /// Ensure `/tmp/ext-models` exists with owner-only `0o700` permissions.
@@ -63,7 +72,7 @@ pub(crate) fn safe_call_id(call_id: &str) -> String {
 }
 
 /// Resolve a `handoff_from` call ID (e.g. `"c1234_1"`) to its saved Markdown artifact content.
-pub fn read_handoff(call_id: &str, max_bytes: usize) -> Result<String, String> {
+pub(crate) fn handoff_path(call_id: &str) -> Result<PathBuf, String> {
     let safe_id = safe_call_id(call_id);
     if safe_id.is_empty() {
         return Err(format!("invalid handoff_from id: '{call_id}'"));
@@ -90,7 +99,11 @@ pub fn read_handoff(call_id: &str, max_bytes: usize) -> Result<String, String> {
                 )
             })?
     };
-    read_file_capped(&target, max_bytes)
+    Ok(target)
+}
+
+pub fn read_handoff(call_id: &str, max_bytes: usize) -> Result<String, String> {
+    read_file_capped(&handoff_path(call_id)?, max_bytes)
 }
 
 /// Read a local context file capped at `max_bytes` on a valid UTF-8 boundary.

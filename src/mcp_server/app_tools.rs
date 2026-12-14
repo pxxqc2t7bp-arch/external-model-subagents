@@ -118,7 +118,7 @@ pub(crate) fn steer(args: &Value) -> Result<Value, String> {
     }
     let sink = run.events.as_ref().ok_or("Run has no transcript")?;
     let mut journal = sink.journal();
-    journal.append(&AgentEvent::Steer {
+    let seq = journal.append(&AgentEvent::Steer {
         text: text.into(),
         delivery: "queued".into(),
     });
@@ -130,7 +130,12 @@ pub(crate) fn steer(args: &Value) -> Result<Value, String> {
         interrupt,
     });
     run.steer_cv.notify_one();
-    Ok(json!({"ok": true, "delivery": "queued"}))
+    let mut ack = json!({"ok": true, "delivery": "queued"});
+    if args["receipt"] == true {
+        ack["seq"] = seq.into();
+        ack["steering"] = queue.mode.unwrap_or(run.steering).as_str().into();
+    }
+    Ok(ack)
 }
 
 pub(crate) fn cancel(args: &Value) -> Result<Value, String> {
