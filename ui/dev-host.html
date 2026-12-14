@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>子代理视图 · 本地演示宿主</title>
+  <style>
+    :root { color-scheme: light dark; font: 15px/1.5 system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    body { max-width: 72rem; margin: auto; padding: clamp(.8rem, 3vw, 2.5rem); background: Canvas; color: CanvasText; }
+    header, .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1rem; }
+    header { justify-content: space-between; margin-bottom: 1rem; }
+    h1 { margin: 0; font-size: 1.2rem; font-weight: 650; }
+    label { display: inline-flex; align-items: center; gap: .45rem; }
+    button, select { font: inherit; color: inherit; border: 1px solid GrayText; border-radius: .4rem; padding: .25rem .55rem; background: Canvas; }
+    button { cursor: pointer; }
+    iframe { display: block; width: 100%; height: clamp(25rem, 73vh, 50rem); border: 1px solid GrayText; border-radius: .75rem; }
+    #preview.side-panel { max-width: 28rem; margin-inline-start: auto; }
+    output { display: block; padding: .75rem 0; font-size: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>本地演示宿主</h1>
+    <div class="controls">
+      <label>场景
+        <select id="scenario">
+          <option value="group">多目标</option>
+          <option value="single">单目标</option>
+          <option value="long">长记录</option>
+        </select>
+      </label>
+      <label>主题
+        <select id="theme">
+          <option value="system">跟随系统</option>
+          <option value="light">浅色</option>
+          <option value="dark">深色</option>
+        </select>
+      </label>
+      <button type="button" id="pause">暂停回放</button>
+      <button type="button" id="replay">重新播放</button>
+    </div>
+  </header>
+  <main id="preview" aria-label="子代理视图预览"></main>
+  <output id="receipt" aria-live="polite"></output>
+  <script>
+    'use strict';
+    const $ = id => document.getElementById(id);
+    const profiles = [
+      { harness: 'claude', model: 'sonnet', steering: 'live', task: '实现 JSON 输出', file: 'src/report.rs' },
+      { harness: 'codex', model: 'gpt-5', steering: 'next_turn', task: '补齐回归测试', file: 'tests/report.rs' },
+      { harness: 'trae', model: null, steering: 'none', task: '更新命令行示例', file: 'docs/cli.md' }
+    ];
+
+    function scriptFor(profile) {
+      const { task, file, steering } = profile;
+      const read = 'cat ' + file;
+      const script = [
+        { type: 'turn', turn: 1, state: 'started' },
+        { type: 'thinking', text: '先检查 ' + file + ' 的现有行为，再' + task + '。' },
+        { type: 'tool_call', id: 'read', kind: 'command', title: read, detail: read },
+        { type: 'tool_result', id: 'read', ok: true, summary: '已读取 ' + file },
+        { type: 'tool_call', id: 'edit', kind: 'file_edit', title: 'Edit', detail: JSON.stringify({ file_path: file }) },
+        { type: 'tool_result', id: 'edit', ok: true, summary: '修改已写入。' },
+        { type: 'file_change', path: file, change: 'update' },
+        { type: 'message', text: '已完成**' + task + '**。正在验证以下两种调用方式。\n\n- 默认的文本输出\n- 使用 `--format=json` 的结构化输出' },
+        { type: 'log', text: 'cargo test report_format' }
+      ];
+      if (steering !== 'none') {
+        script.push({ type: 'steer', text: '请在结果中附上调用示例。', delivery: steering === 'live' ? 'live' : 'queued' });
+      }
+      script.push(
+        { type: 'message', text: '**' + task + '**已通过检查，修改位于 `' + file + '`。\n\n```sh\nexample report --format=json\n```' },
+        { type: 'turn', turn: 1, state: 'completed' },
+        { type: 'status', state: 'completed' }
+      );
+      return script;
+    }
+
+    let runs, dispatchArgs, frame, claimed, paused, startedAt, clock;
+
+    function summaries() {
+      return runs.map(({ call_id, status, label }) => ({ call_id, status, label }));
+    }
+
+    function append(run, event) {
+      const t = Math.round(performance.now() - startedAt);
+      if (event.type === 'status') {
+        run.status = event.state;
+        event = { ...event, duration_ms: t };
+      }
+      run.events.push({ ...event, seq: run.events.length + 1, t });
+      for (const wake of run.waiters) wake();
+    }
+
+    function notify(method, params) {
+      frame.contentWindow.postMessage({ jsonrpc: '2.0', method, params }, '*');
+    }
+
+    function finishIfDone() {
+      if (runs.some(run => run.status === 'running')) return;
+      clearInterval(clock);
+      $('pause').disabled = true;
+      const text = runs.map(run => run.label + ' · ' + run.status).join('\n');
+      notify('ui/notifications/tool-result', { content: [{ type: 'text', text }] });
+    }
+
+    function tick() {
+      if (paused) return;
+      for (const run of runs) {
+        if (run.status === 'running') append(run, run.script.shift());
+      }
+      finishIfDone();
+    }
+
+    function startReplay() {
+      startedAt = performance.now();
+      for (const run of runs) {
+        const { harness, model, steering } = run.profile;
+        append(run, { type: 'started', harness, model, steering, mode: 'write', transport: 'cli' });
+        if ($('scenario').value === 'long') {
+          for (let i = 1; i <= 75; i++) append(run, { type: 'log', text: '正在检查示例 ' + i + ' / 75' });
+        }
+      }
+      notify('ui/notifications/tool-input', { arguments: dispatchArgs });
+      clock = setInterval(tick, 1100);
+    }
+
+    function replay() {
+      clearInterval(clock);
+      for (const run of runs || []) for (const wake of run.waiters) wake();
+      const selected = $('scenario').value === 'group' ? profiles : profiles.slice(0, 1);
+      runs = selected.map((profile, i) => ({
+        profile, call_id: 'c123_' + (i + 1), label: 'Target #' + (i + 1),
+        status: 'running', events: [], waiters: new Set(), script: scriptFor(profile)
+      }));
+      dispatchArgs = { mode: 'write', prompt: '给示例项目的报告命令添加 JSON 输出。', targets:
+        selected.map(({ harness, model, task }) => ({ harness, ...(model && { model }), prompt: task })) };
+      claimed = false;
+      paused = false;
+      $('pause').textContent = '暂停回放';
+      $('pause').disabled = false;
+      $('receipt').textContent = '';
+      const theme = $('theme').value;
+      document.documentElement.style.colorScheme = theme === 'system' ? 'light dark' : theme;
+      frame = document.createElement('iframe');
+      frame.title = '子代理运行记录';
+      frame.src = 'run.html';
+      $('preview').classList.remove('side-panel');
+      $('preview').replaceChildren(frame);
+    }
+
+    async function eventPage(run, after, wait) {
+      if (run.events.length <= after && run.status === 'running' && wait > 0) {
+        await new Promise(resolve => {
+          const wake = () => {
+            clearTimeout(timer);
+            run.waiters.delete(wake);
+            resolve();
+          };
+          const timer = setTimeout(wake, Math.min(wait, 25000));
+          run.waiters.add(wake);
+        });
+      }
+      const events = run.events.slice(after, after + 64);
+      const seq = after + events.length;
+      return { events, seq, done: run.status !== 'running' && seq >= run.events.length, runs: summaries() };
+    }
+
+    async function callTool(name, args) {
+      if (name === 'run_attach') {
+        if (claimed || JSON.stringify(args.arguments) !== JSON.stringify(dispatchArgs)) return { runs: [] };
+        claimed = true;
+        return { group_id: 'g1', runs: summaries() };
+      }
+      const run = runs.find(item => item.call_id === args.call_id);
+      if (!run) throw new Error('未知运行');
+      if (name === 'run_events') return eventPage(run, args.after ?? 0, args.wait_ms ?? 2000);
+      if (run.status !== 'running') return { ok: false, reason: '运行已结束' };
+      if (name === 'run_cancel') {
+        append(run, { type: 'status', state: 'cancelled' });
+        finishIfDone();
+        return { ok: true };
+      }
+      if (name === 'run_steer') {
+        if (!args.text?.trim() || run.profile.steering === 'none') return { ok: false, reason: '无法发送引导' };
+        const delivery = run.profile.steering === 'live' ? 'live' : 'queued';
+        append(run, { type: 'steer', text: args.text, delivery });
+        return { ok: true, delivery };
+      }
+      throw new Error('未知工具 ' + name);
+    }
+
+    window.addEventListener('message', async ({ source, data }) => {
+      if (source !== frame.contentWindow || data?.jsonrpc !== '2.0') return;
+      const { method, params = {}, id } = data;
+      if (method === 'ui/notifications/initialized') {
+        if (!runs[0].events.length) startReplay();
+        return;
+      }
+      if (id == null || !method) return;
+      const sender = frame;
+      const reply = payload => {
+        if (sender === frame) source.postMessage({ jsonrpc: '2.0', id, ...payload }, '*');
+      };
+      try {
+        let result;
+        switch (method) {
+          case 'ui/initialize': {
+            const theme = $('theme').value;
+            result = { protocolVersion: '2026-01-26', hostInfo: { name: 'dev-host', version: '1.0.0' },
+              hostCapabilities: {}, hostContext: theme === 'system' ? {} : { theme } };
+            break;
+          }
+          case 'tools/call': {
+            const data = await callTool(params.name, params.arguments || {});
+            result = { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
+            break;
+          }
+          case 'ui/request-display-mode':
+            $('preview').classList.add('side-panel');
+            result = { mode: 'side_panel' };
+            break;
+          case 'ui/message':
+            $('receipt').textContent = '主对话收到消息\n' + params.content.text;
+            result = {};
+            break;
+          case 'ui/update-model-context':
+            $('receipt').textContent = '主代理上下文已更新\n' + params.content.map(block => block.text).join('\n');
+            result = {};
+            break;
+          default:
+            reply({ error: { code: -32601, message: '未知方法 ' + method } });
+            return;
+        }
+        reply({ result });
+      } catch (error) {
+        reply({ error: { code: -32602, message: error.message } });
+      }
+    });
+
+    $('pause').onclick = () => {
+      paused = !paused;
+      $('pause').textContent = paused ? '继续回放' : '暂停回放';
+    };
+    $('replay').onclick = $('scenario').onchange = $('theme').onchange = replay;
+    replay();
+  </script>
+</body>
+</html>

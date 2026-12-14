@@ -55,9 +55,10 @@ impl HarnessAdapter for TraeAdapter {
             "stream-json".into(),
             "--permission-mode".into(),
             perm.into(),
-            "--query-timeout".into(),
-            format!("{query_sec}s"),
         ];
+        if req.timeout_ms != 0 {
+            args.extend(["--query-timeout".into(), format!("{query_sec}s")]);
+        }
 
         if let Some(ref m) = req.model {
             args.extend(["-c".into(), format!("model.name={m}")]);
@@ -178,6 +179,9 @@ impl HarnessAdapter for TraeAdapter {
                 state.record_result(res);
             }
         } else {
+            if ty == "error" {
+                state.is_error = true;
+            }
             parse_exec_event(&v, state);
         }
     }

@@ -1,4 +1,6 @@
+use crate::runs;
 pub use crate::turn::pid_alive;
+use serde_json::Value;
 pub(crate) const THREAD_STACK: usize = 256 * 1024;
 
 fn parse_pid(text: &str) -> Option<u32> {
@@ -21,8 +23,8 @@ pub fn parse_call_pid(call_id: &str) -> Option<u32> {
 #[cfg(unix)]
 mod platform {
     use super::*;
-    use crate::{mcp_server::app_tools, runs, stream::artifact_dir};
-    use serde_json::{json, Value};
+    use crate::{mcp_server::app_tools, stream::artifact_dir};
+    use serde_json::json;
     use std::fs::{self, Permissions};
     use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
     use std::os::unix::{
@@ -107,24 +109,6 @@ mod platform {
         writer.flush()
     }
 
-    fn summary(run: &runs::RunHandle) -> Value {
-        let status = *run.status.lock().unwrap_or_else(|err| err.into_inner());
-        let (seq, elapsed, duration) = run
-            .events
-            .as_ref()
-            .map(|sink| {
-                let journal = sink.journal();
-                (journal.seq(), journal.last_event_ms, journal.duration_ms)
-            })
-            .unwrap_or_default();
-        let steering = run.steering_mode();
-        object!("call_id":run.call_id.as_str(), "group_id":run.turn_id.as_str(),"turn_id":run.turn_id.as_str(),"slot":run.slot, "label":run.label.as_str(), "task":run.task.as_str(),
-        "harness":run.harness.as_str(), "model":run.model.as_deref(), "mode":run.mode.as_str(),
-        "transport": run.transport.lock().unwrap_or_else(|err| err.into_inner()).as_str(), "steering":steering.as_str(),
-        "live_interrupt":run.live_interrupt, "status":status.status_str(), "controllable":status == runs::RunStatus::Running,
-        "seq":seq, "updated_ms":run.started_epoch_ms + elapsed, "duration_ms":duration)
-    }
-
     fn handle(stream: UnixStream) -> io::Result<()> {
         stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(TIMEOUT))?;
@@ -200,3 +184,33 @@ mod platform {
     }
 }
 pub use platform::*;
+
+pub(crate) fn summary(run: &runs::RunHandle) -> Value {
+    let status = *run.status.lock().unwrap_or_else(|err| err.into_inner());
+    let (seq, elapsed, duration) = run
+        .events
+        .as_ref()
+        .map(|sink| {
+            let journal = sink.journal();
+            (journal.seq(), journal.last_event_ms, journal.duration_ms)
+        })
+        .unwrap_or_default();
+    let steering = run.steering_mode();
+    object!("call_id":run.call_id.as_str(), "group_id":run.turn_id.as_str(),"turn_id":run.turn_id.as_str(),"slot":run.slot, "label":run.label.as_str(), "task":run.task.as_str(),
+        "harness":run.harness.as_str(), "model":run.model.as_deref(), "mode":run.mode.as_str(),
+        "transport": run.transport.lock().unwrap_or_else(|err| err.into_inner()).as_str(), "steering":steering.as_str(),
+        "live_interrupt":run.live_interrupt, "status":status.status_str(), "controllable":status == runs::RunStatus::Running,
+        "seq":seq, "updated_ms":run.started_epoch_ms + elapsed, "duration_ms":duration)
+}
+
+pub(crate) fn find_run(id: &str) -> Option<Value> {
+    if let Some(run) = runs::registry().get(id) {
+        return Some(summary(&run));
+    }
+    let mut reply = forward_control(id, &object!("op":"list")).ok()?;
+    reply["runs"]
+        .as_array_mut()?
+        .iter_mut()
+        .find(|run| run["call_id"] == id)
+        .map(Value::take)
+}

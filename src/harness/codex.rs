@@ -12,6 +12,27 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 pub struct CodexAdapter;
+/// Fast is a display name. Reasoning levels are distinct, even above xhigh.
+pub(super) struct CodexSettings {
+    pub effort: Option<String>,
+    pub service_tier: Option<String>,
+}
+
+impl CodexSettings {
+    pub fn from_request(req: &RunRequest) -> Self {
+        Self {
+            effort: req.effort.as_deref().map(|s| s.trim().to_ascii_lowercase()),
+            service_tier: req.service_tier.as_deref().map(|s| {
+                let tier = s.trim();
+                match tier.to_ascii_lowercase().as_str() {
+                    "fast" | "priority" => "priority".into(),
+                    "default" => "default".into(),
+                    _ => tier.to_owned(),
+                }
+            }),
+        }
+    }
+}
 
 impl HarnessAdapter for CodexAdapter {
     fn id(&self) -> &str {
@@ -151,6 +172,10 @@ impl HarnessAdapter for CodexAdapter {
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
             return;
         };
+        // TRAE also uses the exec wire format but emits nonfatal item notices.
+        if v["type"] == "item.completed" && v["item"]["type"] == "error" {
+            state.codex_diagnostic = true;
+        }
         parse_exec_event(&v, state);
     }
 }
@@ -206,7 +231,23 @@ pub(super) fn parse_exec_event(v: &Value, state: &mut ParseState) {
                 state.session_id = Some(id.into());
             }
         }
-        Some("turn.completed") => crate::usage::absorb_codex_turn_usage(&mut state.usage, v),
+        Some("turn.started") => {
+            state.turn_no += 1;
+            state.saw_final_envelope = false;
+            state.emit(AgentEvent::Turn {
+                turn: state.turn_no,
+                state: "started".into(),
+            });
+        }
+        Some("turn.completed") => {
+            crate::usage::absorb_codex_turn_usage(&mut state.usage, v);
+            state.saw_final_envelope = true;
+            state.codex_diagnostic = false;
+            state.emit(AgentEvent::Turn {
+                turn: state.turn_no.max(1),
+                state: "completed".into(),
+            });
+        }
         Some("item.started" | "item.updated") if v["item"]["type"] != "error" => {
             state.note_output()
         }
@@ -230,7 +271,11 @@ pub(super) fn parse_exec_event(v: &Value, state: &mut ParseState) {
             }
         }
         Some("turn.failed" | "error") => {
-            state.is_error = true;
+            if ty == Some("turn.failed") {
+                state.is_error = true;
+            } else {
+                state.codex_diagnostic = true;
+            }
             if let Some(text) = v["message"].as_str().or_else(|| super::error_text(v)) {
                 state.observe(Error(text));
                 state.raw_tail.push_line(text);
@@ -269,12 +314,13 @@ pub(super) fn build_exec(
     if let Some(ref m) = req.model {
         args.extend(["-m".into(), m.clone()]);
     }
-    if let Some(ref eff) = req.effort {
+    let settings = CodexSettings::from_request(req);
+    if let Some(ref eff) = settings.effort {
         let escaped = escape_toml_str(eff);
         args.extend(["-c".into(), format!("model_reasoning_effort=\"{escaped}\"")]);
     }
 
-    if let Some(tier) = &req.service_tier {
+    if let Some(tier) = &settings.service_tier {
         args.extend([
             "-c".into(),
             format!("service_tier=\"{}\"", escape_toml_str(tier)),

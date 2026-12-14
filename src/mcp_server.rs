@@ -14,6 +14,7 @@ use crate::stream::read_bounded_line;
 use serde_json::{json, Value};
 use std::io::{self, BufReader};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -79,9 +80,12 @@ pub fn serve_stdio() -> i32 {
     // Host closed stdin: abort all running child process groups so zero orphans remain.
     // Wait long enough (> 2s) for `terminate_process_group` SIGTERM -> SIGKILL escalation.
     active.cancel_all();
-    for _ in 0..30 {
-        if active.is_empty() {
+    for _ in 0..40 {
+        if active.is_empty() && ACTIVE_DISPATCHES.load(Ordering::Acquire) == 0 {
             break;
+        }
+        for run in crate::runs::registry().list() {
+            run.cancel.store(true, Ordering::Release);
         }
         thread::sleep(Duration::from_millis(80));
     }
@@ -176,6 +180,45 @@ fn handle_message(mut msg: Value, writer: &RpcWriter, active: &ActiveRequests, u
     }
 }
 
+const MAX_DISPATCH_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
+
+static ACTIVE_DISPATCHES: AtomicUsize = AtomicUsize::new(0);
+
+fn max_queued_dispatches() -> usize {
+    std::env::var("EXT_MODELS_MAX_QUEUED_DISPATCHES")
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(16)
+        .clamp(1, 64)
+}
+
+pub(crate) struct DispatchAdmissionGuard;
+
+impl Drop for DispatchAdmissionGuard {
+    fn drop(&mut self) {
+        ACTIVE_DISPATCHES.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub(crate) fn try_admit_dispatch(args: &Value) -> Result<DispatchAdmissionGuard, String> {
+    let payload_bytes = args.to_string().len();
+    if payload_bytes > MAX_DISPATCH_PAYLOAD_BYTES {
+        return Err(format!(
+            "busy: dispatch arguments exceed {} bytes limit ({payload_bytes} bytes)",
+            MAX_DISPATCH_PAYLOAD_BYTES
+        ));
+    }
+    let limit = max_queued_dispatches();
+    let prev = ACTIVE_DISPATCHES.fetch_add(1, Ordering::AcqRel);
+    if prev >= limit {
+        ACTIVE_DISPATCHES.fetch_sub(1, Ordering::AcqRel);
+        return Err(format!(
+            "busy: {limit} dispatches already active/queued; retry after one completes"
+        ));
+    }
+    Ok(DispatchAdmissionGuard)
+}
+
 fn spawn_tool_call(
     id: Value,
     mut params: Value,
@@ -239,11 +282,42 @@ fn spawn_tool_call(
             let outcome =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     match tool_name.as_str() {
-                        "dispatch" => {
+                        "dispatch"
+                            if args.get("manage_run").is_none() && args["background"] != true =>
+                        {
+                            if args.get("background").is_some_and(|v| !v.is_boolean()) {
+                                return (true, "background must be a boolean".into());
+                            }
+                            let _guard = match try_admit_dispatch(&args) {
+                                Ok(g) => g,
+                                Err(e) => return (true, e),
+                            };
                             execute_dispatch_with_progress(&args, cancel_flag, Some(progress_state))
                         }
-                        tool @ ("run_attach" | "run_events" | "run_steer" | "run_cancel") if ui => {
+                        tool @ ("dispatch" | "manage_run" | "run_attach" | "run_events"
+                        | "run_steer" | "run_cancel" | "run_resume")
+                            if ui || matches!(tool, "dispatch" | "manage_run") =>
+                        {
                             let data = match tool {
+                                "dispatch" if args.get("manage_run").is_some() => {
+                                    if args.as_object().is_none_or(|o| o.len() != 1) {
+                                        Err("Use manage_run without dispatch arguments".into())
+                                    } else {
+                                        crate::management::manage(&args["manage_run"], &cancel_flag)
+                                    }
+                                }
+                                "dispatch" => try_admit_dispatch(&args).and_then(|g| {
+                                    crate::harness::launch_background(args, cancel_flag, g)
+                                }),
+                                "manage_run" => crate::management::manage(&args, &cancel_flag),
+                                "run_resume" => {
+                                    let id = args["call_id"].as_str().unwrap_or("");
+                                    if crate::runs::registry().get(id).is_none() {
+                                        Err("Unknown run".into())
+                                    } else {
+                                        crate::harness::recovery::launch(id)
+                                    }
+                                }
                                 "run_attach" => app_tools::attach(&args),
                                 "run_events" => app_tools::events(&args, &cancel_flag),
                                 "run_steer" => app_tools::steer(&args),

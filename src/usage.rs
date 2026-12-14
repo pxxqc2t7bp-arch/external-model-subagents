@@ -269,7 +269,7 @@ impl Budget {
             }
         }
         self.starts
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n < self.max_starts).then(|| n + 1)
             })
             .map(|_| ())

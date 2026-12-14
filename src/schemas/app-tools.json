@@ -105,5 +105,27 @@
         ]
       }
     }
+  },
+  {
+    "name": "run_resume",
+    "description": "Continue an interrupted read-only Codex session.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "call_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "call_id"
+      ]
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
   }
 ]

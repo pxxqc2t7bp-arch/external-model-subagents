@@ -5,6 +5,11 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
 
 // Keep stdin open during requests, just as an MCP host does. Bound read waits so
 // a blocked stdio loop fails the test even while a long poll is outstanding.
@@ -112,4 +117,11 @@ pub fn server_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ext-models-mcp"));
     command.env_remove("EXT_MODELS_MCP_UI");
     command
+}
+
+pub fn fixture_cli(dir: &Path, name: &str, script: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\nset -eu\nif [ \"${{1:-}}\" = --version ]; then echo fixture-1.0; exit 0; fi\n{script}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    path
 }

@@ -10,7 +10,7 @@ use ext_models_mcp::{alloc_cap, events::follow_events};
 use ext_models_mcp::{debug_cli, usage};
 use serde_json::{json, Map, Value};
 use std::env;
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::AtomicBool;
@@ -24,6 +24,7 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         None | Some("mcp") => serve_stdio(),
         Some("status") => cmd_status(&args[1..]),
+        Some("manage") => cmd_manage(&args[1..]),
         Some("ui") => cmd_ui(&args[1..]),
         Some("watch") => cmd_watch(&args[1..]),
         Some("preview") => ext_models_mcp::preview::run(&args[1..]),
@@ -63,7 +64,73 @@ fn cmd_debug_or_replay(cmd: &str, args: &[String]) -> i32 {
     }
 }
 
+fn cmd_manage(args: &[String]) -> i32 {
+    let raw = match args {
+        [s] if s == "-" => {
+            let mut text = String::new();
+            if io::stdin().take(65537).read_to_string(&mut text).is_err() || text.len() > 65536 {
+                eprintln!("Expected up to 64 KiB of JSON on stdin.");
+                return 2;
+            }
+            text
+        }
+        [s] if !s.starts_with('-') => s.clone(),
+        _ => {
+            eprintln!("Usage: ext-models-mcp manage '<manage_run JSON>' (or - for stdin)");
+            return 2;
+        }
+    };
+    let Ok(args) = serde_json::from_str::<Value>(&raw) else {
+        eprintln!("Expected a manage_run JSON object.");
+        return 2;
+    };
+    let resume = args["action"] == "resume";
+    let _ctl = match resume
+        .then(ext_models_mcp::control::start_server)
+        .transpose()
+    {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("control socket: {e}");
+            return 1;
+        }
+    };
+    match ext_models_mcp::management::manage(&args, &AtomicBool::new(false)) {
+        Ok(reply) => {
+            println!("{reply}");
+            // A CLI process owns its resumed worker until the run is finished.
+            if resume {
+                let id = reply["call_id"].as_str().unwrap();
+                if let Some(run) = ext_models_mcp::runs::registry().get(id) {
+                    use ext_models_mcp::runs::RunStatus;
+                    loop {
+                        let status = *run.status.lock().unwrap_or_else(|e| e.into_inner());
+                        if status != RunStatus::Running {
+                            return i32::from(status != RunStatus::Completed);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                }
+                return 1;
+            }
+            0
+        }
+        Err(reason) => {
+            println!("{}", json!({"ok":false,"reason":reason}));
+            1
+        }
+    }
+}
+
 fn cmd_ui(args: &[String]) -> i32 {
+    let _ctl = match ext_models_mcp::control::start_server() {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("control socket: {e}");
+            return 1;
+        }
+    };
+
     let port = match args {
         [] => env::var("ANTIGRAVITY_SIDECAR_WEB_PORT").ok(),
         [flag, port] if flag == "--port" => Some(port.clone()),
@@ -223,6 +290,12 @@ fn cmd_run(args: &[String]) -> i32 {
             "--session" | "--resume" => "session_id",
             "--swarm" => "swarm",
             "--targets" => "targets",
+            "--ephemeral" => {
+                obj.insert("keep_session".into(), false.into());
+                i += 1;
+                continue;
+            }
+            "--max-auto-resumes" => "max_auto_resumes",
             "--timeout-ms" => "timeout_ms",
             "--idle-timeout-ms" => "idle_timeout_ms",
             "--max-chars" => "max_chars",
@@ -268,7 +341,7 @@ fn cmd_run(args: &[String]) -> i32 {
         match key {
             "mcps" => mcps.push(json!(value)),
             "context_files" => context_files.push(json!(value)),
-            "timeout_ms" | "idle_timeout_ms" | "max_chars" => {
+            "timeout_ms" | "idle_timeout_ms" | "max_auto_resumes" | "max_chars" => {
                 let Ok(n) = value.parse::<u64>() else {
                     eprintln!("{flag} requires an unsigned integer, got '{value}'");
                     return 2;
@@ -344,14 +417,15 @@ fn print_help() {
            {STATS_HELP}\n  \
            {preview_help}\n  \
            ext-models-mcp run [OPTIONS] [PROMPT|-]               Run a task directly (reads stdin if '-')\n  \
+           ext-models-mcp manage <JSON|->                        List, inspect, steer, cancel, resume or read results\n  \
            ext-models-mcp debug|trace|replay <call_id>           Inspect or replay a previous dispatch\n\n\
          RUN OPTIONS:\n  \
            -H, --harness <id|auto>   Built-in or configured harness ID\n  \
            -P, --provider <id>       Provider override (e.g. 'openai' vs 'litellm')\n  \
            -m, --model <id>          Model ID or shorthand\n  \
            --file <path>             Attach a context file (repeatable)\n  \
-           --timeout-ms <ms>         Total timeout in milliseconds\n  \
-           --idle-timeout-ms <ms>    Idle watchdog timeout without output\n  \
+           --timeout-ms <ms>         Total timeout (0 = unlimited, default)\n  \
+           --idle-timeout-ms <ms>    Idle timeout (default 600000, 0 = off)\n  \
            --max-chars <n>           Inline output character budget\n  \
            --effort <low|medium|high|xhigh|max>  Reasoning effort\n  \
            --service-tier <fast|default>         Codex service tier\n  \
@@ -371,7 +445,9 @@ fn print_help() {
            --handoff-include-patch   Attach patch content within handoff budget\n  \
            --handoff <call_id>       Zero-copy pipe previous call artifact\n  \
            --session <id|last>       Resume session\n  \
-           --keep-session            Persist session on disk",
+           --keep-session            Persist session on disk (default)\n  \
+           --ephemeral               New temporary Codex or Claude session\n  \
+           --max-auto-resumes <0..2> Codex idle continuations (default 2)",
         env!("CARGO_PKG_VERSION"), preview_help = ext_models_mcp::preview::USAGE
     );
 }

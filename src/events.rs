@@ -111,6 +111,11 @@ pub enum AgentEvent {
     Log {
         text: String,
     },
+    Session {
+        session_id: String,
+        resume: String,
+        continuation: Option<Value>,
+    },
     Status {
         execution_state: String,
         delivery_state: crate::delivery::DeliveryState,
@@ -168,6 +173,24 @@ impl AgentEvent {
                 object!("type": "turn", "turn": *turn, "state": field(state))
             }
             Self::Log { text } => object!("type": "log", "text": field(text)),
+            Self::Session {
+                session_id,
+                resume,
+                continuation,
+            } => {
+                let mut v =
+                    object!("type":"session","session_id":field(session_id),"resume":field(resume));
+                if let Some(settings) = continuation {
+                    // Redacted launch settings cannot safely reconstruct the original request.
+                    if !settings.as_object().unwrap().values().any(|v| {
+                        v.as_str()
+                            .is_some_and(|s| crate::debug_cli::redact_str(s, secrets) != s)
+                    }) {
+                        v["continuation"] = settings.clone();
+                    }
+                }
+                v
+            }
             Self::Status {
                 state,
                 duration_ms,
@@ -205,6 +228,8 @@ pub struct DiskRunSummary {
     pub steering: String,
     pub transport: String,
     pub status: Option<String>,
+    pub(crate) session_id: Option<String>,
+    pub(crate) continuation: Option<Value>,
     pub duration_ms: Option<u64>,
     pub seq: u64,
     pub updated_ms: u64,
@@ -237,6 +262,8 @@ pub fn read_disk_summary(path: &Path) -> Option<DiskRunSummary> {
         steering: field("steering"),
         transport: field("transport"),
         status: None,
+        session_id: None,
+        continuation: None,
         duration_ms: None,
         seq: first["seq"].as_u64().unwrap_or_default(),
         updated_ms: updated.as_millis() as u64,
@@ -254,6 +281,10 @@ pub fn read_disk_summary(path: &Path) -> Option<DiskRunSummary> {
         };
         summary.seq = seq;
         match kind {
+            "session" => {
+                summary.session_id = event["session_id"].as_str().map(str::to_owned);
+                summary.continuation = event.get("continuation").cloned();
+            }
             "status" => {
                 summary.status = event["state"].as_str().map(str::to_owned);
                 summary.duration_ms = event["duration_ms"].as_u64();
@@ -502,6 +533,7 @@ pub fn write_event(out: &mut impl Write, event: &Value) -> io::Result<()> {
         ),
         "file_change" => format!("{} {}", field("change"), field("path")),
         "steer" => format!("{} {}", field("delivery"), field("text")),
+        "session" => field("resume").into(),
         "turn" => format!("{} {}", event["turn"], field("state")),
         "status" => format!("{} ({}ms)", field("state"), event["duration_ms"]),
         _ => event.to_string(),

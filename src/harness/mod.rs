@@ -11,6 +11,7 @@ pub mod discovery;
 pub mod http_client;
 pub mod kimi;
 pub mod pi;
+pub(crate) mod recovery;
 pub mod trae;
 pub mod zcode;
 
@@ -140,6 +141,20 @@ pub struct RunRequest {
 }
 
 impl RunRequest {
+    fn new_session_name(&self) -> Option<String> {
+        if !self.keep_session || self.session_id.is_some() {
+            return None;
+        }
+        // Only use the task itself, never appended files, handoffs or system instructions.
+        let first = self.prompt.lines().map(str::trim).find(|s| !s.is_empty());
+        let title: String = first
+            .unwrap_or(&self.call_id)
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(60)
+            .collect();
+        Some(format!("[Antigravity] {title}"))
+    }
     fn smart_patch(&self) -> Option<&str> {
         self.worker_system_patch
             .as_deref()
@@ -184,6 +199,11 @@ fn message_content(frame: &Value) -> Option<String> {
 pub struct ParseState {
     events: Option<EventSink>,
     turn_no: u32,
+    codex_thread_settings: Option<String>,
+    codex_diagnostic: bool,
+    unsafe_to_continue: bool,
+    saw_final_envelope: bool,
+    auto_resumes: u8,
     claude_replayed_user: Option<String>,
     pub tracker: Option<SlotTracker>,
     projection_error: Option<RichError>,
@@ -239,7 +259,20 @@ impl ParseState {
         }
     }
 
-    fn emit(&self, event: AgentEvent) {
+    fn emit(&mut self, event: AgentEvent) {
+        if matches!(
+            &event,
+            AgentEvent::FileChange { .. }
+                | AgentEvent::ToolCall {
+                    kind: crate::events::ToolKind::Mcp,
+                    ..
+                }
+        ) || matches!(&event, AgentEvent::Steer { delivery, .. }
+            if !matches!(delivery.as_str(), "live" | "next_turn"))
+        {
+            self.unsafe_to_continue = true;
+        }
+
         if let Some(sink) = &self.events {
             sink.emit(event);
         }
@@ -278,6 +311,11 @@ impl ParseState {
             usage: Default::default(),
             events: None,
             turn_no: 0,
+            codex_thread_settings: None,
+            codex_diagnostic: false,
+            unsafe_to_continue: false,
+            saw_final_envelope: false,
+            auto_resumes: 0,
             claude_replayed_user: None,
             http_reasoning_seen: false,
             http_reasoning_end: None,
@@ -536,11 +574,65 @@ pub fn execute_dispatch_with_progress(
     cancel: Arc<AtomicBool>,
     progress: Option<Arc<ProgressState>>,
 ) -> (bool, String) {
+    tracked_dispatch(args, cancel, progress, None)
+}
+
+type Registration = std::sync::mpsc::Sender<Result<(usize, Value), String>>;
+
+pub(crate) fn launch_background(
+    args: Value,
+    cancel: Arc<AtomicBool>,
+    guard: crate::mcp_server::DispatchAdmissionGuard,
+) -> Result<Value, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let count = args["targets"].as_array().map_or(1, |a| a.len().max(1));
+    thread::Builder::new()
+        .name("ext-background".into())
+        .stack_size(crate::control::THREAD_STACK)
+        .spawn(move || {
+            let _guard = guard;
+            let (_, report) = tracked_dispatch(&args, cancel, None, Some(tx.clone()));
+            // Validation can fail before any target has a journal.
+            drop(tx.send(Err(report)));
+        })
+        .map_err(|e| e.to_string())?;
+    let mut entries = Vec::new();
+    for _ in 0..count {
+        entries.push(
+            rx.recv()
+                .map_err(|_| "Background worker stopped during registration")??,
+        );
+    }
+    entries.sort_by_key(|(i, _)| *i);
+    let (runs, rejected): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .map(|(_, v)| v)
+        .partition(|v| v["call_id"].is_string());
+    if runs.is_empty() {
+        return Err(rejected[0]["reason"]
+            .as_str()
+            .unwrap_or("No target admitted")
+            .into());
+    }
+    let mut receipt = object!("ok":true,"turn_id":runs[0]["turn_id"].clone(),"group_id":runs[0]["turn_id"].clone(),"rejected":rejected);
+    if count == 1 {
+        receipt["call_id"] = runs[0]["call_id"].clone();
+    }
+    receipt["runs"] = runs.into();
+    Ok(receipt)
+}
+
+fn tracked_dispatch(
+    args: &Value,
+    cancel: Arc<AtomicBool>,
+    progress: Option<Arc<ProgressState>>,
+    ready: Option<Registration>,
+) -> (bool, String) {
     let started = Instant::now();
     let timed_out = Arc::new(AtomicBool::new(false));
     crate::metrics::dispatch_started();
     crate::observability::event("info", "dispatch_start", || json!({}));
-    let result = dispatch_inner(args, cancel, progress, Arc::clone(&timed_out));
+    let result = dispatch_inner(args, cancel, progress, Arc::clone(&timed_out), ready);
     let elapsed = started.elapsed();
     crate::metrics::dispatch_finished(elapsed, result.0, timed_out.load(Ordering::Relaxed));
     crate::observability::event(
@@ -559,6 +651,7 @@ fn dispatch_inner(
     cancel: Arc<AtomicBool>,
     progress: Option<Arc<ProgressState>>,
     timed_out: Arc<AtomicBool>,
+    ready: Option<Registration>,
 ) -> (bool, String) {
     if let Err(err) = crate::sandbox::check_depth() {
         return (true, err.to_string());
@@ -661,25 +754,51 @@ fn dispatch_inner(
             return invalid("session_id is single-target only");
         }
     }
-    let keep_session = args
-        .get("keep_session")
-        .and_then(Value::as_bool)
-        .unwrap_or(session_req.is_some());
+    let keep_session = match args.get("keep_session") {
+        None => true,
+        Some(Value::Bool(keep)) => *keep,
+        Some(_) => return (true, "keep_session must be a boolean.".into()),
+    };
+    if !keep_session && session_req.is_some() {
+        return (true, "A resumed session cannot be temporary.".into());
+    }
     let mut worktree = args
         .get("worktree")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let timeout_ms = args
-        .get("timeout_ms")
-        .and_then(Value::as_u64)
-        .unwrap_or(300_000)
-        .clamp(5_000, 3_600_000);
-    let idle_floor = 10_000_u64.min(timeout_ms);
-    let idle_timeout_ms = args
-        .get("idle_timeout_ms")
-        .and_then(Value::as_u64)
-        .unwrap_or(180_000)
-        .clamp(idle_floor, timeout_ms);
+    for key in ["timeout_ms", "idle_timeout_ms", "max_auto_resumes"] {
+        if args.get(key).is_some_and(|v| !v.is_u64()) {
+            return (true, format!("{key} must be a nonnegative integer."));
+        }
+    }
+    let max_auto_resumes = args["max_auto_resumes"].as_u64().unwrap_or(2);
+    if max_auto_resumes > 2 {
+        return (true, "max_auto_resumes must be 0, 1 or 2.".into());
+    }
+    let timeout_ms = match args.get("timeout_ms").and_then(Value::as_u64) {
+        None | Some(0) => 0,
+        Some(n) => n.max(5_000),
+    };
+    let idle_timeout_ms = match args.get("idle_timeout_ms").and_then(Value::as_u64) {
+        Some(0) => 0,
+        Some(n) => n.max(5_000),
+        None => {
+            if timeout_ms > 0 {
+                600_000u64.min(timeout_ms)
+            } else {
+                600_000
+            }
+        }
+    };
+
+    if timeout_ms > 0
+        && Instant::now()
+            .checked_add(Duration::from_millis(timeout_ms))
+            .is_none()
+    {
+        return invalid("timeout_ms too large");
+    }
+
     let total_max_chars = args
         .get("max_chars")
         .and_then(Value::as_u64)
@@ -691,6 +810,9 @@ fn dispatch_inner(
         Ok(spec) => spec,
         Err(err) => return (true, err.to_string()),
     };
+    if swarm.is_some() && ready.is_some() {
+        return invalid("Use synchronous dispatch for swarm orchestration");
+    }
     let policy = match DeliveryPolicy::parse(args, &DeliveryPolicy::default(), &cwd, worktree) {
         Ok(policy) => policy,
         Err(err) => return (true, err.to_string()),
@@ -791,6 +913,12 @@ fn dispatch_inner(
     let inventories = cached_inventories(&cwd, &adapters);
 
     let env = DispatchEnv {
+        ready,
+        max_auto_resumes: if budget.is_some() || swarm.is_some() {
+            0
+        } else {
+            max_auto_resumes as u8
+        },
         budget,
         cooldown,
         policy,
@@ -885,6 +1013,7 @@ fn run_targets(
     let mut handles = Vec::with_capacity(targets.len());
     for (index, t) in targets.into_iter().enumerate() {
         if let Err(err) = env.reserve(index, "worker") {
+            env.rejected(index, &err.to_string());
             handles.push(Err(err.to_string()));
             continue;
         }
@@ -906,6 +1035,9 @@ fn run_targets(
                 );
                 (res.failed, res.formatted, res.metrics)
             });
+        if let Err(e) = &handle {
+            env.rejected(index, &e.to_string());
+        }
         handles.push(handle.map_err(|err| err.to_string()));
     }
 
@@ -938,6 +1070,8 @@ fn run_targets(
 
 #[derive(Clone)]
 pub struct DispatchEnv {
+    ready: Option<Registration>,
+    max_auto_resumes: u8,
     budget: Option<Arc<Budget>>,
     cooldown: Duration,
     policy: DeliveryPolicy,
@@ -991,6 +1125,15 @@ impl TargetRunResult {
 }
 
 impl DispatchEnv {
+    fn rejected(&self, index: usize, reason: &str) {
+        if let Some(tx) = &self.ready {
+            let reason = crate::debug_cli::redact_str(reason, &self.secrets);
+            drop(tx.send(Ok((
+                index,
+                object!("index":index+1,"reason":reason.as_ref()),
+            ))));
+        }
+    }
     pub(crate) fn reserve(&self, index: usize, role: &str) -> Result<(), RichError> {
         if let Some(budget) = &self.budget {
             if let Err(err) = budget.reserve() {
@@ -1022,6 +1165,7 @@ impl DispatchEnv {
         chars: usize,
     ) -> TargetRunResult {
         if let Err(err) = self.reserve(slot.0, slot.1) {
+            self.rejected(slot.0, &err.to_string());
             return TargetRunResult::error(String::new(), err.to_string());
         }
         self.run_reserved_target(slot, prompt, handoff, session, keep_session, chars)
@@ -1056,6 +1200,7 @@ impl DispatchEnv {
             Ok(slot) => slot,
             Err(err) => {
                 let msg = err.to_string();
+                self.rejected(index, &msg);
                 return TargetRunResult::error(call_id, msg);
             }
         };
@@ -1124,6 +1269,12 @@ impl DispatchEnv {
                 return TargetRunResult::error(call_id, msg);
             };
 
+            if session_req.is_some() && self.review_base.is_some() && route.harness == "codex" {
+                return TargetRunResult::error(
+                    call_id,
+                    "A Codex review cannot resume a session".into(),
+                );
+            }
             let use_app_server =
                 cfg!(unix) && route.harness == "codex" && self.review_base.is_none();
             let steering = if use_app_server || cfg!(unix) && route.harness == "claude" {
@@ -1192,6 +1343,21 @@ impl DispatchEnv {
             });
             crate::runs::registry().register(handle.clone());
             registered = Some(handle.clone());
+            if let Some(tx) = &self.ready {
+                drop(tx.send(Ok((index, crate::control::summary(&handle)))));
+            }
+            if self.fingerprint["keep_session"] == false
+                && !matches!(route.harness.as_str(), "codex" | "claude")
+            {
+                return TargetRunResult::error(
+                    call_id,
+                    format!(
+                        "{} does not support temporary sessions in this plugin.",
+                        route.harness
+                    ),
+                );
+            }
+            state.unsafe_to_continue = self.budget.is_some() || role != "worker";
             let tracker = state.tracker.as_mut().expect("dispatch tracker");
             tracker.data["harness"] = json!(route.harness);
             tracker.data["provider"] = json!(route.provider);
@@ -1214,7 +1380,8 @@ impl DispatchEnv {
                 }
             }
 
-            let deadline = Instant::now() + Duration::from_millis(self.timeout_ms);
+            let deadline = (self.timeout_ms != 0)
+                .then(|| Instant::now() + Duration::from_millis(self.timeout_ms));
             let wt_session = if worktree {
                 match WorktreeSession::create(&self.cwd, &call_id, &self.cancel) {
                     Ok(ws) => Some(ws),
@@ -1336,7 +1503,12 @@ impl DispatchEnv {
                         || crate::sandbox::is_cancelled(&self.cancel)
                 })
             };
-            let turns = run_turns(&mut prep, deadline, self.cancel.clone());
+            let turns = run_turns(
+                &mut prep,
+                deadline,
+                self.cancel.clone(),
+                self.max_auto_resumes,
+            );
             if state.quota_limited || state.http_429 {
                 catalog::record_quota(
                     &route.harness,
@@ -1354,6 +1526,15 @@ impl DispatchEnv {
             } = match turns {
                 Ok(result) => result,
                 Err(mut e) => {
+                    if !crate::sandbox::is_cancelled(&self.cancel)
+                        && !handle.cancel.load(Ordering::Acquire)
+                    {
+                        if let Some(hint) =
+                            recovery::publish(&route.harness, &req, &mut state, true)
+                        {
+                            e.push_str(&format!("\n[recovery] {hint}"));
+                        }
+                    }
                     if let Some(ws) = wt_session {
                         let summary = finalize(ws);
                         delivery_state = summary.delivery.state;
@@ -1498,6 +1679,20 @@ impl DispatchEnv {
             if let Some(ref p) = route.provider {
                 meta.push(format!("provider={p}"));
             }
+            let hint = if outcome.cancelled {
+                None
+            } else {
+                recovery::publish(&route.harness, &req, &mut state, failed)
+            };
+            if let Some(settings) = &state.codex_thread_settings {
+                meta.push(settings.clone());
+            }
+            if state.auto_resumes > 0 {
+                meta.push(format!("auto_resumes={}", state.auto_resumes));
+            }
+            if !keep_session {
+                meta.push("session=temporary".into());
+            }
             let model = state.used_model.as_deref().or(route.model.as_deref());
             if let Some(m) = model {
                 put_fields!(metadata; "model": m);
@@ -1554,6 +1749,9 @@ impl DispatchEnv {
                 "status": status_label);
 
             let mut out = format!("[{}]\n", meta.join(" | "));
+            if let Some(hint) = hint {
+                out.push_str(&format!("[recovery] {hint}\n"));
+            }
             if let Some(note) = route.note {
                 out.push_str(&format!("[route: {note}]\n"));
             }
@@ -1681,10 +1879,18 @@ impl DispatchEnv {
             result.failed = true;
             result.formatted.push_str(&format!("\n{err}"));
         }
+        if registered.is_none() {
+            self.rejected(index, &result.formatted);
+        }
         if let Some(handle) = registered {
             let sink = handle.events.as_ref().expect("registered journal");
             let status = if cancelled {
                 RunStatus::Cancelled
+            } else if matches!(
+                tracker.data["execution_state"].as_str(),
+                Some("timeout" | "idle_timeout")
+            ) {
+                RunStatus::TimedOut
             } else if result.failed {
                 RunStatus::Failed
             } else {
@@ -1694,6 +1900,14 @@ impl DispatchEnv {
                 sink.emit(AgentEvent::Log {
                     text: result.raw_body.clone(),
                 });
+            }
+            if self.ready.is_some() {
+                if let Err(e) = crate::stream::write_artifact_bytes(
+                    &format!("{}.report", handle.call_id),
+                    result.formatted.as_bytes(),
+                ) {
+                    sink.emit(AgentEvent::Log { text: e });
+                }
             }
             let (timing, usage) = result.metrics.to_meta_json();
             sink.journal().metrics = Some(object!("timing":timing,"usage":usage));
@@ -1735,17 +1949,20 @@ struct TurnsOutcome {
 
 fn run_turns(
     prep: &mut Prepared<'_>,
-    deadline: Instant,
+    deadline: Option<Instant>,
     dispatch_cancel: Arc<AtomicBool>,
+    max_auto_resumes: u8,
 ) -> Result<TurnsOutcome, String> {
     let start = Instant::now();
 
     let handle = prep.handle.clone();
+    let mut pending_followup: Vec<SteerMsg> = Vec::new();
     let original_task = crate::stream::truncate_chars(&prep.req.prompt, 4096).to_owned();
     loop {
         if crate::sandbox::is_cancelled(&dispatch_cancel) || handle.cancel.load(Ordering::Acquire) {
             return Err("cancelled before worker launch".into());
         }
+        let turns_before = prep.state.turn_no;
         let app_outcome =
             if prep.adapter.id() == "codex" && handle.steering_mode() == Steering::Live {
                 codex_app_server::run(
@@ -1753,7 +1970,7 @@ fn run_turns(
                     prep.spec,
                     prep.state,
                     &handle,
-                    deadline.saturating_duration_since(Instant::now()),
+                    deadline,
                     dispatch_cancel.clone(),
                 )?
             } else {
@@ -1765,14 +1982,51 @@ fn run_turns(
                 if prep.adapter.id() == "codex" {
                     handle.set_steering(Steering::NextTurn, "codex exec");
                 }
-                run_cli_turn(prep, deadline, dispatch_cancel.clone())?
+                let result = run_cli_turn(prep, deadline, dispatch_cancel.clone());
+                let delivery = match &result {
+                    Ok(e) if e.cancelled || e.timed_out || e.idle_timed_out => "unconfirmed",
+                    Ok(_) => "next_turn",
+                    Err(_) => "undelivered",
+                };
+                for msg in pending_followup.drain(..) {
+                    prep.state.emit(AgentEvent::Steer {
+                        text: msg.text,
+                        delivery: delivery.into(),
+                    });
+                }
+                result?
             }
         };
+        if prep.state.codex_diagnostic && !exec.idle_timed_out {
+            prep.state.is_error = true;
+        }
         exec.duration_ms = start.elapsed().as_millis() as u64;
         if dispatch_cancel.load(Ordering::Acquire) || handle.cancel.load(Ordering::Acquire) {
             exec.cancelled = true;
         }
         let reply = turn_reply(prep.spec, prep.state);
+        if recovery::can_retry(prep, &exec, turns_before, max_auto_resumes, deadline) {
+            let state = &mut *prep.state;
+            state.auto_resumes += 1;
+            let attempt = state.auto_resumes;
+            let sid = state.session_id.as_deref().unwrap();
+            state.emit(AgentEvent::Log {
+                text: format!(
+                    "idle_timeout: resuming Codex session {sid} ({attempt}/{max_auto_resumes})"
+                ),
+            });
+            prepare_followup(
+                prep,
+                "",
+                "",
+                &[SteerMsg {
+                    text: recovery::CONTINUE.into(),
+                    interrupt: false,
+                }],
+            )?;
+            continue;
+        }
+
         if exec.cancelled
             || exec.timed_out
             || exec.idle_timed_out
@@ -1785,19 +2039,20 @@ fn run_turns(
         if followup.is_empty() {
             return Ok(TurnsOutcome { exec, reply });
         }
-        if Instant::now() >= deadline {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
             handle.restore_steers(followup);
             exec.timed_out = true;
             return Ok(TurnsOutcome { exec, reply });
         }
         prepare_followup(prep, &original_task, &reply, &followup)
-            .inspect_err(|_| handle.restore_steers(followup))?;
+            .inspect_err(|_| handle.restore_steers(followup.clone()))?;
+        pending_followup = followup;
     }
 }
 
 fn run_cli_turn(
     prep: &mut Prepared<'_>,
-    deadline: Instant,
+    deadline: Option<Instant>,
     dispatch_cancel: Arc<AtomicBool>,
 ) -> Result<ExecOutcome, String> {
     let handle = prep.handle;
@@ -1927,7 +2182,7 @@ fn prepare_followup(
 ) -> Result<(), String> {
     let req = &mut prep.req;
     let state = &mut *prep.state;
-    if req.keep_session || req.session_id.is_some() || prep.adapter.id() == "trae" {
+    if req.keep_session {
         if let Some(session) = &state.session_id {
             req.session_id = Some(session.clone());
         }
@@ -1960,13 +2215,45 @@ fn prepare_followup(
     *prep.spec = spec;
     state.raw_tail = TailBuffer::new(32 * 1024);
     state.last_message = None;
-    for msg in messages {
-        state.emit(AgentEvent::Steer {
-            text: msg.text.clone(),
-            delivery: "next_turn".into(),
-        });
-    }
+    state.codex_thread_settings = None;
+    state.codex_diagnostic = false;
+    state.saw_final_envelope = false;
     Ok(())
+}
+
+// Only fixed command prefixes and a single inert CLI argument may reach the clipboard.
+fn native_session(harness: &str, sid: &str) -> Option<AgentEvent> {
+    if sid.len() > 128
+        || sid.eq_ignore_ascii_case("last")
+        || !sid.starts_with(|c: char| c.is_ascii_alphanumeric())
+        || !sid
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
+        return None;
+    }
+    let prefix = match harness {
+        "codex" => "codex resume",
+        "claude" => "claude --resume",
+        "trae" if discovery::bins().trae_is_legacy => "traecli --resume",
+        "trae" => "traecli resume",
+        "zcode"
+            if discovery::bins().zcode_standalone.is_none()
+                && discovery::bins().zcode_script.as_deref()
+                    == Some(Path::new(
+                        "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
+                    )) =>
+        {
+            "node /Applications/ZCode.app/Contents/Resources/glm/zcode.cjs --resume"
+        }
+        "zcode" => "zcode --resume",
+        _ => return None,
+    };
+    Some(AgentEvent::Session {
+        session_id: sid.to_owned(),
+        resume: format!("{prefix} {sid}"),
+        continuation: None,
+    })
 }
 
 fn parse_targets(
@@ -1975,6 +2262,24 @@ fn parse_targets(
     cwd: &Path,
     worktree: bool,
 ) -> Result<Vec<DispatchTarget>, RichError> {
+    let setting = |t: &Value, k: &str| -> Result<Option<String>, RichError> {
+        match t.get(k).unwrap_or(&args[k]) {
+            Value::Null => Ok(None),
+            Value::String(v) if v.trim().is_empty() => Ok(None),
+            Value::String(v)
+                if v.trim().len() <= 32
+                    && v.trim()
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) =>
+            {
+                Ok(Some(v.trim().into()))
+            }
+            _ => Err(RichError::new(
+                ErrorKind::InvalidInput,
+                format!("Invalid {k}: expected a short identifier"),
+            )),
+        }
+    };
     if let Some(arr) = args.get("targets").and_then(Value::as_array) {
         if !arr.is_empty() {
             return arr
@@ -1991,11 +2296,8 @@ fn parse_targets(
                             .map(canonical_harness_id),
                         provider: t.get("provider").and_then(Value::as_str).map(String::from),
                         model: t.get("model").and_then(Value::as_str).map(String::from),
-                        service_tier: t["service_tier"]
-                            .as_str()
-                            .or(args["service_tier"].as_str())
-                            .map(str::to_owned),
-                        effort: t.get("effort").and_then(Value::as_str).map(String::from),
+                        service_tier: setting(t, "service_tier")?,
+                        effort: setting(t, "effort")?,
                         prompt_override: t.get("prompt").and_then(Value::as_str).map(String::from),
                     })
                 })
@@ -2016,8 +2318,8 @@ fn parse_targets(
             .and_then(Value::as_str)
             .map(String::from),
         model: args.get("model").and_then(Value::as_str).map(String::from),
-        service_tier: args["service_tier"].as_str().map(str::to_owned),
-        effort: args.get("effort").and_then(Value::as_str).map(String::from),
+        service_tier: setting(args, "service_tier")?,
+        effort: setting(args, "effort")?,
         prompt_override: None,
     }])
 }

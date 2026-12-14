@@ -513,7 +513,7 @@ where
 {
     run_supervised_live(
         spec,
-        deadline,
+        Some(deadline),
         idle_timeout,
         max_stdout_line_bytes,
         false,
@@ -528,7 +528,7 @@ where
 }
 pub(crate) fn run_supervised_live(
     spec: &CommandSpec,
-    deadline: Instant,
+    deadline: Option<Instant>,
     idle_timeout: Duration,
     max_stdout_line_bytes: usize,
     live: bool,
@@ -536,7 +536,7 @@ pub(crate) fn run_supervised_live(
     tick: &mut LiveTick<'_>,
 ) -> Result<ExecOutcome, String> {
     let call_entry = Instant::now();
-    let _permit = permit_until(&cancelled, Some(deadline))?;
+    let _permit = permit_until(&cancelled, deadline)?;
     let start = Instant::now();
     let queue_ms = start.duration_since(call_entry).as_millis() as u64;
 
@@ -566,7 +566,7 @@ pub(crate) fn run_supervised_live(
         }
     }
 
-    check_pending(cancelled(), Some(deadline))?;
+    check_pending(cancelled(), deadline)?;
     let mut owner = ReapChild(
         cmd.spawn()
             .map_err(|e| format!("failed to spawn {}: {e}", spec.program.display()))?,
@@ -581,23 +581,19 @@ pub(crate) fn run_supervised_live(
     };
 
     let mut input = StdinHandle::new(if live { child.stdin.take() } else { None })?;
+    let mut writer = None;
     if live {
         if let Some(first) = &spec.stdin_data {
             input.send(first)?;
         }
     } else if let (Some(mut sin), Some(payload)) = (child.stdin.take(), spec.stdin_data.clone()) {
-        thread::Builder::new()
-            .name("ext-stdin".into())
-            .stack_size(SMALL_STACK)
-            .spawn(move || {
-                if let Err(e) = sin.write_all(payload.as_bytes()) {
-                    if e.kind() != std::io::ErrorKind::BrokenPipe {
-                        eprintln!("child stdin write failed: {e}");
-                    }
-                }
-                // Dropping `sin` immediately closes pipe EOF so CLI starts working.
-            })
-            .map_err(|e| format!("stdin thread error: {e}"))?;
+        writer = Some(
+            thread::Builder::new()
+                .name("ext-stdin".into())
+                .stack_size(SMALL_STACK)
+                .spawn(move || sin.write_all(payload.as_bytes()).and_then(|_| sin.flush()))
+                .map_err(|e| format!("stdin thread error: {e}"))?,
+        );
     }
 
     let timed_out = Arc::new(AtomicBool::new(false));
@@ -667,7 +663,7 @@ pub(crate) fn run_supervised_live(
                         sys::terminate_process_group(pid);
                         break;
                     }
-                    if Instant::now() >= deadline {
+                    if deadline.is_some_and(|d| Instant::now() >= d) {
                         to_wd.store(true, Ordering::Release);
                         sys::terminate_process_group(pid);
                         break;
@@ -719,6 +715,15 @@ pub(crate) fn run_supervised_live(
         watchdog.join().map_err(|_| "watchdog thread panicked")?;
     }
 
+    if let Some(writer) = writer {
+        let written = writer.join().map_err(|_| "stdin writer panicked")?;
+        if !was_cancelled.load(Ordering::Acquire)
+            && !timed_out.load(Ordering::Acquire)
+            && !idle_timed_out.load(Ordering::Acquire)
+        {
+            written.map_err(|e| format!("writing child stdin: {e}"))?;
+        }
+    }
     Ok(ExecOutcome {
         spawned_at: start,
         queue_ms,

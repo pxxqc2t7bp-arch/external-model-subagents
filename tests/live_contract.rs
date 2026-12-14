@@ -175,7 +175,7 @@ fn model_sees_only_dispatch_and_status() {
         server.send(2, "tools/list", json!({}));
         let response = server.result(2);
         let tools = response["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), if ui { 6 } else { 2 });
+        assert_eq!(tools.len(), if ui { 7 } else { 2 });
         let names: Vec<_> = tools
             .iter()
             .filter(|tool| tool["_meta"]["ui"]["visibility"] != json!(["app"]))

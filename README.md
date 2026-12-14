@@ -58,13 +58,27 @@ flowchart TD
 
 ## Live Subagents panel
 
-Call `dispatch` to run a job. Clients that negotiate MCP Apps open the live run view directly on `dispatch`; its attach, events, steer and cancel controls are app-only. The model still sees just `dispatch` and `status`. For a CLI job, `ext-models-mcp run` prints the turn ID and live progress to stderr. `status({view:"turn", turn_id:"t…"})` returns a structured, read-only snapshot.
+Call `dispatch` to run a job. Clients that negotiate MCP Apps open the live run view directly on `dispatch`; the panel uses app-only controls to attach, follow events, steer, cancel and resume. The model still sees just `dispatch` and `status`. For a CLI job, `ext-models-mcp run` prints the turn ID and live progress to stderr. `status({view:"turn", turn_id:"t…"})` returns a structured, read-only snapshot.
 
 Run `ext-models-mcp ui [--port N]` to open the loopback sidecar server (the host can supply `ANTIGRAVITY_SIDECAR_WEB_PORT`), or `ext-models-mcp watch <call_id>` to follow one worker in a terminal. Non-Unix sidecars read the disk journal without live controls. Worker processes do not inherit `ANTIGRAVITY_*` or `AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP`. Nested dispatch is blocked by default; set `EXT_MODELS_MAX_DEPTH` to explicitly permit a bounded number of nested levels.
 
 Use `--targets <json|file>` for parallel workers or `--swarm <json|file>` for a panel, pipeline, debate or DAG. **+ → Subagents** opens the latest conversation. `status({view:"turns", cwd:"/path/to/project"})` lists the eight most recent turns for that workspace. Use the `c…` call ID, not the `t…` turn ID, for artifacts and handoff.
 
 `{"type":"dag","nodes":[{"id":"design","harness":"codex"},{"id":"review","depends_on":["design"],"agent":{"harness":"claude"},"prompt":"Review {task}"}]}` runs a dependency graph of 1–8 nodes. IDs must match `[a-z0-9_-]{1,32}`. Only ready nodes run, up to `EXT_MODELS_MAX_JOBS`. Execution, `output_validation` or delivery failure prunes descendants, not independent branches. Nodes accept `mode`, `worktree`, `allowed_paths`, `scope_mode` and `verify_profile`; write/full nodes in multi-node graphs use isolated worktrees. Each direct parent contributes at most 1 KiB of reply, a bounded diff stat, delivery state and a call ID for artifact lookup. `{context.ID}` and `{prev_output}` refer to these summaries, not full artifacts. Upstream patches are **not** merged automatically.
+
+### Guide a worker and resume interrupted tasks
+
+For a single worker or parallel targets, call `dispatch` with `background: true` and keep the MCP connection open. Check `rejected` and save each `runs[].call_id`. The receipt confirms registration. Use a separate `dispatch` call with only `manage_run` for each action. Swarms remain synchronous.
+
+```json
+{"manage_run":{"action":"steer","call_id":"c1234_1","text":"Check the existing logs before running more tests."}}
+```
+
+Use `list` to find active IDs and `inspect` to check progress. After a queued steer, pass its `seq` as `after` with `wait_ms` up to 15000 and check for `live` or `next_turn` delivery. Use `cancel` for one target and `result` for its final report. The CLI takes the inner object, e.g. `ext-models-mcp manage '{"action":"inspect","call_id":"c1234_1"}'`.
+
+Sessions persist by default. Use `--ephemeral` or `keep_session: false` for temporary Codex or Claude runs. There is no default total deadline. The idle limit is 600000 ms. Set `timeout_ms` or `idle_timeout_ms` to change them. Zero disables the corresponding limit.
+
+After an idle timeout, a confirmed read-only Codex thread (`plan`, `code`) may continue up to twice. Use `max_auto_resumes: 0` to opt out. Reviews, worktrees, swarms and budgeted runs are excluded. If the final report shows `can_resume: true`, use `resume` once or choose **继续执行** in the panel. Follow the new call ID. Check existing results and side effects before retrying other failures.
 
 ## Worktree delivery
 

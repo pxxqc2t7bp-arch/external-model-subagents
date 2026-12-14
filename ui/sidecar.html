@@ -914,6 +914,9 @@
           </div>
         </form>
         <div class="terminal-bar" id="terminal-bar" hidden>
+          <button class="btn-subtle" id="continue-session" title="用原 Codex 会话继续只读任务" hidden>继续执行</button>
+          <button class="btn-subtle" id="open-session" hidden></button>
+          <button class="btn-subtle" id="copy-resume" hidden>复制恢复命令</button>
           <button class="btn-subtle" id="view-artifact-btn"><span data-icon="file"></span>查看完整报告</button>
           <button class="btn-subtle" id="copy-reply-btn"><span data-icon="copy"></span>复制最终回复</button>
           <button class="btn-subtle" id="copy-prompt-btn">复制跟进指令</button>
@@ -1276,7 +1279,26 @@ function renderToolStep(view, event, isResult) {
   if (event.summary) step.append(el('pre', '', event.summary));
 }
 
+function sessionActions(harness, event) {
+  const id = event.session_id;
+  if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id)) return null;
+  const action = {resume: event.resume, canContinue: !!event.continuation};
+  if (/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) {
+    if (harness === 'codex') Object.assign(action, {label: '在 Codex 打开', url: 'codex://threads/' + id});
+    if (harness === 'claude') Object.assign(action, {label: '在 Claude Code 打开', url: 'claude://resume?session=' + id});
+  }
+  return action;
+}
+
+function showSession(action) {
+  $('open-session').hidden = !action?.url;
+  $('open-session').textContent = action?.label || '';
+  $('copy-resume').hidden = !action?.resume;
+  $('copy-resume').title = action?.resume || '';
+}
+
 const RENDERERS = {
+  session(view, e) { view.session = sessionActions(view.summary?.harness, e); },
   started(view, e) {
     const info = [e.harness, e.model, e.mode, e.transport].filter(Boolean).join(' · ');
     addEntry(view, e, '启动', 'start', 'compact').append(el('code', '', info));
@@ -1506,6 +1528,9 @@ function renderHeaderAndFooter() {
   } else {
     $('composer').hidden = true;
     $('terminal-bar').hidden = false;
+    showSession(view.session);
+    $('continue-session').hidden = !view.session?.canContinue || !['timeout', 'failed'].includes(s.status);
+    $('continue-session').disabled = !!view.resuming;
     $('copy-reply-btn').disabled = !view.lastMessage;
     $('terminal-note').textContent = s.status === 'interrupted' ? '所属进程已退出' : (STATUS_LABEL[s.status] || s.status);
   }
@@ -1715,6 +1740,47 @@ async function copyText(text, okMsg) {
     // Clipboard unavailable in restricted context
   }
 }
+$('continue-session').onclick = async () => {
+  const view = state.views.get(state.selectedId);
+  if (!view?.session?.canContinue || view.resuming) return;
+  view.resuming = true;
+  view.feedback = '正在恢复原会话…';
+  view.feedbackErr = false;
+  renderHeaderAndFooter();
+  try {
+    const res = await fetch('/api/runs/' + encodeURIComponent(view.id) + '/resume', {
+      method: 'POST', headers: {'X-Ext-Models-Action': 'resume'}
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.reason || '恢复失败');
+    view.session.canContinue = false;
+    view.feedback = '已在原会话继续，调用 ID 为 ' + data.call_id;
+    await fetchRuns();
+    if (state.selectedId === view.id && state.summaries.some(r => r.call_id === data.call_id)) selectRun(data.call_id);
+  } catch (error) {
+    view.feedback = '无法继续执行。' + error.message;
+    view.feedbackErr = true;
+  } finally {
+    view.resuming = false;
+    renderHeaderAndFooter();
+  }
+};
+$('open-session').onclick = () => {
+  const link = state.views.get(state.selectedId)?.session?.url;
+  if (link) window.location.href = link;
+};
+$('copy-resume').onclick = async () => {
+  const view = state.views.get(state.selectedId);
+  if (!view?.session?.resume) return;
+  try {
+    await navigator.clipboard.writeText(view.session.resume);
+    view.feedback = '已复制恢复命令，请在原项目目录运行';
+  } catch {
+    view.feedback = view.session.resume;
+  }
+  view.feedbackErr = false;
+  renderHeaderAndFooter();
+};
 $('copy-id-btn').onclick = () => state.selectedId && copyText(state.selectedId, '已复制 ' + state.selectedId);
 $('copy-prompt-btn').onclick = () => copyText(`请查看子代理 ${state.selectedId} 的已完成结果（artifact 已落盘）并继续下一步。`, '已复制跟进指令');
 $('copy-reply-btn').onclick = () => {

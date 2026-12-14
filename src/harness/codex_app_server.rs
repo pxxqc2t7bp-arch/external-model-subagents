@@ -80,6 +80,7 @@ enum Phase {
 
 struct Client<'a> {
     req: &'a RunRequest,
+    settings: super::codex::CodexSettings,
     state: &'a mut ParseState,
     handle: &'a RunHandle,
     phase: Phase,
@@ -147,11 +148,53 @@ impl Client<'_> {
         self.phase = Phase::Fallback;
         self.state.session_id.clone_from(&self.req.session_id);
         self.state.used_model = None;
+        self.state.codex_thread_settings = None;
         self.state.emit(AgentEvent::Log {
             text: format!("Codex app-server unavailable ({reason}), using codex exec"),
         });
         // Have the supervisor terminate and reap the incompatible server before starting exec.
         Err(reason.into())
+    }
+
+    fn check_thread_settings(&mut self, result: &Value) -> Result<(), String> {
+        let mut fields = Vec::new();
+        for (key, label, requested) in [
+            ("reasoningEffort", "effort", self.settings.effort.as_deref()),
+            (
+                "serviceTier",
+                "service_tier",
+                self.settings.service_tier.as_deref(),
+            ),
+        ] {
+            // Older servers omit these fields. Explicit null means unset.
+            let Some(value) = result.get(key) else {
+                if let Some(want) = requested {
+                    fields.push(format!("{label}=unreported (requested {want})"));
+                }
+                continue;
+            };
+            let actual = value.as_str().unwrap_or("unset");
+            if let Some(want) = requested {
+                if actual != want && !(key == "serviceTier" && want == "default" && value.is_null())
+                {
+                    // This is a configuration failure, not a handshake failure.
+                    // Never retry the task through exec with a different setting.
+                    self.phase = Phase::Rejected;
+                    return Err(format!(
+                        "Codex {label} mismatch: requested {want}, thread returned {actual}. Check the model catalog and provider. No turn started."
+                    ));
+                }
+            }
+            fields.push(format!("{label}={actual}"));
+        }
+        if !fields.is_empty() {
+            let settings = fields.join(" ");
+            self.state.emit(AgentEvent::Log {
+                text: format!("Codex thread {settings}"),
+            });
+            self.state.codex_thread_settings = Some(settings);
+        }
+        Ok(())
     }
 
     fn receive(&mut self, msg: Value, stdin: &mut StdinHandle) -> Result<(), String> {
@@ -174,6 +217,15 @@ impl Client<'_> {
                 )));
             }
             self.notification(method, &msg["params"]);
+            return Ok(());
+        }
+        // Naming is optional. Its reply must never trigger a fallback or replay a turn.
+        if msg["id"] == "session-name" {
+            if msg.get("error").is_some() {
+                self.state.emit(AgentEvent::Log {
+                    text: "Codex could not set the session name".into(),
+                });
+            }
             return Ok(());
         }
         let Some(id) = msg["id"].as_u64() else {
@@ -239,6 +291,12 @@ impl Client<'_> {
                 let mut params = json!({"cwd": req.cwd, "sandbox": sandbox,
                     "approvalPolicy": "on-request", "model": req.model, "modelProvider": req.provider,
                     "developerInstructions": req.worker_system_patch});
+                if let Some(effort) = &self.settings.effort {
+                    params["config"] = json!({"model_reasoning_effort": effort});
+                }
+                if let Some(tier) = &self.settings.service_tier {
+                    params["serviceTier"] = tier.as_str().into();
+                }
                 let method = if let Some(id) = &req.session_id {
                     params["threadId"] = id.as_str().into();
                     params["excludeTurns"] = true.into();
@@ -254,9 +312,28 @@ impl Client<'_> {
                 let Some(thread_id) = result["thread"]["id"].as_str() else {
                     return self.fallback("missing thread ID");
                 };
+                if self
+                    .req
+                    .session_id
+                    .as_deref()
+                    .is_some_and(|sid| sid != thread_id)
+                {
+                    self.phase = Phase::Rejected;
+                    return Err(
+                        "Codex returned a different thread on resume. No turn started.".into(),
+                    );
+                }
                 self.state.session_id = Some(thread_id.into());
                 self.state.used_model = result["model"].as_str().map(str::to_owned);
-                let params = json!({"threadId": thread_id, "input": [input(&self.req.effective_prompt)], "effort": self.req.effort});
+                self.check_thread_settings(result)?;
+                let mut params =
+                    json!({"threadId": thread_id, "input": [input(&self.req.effective_prompt)]});
+                if let Some(effort) = &self.settings.effort {
+                    params["effort"] = effort.as_str().into();
+                }
+                if let Some(tier) = &self.settings.service_tier {
+                    params["serviceTier"] = tier.as_str().into();
+                }
                 // Even a failed write may have put bytes on the wire. Only an
                 // explicit method rejection makes it safe to replay the prompt.
                 self.phase = Phase::Turn;
@@ -271,6 +348,17 @@ impl Client<'_> {
                 }
                 self.start_turn(id);
                 self.phase = Phase::Running;
+                if let Some(name) = self.req.new_session_name() {
+                    let rename = json!({
+                        "id": "session-name", "method": "thread/name/set",
+                        "params": {"threadId": self.state.session_id, "name": name}
+                    });
+                    if stdin.send(&frame(rename)).is_err() {
+                        self.state.emit(AgentEvent::Log {
+                            text: "Codex session name request was not sent".into(),
+                        });
+                    }
+                }
             }
             Phase::Running => {
                 if result["turnId"].as_str() != Some(self.turn_id.as_str()) {
@@ -337,6 +425,8 @@ impl Client<'_> {
             }
             "turn/completed" => {
                 self.completed = true;
+                self.state.saw_final_envelope = true;
+                self.state.codex_diagnostic = false;
                 let status = turn["status"].as_str().unwrap_or("failed");
                 if status != "completed" {
                     self.state.is_error = true;
@@ -447,7 +537,7 @@ pub(super) fn run(
     exec_spec: &CommandSpec,
     state: &mut ParseState,
     handle: &Arc<RunHandle>,
-    remaining: Duration,
+    deadline: Option<Instant>,
     dispatch_cancel: Arc<AtomicBool>,
 ) -> Result<Option<ExecOutcome>, String> {
     if req.review_base.is_some() || req.session_id.as_deref() == Some("last") {
@@ -456,6 +546,7 @@ pub(super) fn run(
     let spec = server_spec(exec_spec);
     let cancel = handle.cancel.clone();
     let mut client = Client {
+        settings: super::codex::CodexSettings::from_request(req),
         req,
         state,
         handle,
@@ -469,7 +560,7 @@ pub(super) fn run(
     };
     let outcome = run_supervised_live(
         &spec,
-        Instant::now() + remaining,
+        deadline,
         Duration::from_millis(req.idle_timeout_ms),
         crate::stream::MAX_LINE_BYTES,
         true,

@@ -543,7 +543,7 @@ fn trae_next_exec_flags_notices_output_file_and_fatal_errors() {
         &["-m", "review"],
         &["-c", r#"model_provider="my\"gw""#],
         &["-c", r#"model_reasoning_effort="high""#],
-        &["--skip-git-repo-check", "--ephemeral", "--json"],
+        &["--skip-git-repo-check", "--json"],
         &[
             "--disable",
             "hooks",
@@ -562,6 +562,7 @@ fn trae_next_exec_flags_notices_output_file_and_fatal_errors() {
     ] {
         assert!(has_args(&argv, flags), "{flags:?} in {argv:?}");
     }
+    assert!(!argv.iter().any(|v| v == "--ephemeral"));
     assert!(f.read("stdin").starts_with("inspect"));
     assert_eq!(f.read("versions").lines().count(), 1);
 

@@ -164,6 +164,7 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
     let mut length = None;
     let mut host = None;
     let mut origin = None;
+    let mut resume_header = false;
     for line in lines.take_while(|line| !line.is_empty()) {
         let (key, value) = line.split_once(':').ok_or_else(|| bad("invalid header"))?;
         let value = value.trim();
@@ -180,6 +181,8 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
             }
         } else if key.eq_ignore_ascii_case("Origin") && origin.replace(value).is_some() {
             return Err((403, "duplicate Origin".into()));
+        } else if key.eq_ignore_ascii_case("X-Ext-Models-Action") {
+            resume_header = value == "resume";
         }
     }
     let local_host = host.is_none_or(|h| {
@@ -195,6 +198,17 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
     };
     if !local_host || origin.is_some_and(|orig| !allowed_origin(orig)) {
         return Err((403, "local requests only".into()));
+    }
+    // A browser form cannot set this header. Never allow a cross-origin
+    // simple POST to start a new worker.
+    if method == "POST"
+        && target
+            .split('?')
+            .next()
+            .is_some_and(|p| p.ends_with("/resume"))
+        && (!resume_header || host.is_none())
+    {
+        return Err((403, "missing resume action header".into()));
     }
     let length = length.unwrap_or(0);
     if length > BODY_BYTES {
@@ -253,6 +267,7 @@ fn route(method: &str, target: &str, body: &[u8]) -> Response {
             object!("ok":true,"manifest":manifest,"patch_path":path.to_string_lossy().as_ref(),"diff":text,"truncated":truncated)
         }
         ("GET", "events") => poll(id, query)?,
+        ("POST", "resume") => crate::harness::recovery::launch(id).map_err(|e| (409, e))?,
         ("GET", "artifact") => {
             object!("ok":true, "text":stream::read_handoff(id, 256 * 1024,false).map_err(|reason| (404, reason))?)
         }
@@ -285,7 +300,7 @@ fn route(method: &str, target: &str, body: &[u8]) -> Response {
     Ok(Body::Json(value))
 }
 
-fn disk_status(id: &str, status: Option<&str>) -> String {
+pub(crate) fn disk_status(id: &str, status: Option<&str>) -> String {
     match status {
         Some(state) if state != "running" => state,
         _ if control::parse_call_pid(id).is_some_and(control::pid_alive) => "running",
@@ -348,15 +363,7 @@ fn poll(id: &str, query: &str) -> Result<Value, Failure> {
     let path = events::journal_path(id).map_err(|err| (500, err.to_string()))?;
     let deadline = Instant::now() + Duration::from_millis(wait_ms);
     loop {
-        let live = control::forward_control(id, &object!("op":"list"))
-            .ok()
-            .and_then(|mut reply| {
-                reply["runs"]
-                    .as_array_mut()?
-                    .iter_mut()
-                    .find(|run| run["call_id"] == id)
-                    .map(Value::take)
-            });
+        let live = control::find_run(id);
         let (status, latest, controllable) = if let Some(run) = live.as_ref() {
             (
                 run["status"].as_str().unwrap_or("running").to_owned(),
