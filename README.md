@@ -1,10 +1,10 @@
-# External Model Subagents (v3.0 — Heap-Bounded Rust Swarm & Harness Hub)
+# External Model Subagents (v3.1 — Heap-Bounded Rust Swarm & Harness Hub)
 
 English | [简体中文](./README.zh-CN.md)
 
 Ultra-lightweight native **pure-`std` Rust MCP Server & CLI Hub** (`< 1 MB` binary, `~2 MB` idle RSS, `0.0%` idle CPU) for orchestrating external AI coding CLIs (**OpenAI Codex**, **Claude Code**, **Trae**, **ZCode**, **DeepSeek**, **Kimi**, plus custom CLIs) and zero-exposure **HTTP SSE harnesses** (**Pi**, **OpenRouter**, custom gateways) from Antigravity.
 
-## Key Capabilities in v3.0
+## Key Capabilities in v3.1
 
 - **Structured Multi-Model Swarm Modes (`swarm`)**:
   - **`panel`**: Parallel multi-model review/analysis with confidence-weighted `SWARM_VOTE` consensus and partial-failure tolerance.
@@ -52,11 +52,23 @@ flowchart TD
 
 ## Quick Install
 
+Download the archive for your platform and `SHA256SUMS` from [GitHub Releases](https://github.com/pxxqc2t7bp-arch/external-model-subagents/releases/latest). Compare the SHA-256 hash with the entry for the downloaded file. Extract the archive and run the installer from the extracted folder.
+
+| Platform | Archive suffix | Check the archive | Install |
+| --- | --- | --- | --- |
+| macOS, Apple Silicon | `macos-arm64.tar.gz` | `shasum -a 256 <archive>` | `./install.sh` |
+| Linux, x86-64 with glibc | `linux-x64.tar.gz` | `sha256sum <archive>` | `./install.sh` |
+| Windows, x64 | `windows-x64.zip` | `Get-FileHash <archive> -Algorithm SHA256` | `.\install.ps1` in PowerShell |
+
+The installer copies the plugin to `~/.gemini/config/plugins/external-model-subagents`. Restart Antigravity to load it. No Rust installation is needed. Configure external model CLIs and accounts separately. Windows has read-only sidecar monitoring for workers in other processes. The macOS executable is ad hoc signed and has no Apple notarization.
+
+### Build and install from source
+
 ```bash
 ./scripts/install.sh
 ```
 
-The installer uses rustup to add `nightly-2026-11-25` with `rust-src` if needed. Only the compact release build uses this toolchain. The x86-64 GNU/Linux package exits on Rust panic to meet the 1 MiB limit.
+The installer uses rustup to add `nightly-2026-11-25` with `rust-src` if needed. Only the compact release build uses this toolchain. To fit the 1 MiB limit, the compact Linux and Windows x64 builds exit the entire MCP process on a Rust panic.
 
 ## Live Subagents panel
 

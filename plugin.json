@@ -1,7 +1,7 @@
 {
   "name": "external-model-subagents",
   "displayName": "External Model Subagents (Rust Swarm Hub)",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Heap-bounded pure-std Rust MCP hub for orchestrating Codex, Claude Code, Trae, ZCode, DeepSeek, Kimi, Pi, and custom CLI/HTTP harnesses with Panel/Pipeline/Debate swarms and isolated git worktrees.",
   "repository": "https://github.com/pxxqc2t7bp-arch/external-model-subagents",
   "suggestedPrompts": [

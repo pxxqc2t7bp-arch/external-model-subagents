@@ -6,3 +6,5 @@
 ._*
 harnesses.json
 models.json
+
+/dist/
