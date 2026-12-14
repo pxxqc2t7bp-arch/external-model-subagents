@@ -290,7 +290,7 @@ fn failed_children_explain_the_failure_in_each_targets_transcript() {
     fs::set_permissions(&unlaunchable, fs::Permissions::from_mode(0o700)).unwrap();
     let config = dir.join("harnesses.json");
     fs::write(&config, json!({"harnesses":[
-        {"id":"stderr-cli","binary":"/bin/sh","args":["-c","echo 'sign-in required' >&2; exit 1"]},
+        {"id":"stderr-cli","binary":"/bin/sh","args":["-c","cat >/dev/null; echo 'sign-in required' >&2; exit 1"]},
         {"id":"spawn-failure","binary":unlaunchable}
     ]}).to_string()).unwrap();
     let mut server = Server::start(

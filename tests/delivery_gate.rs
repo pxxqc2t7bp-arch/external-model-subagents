@@ -48,7 +48,7 @@ impl Repo {
         repo
     }
     fn worker(&self, script: &str) {
-        fs::write(self.home.join("workers"), json!({"harnesses":[{"id":"worker","binary":"/bin/sh","args":["-ec",format!("{script}\nprintf '%s\\n' '{{\"reply\":\"ok\"}}'")],"json_result_field":"reply"}]}).to_string()).unwrap();
+        fs::write(self.home.join("workers"), json!({"harnesses":[{"id":"worker","binary":"/bin/sh","args":["-ec",format!("{script}\ncat >/dev/null\nprintf '%s\\n' '{{\"reply\":\"ok\"}}'")],"json_result_field":"reply"}]}).to_string()).unwrap();
     }
     fn profile(&self, spec: Value) {
         fs::write(

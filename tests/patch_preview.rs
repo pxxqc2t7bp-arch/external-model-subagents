@@ -47,6 +47,10 @@ impl Repo {
             id: String::new(),
         };
         repo.git(&["init", "-q"]);
+        // The no-write assertion snapshots .git too. Keep background maintenance
+        // from creating and removing a lock during the directory walk.
+        repo.git(&["config", "maintenance.auto", "false"]);
+        repo.git(&["config", "gc.auto", "0"]);
         repo.git(&["config", "user.name", "Tester"]);
         repo.git(&["config", "user.email", "test@localhost"]);
         fs::write(repo.root.join("target file"), "base\n").unwrap();
@@ -54,7 +58,7 @@ impl Repo {
         repo.git(&["add", "."]);
         repo.git(&["commit", "-qm", "base"]);
         let config = repo.home.join("workers.json");
-        fs::write(&config, json!({"harnesses":[{"id":"worker","binary":"/bin/sh","args":["-ec",format!("{script}; echo '{{\"reply\":\"ok\"}}'")],"json_result_field":"reply"}]}).to_string()).unwrap();
+        fs::write(&config, json!({"harnesses":[{"id":"worker","binary":"/bin/sh","args":["-ec",format!("cat >/dev/null; {script}; echo '{{\"reply\":\"ok\"}}'")],"json_result_field":"reply"}]}).to_string()).unwrap();
         let text = success(
             repo.cli()
                 .env("EXT_MODELS_HARNESSES_FILE", config)
