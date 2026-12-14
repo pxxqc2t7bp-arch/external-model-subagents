@@ -20,6 +20,7 @@ pub mod delivery;
 pub mod error;
 pub mod events;
 pub mod harness;
+pub mod management;
 pub mod mcp_server;
 pub mod metrics;
 pub mod observability;

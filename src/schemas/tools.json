@@ -1,26 +1,38 @@
 [
   {
-    "description": "Dispatch coding, review, or analysis work to external CLI harnesses (codex, claude, trae, zcode, or custom). Supports single run, parallel `targets`, isolated git `worktree`, zero-copy `handoff_from`, selective `mcps`, and decoupled `project_rules`.",
+    "description": "Dispatch coding, review or analysis tasks. To supervise a worker, pass only manage_run.",
     "inputSchema": {
       "properties": {
         "allowed_paths": {
-          "description": "Worktree gate: literal repo-relative files or directory prefixes.",
+          "description": "Repo-relative files or directory prefixes.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
+        "background": {
+          "default": false,
+          "description": "Return target IDs now. Keep MCP connected. No swarm.",
+          "type": "boolean"
+        },
         "budget": {
           "additionalProperties": false,
-          "description": "Hard starts; soft tokens stop new starts only.",
+          "description": "Hard starts, soft tokens.",
           "properties": {
-            "max_starts": {"maximum": 4294967295, "minimum": 0, "type": "integer"},
-            "soft_total_tokens": {"minimum": 0, "type": "integer"}
+            "max_starts": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "soft_total_tokens": {
+              "minimum": 0,
+              "type": "integer"
+            }
           },
           "type": "object"
         },
         "capabilities": {
-          "description": "'code' (default: built-in+skills, 0 MCP) or 'full' (all plugins/MCPs).",
+          "description": "Default code excludes external MCPs. Full enables all.",
           "enum": [
             "code",
             "full"
@@ -28,15 +40,15 @@
           "type": "string"
         },
         "context_files": {
-          "description": "File paths to attach locally.",
+          "description": "Attach local files.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "cwd": {
-          "description": "Workspace directory path.",
-          "type": "string"
+          "type": "string",
+          "description": "Workspace directory."
         },
         "effort": {
           "enum": [
@@ -49,37 +61,92 @@
           "type": "string"
         },
         "handoff_from": {
-          "description": "Previous `id` (`c...`) to pipe locally without re-copying text.",
+          "description": "Prior call ID for artifact reuse.",
           "type": "string"
         },
         "handoff_include_patch": {
           "type": "boolean"
         },
         "harness": {
-          "description": "Target CLI ('codex'|'claude'|'trae'|'zcode'|'auto').",
-          "type": "string"
+          "type": "string",
+          "description": "codex, claude, trae, zcode, auto or another installed harness."
         },
         "idle_timeout_ms": {
-          "description": "Idle watchdog timeout ms without output (default 180000).",
+          "description": "Default 600000, 0 disables.",
           "type": "integer"
         },
         "keep_session": {
-          "description": "Persist session on disk for multi-turn reuse.",
+          "default": true,
+          "description": "False for temporary Codex or Claude.",
           "type": "boolean"
         },
-        "max_chars": {
-          "description": "Inline output char budget (default 8000).",
+        "manage_run": {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "enum": [
+                "list",
+                "inspect",
+                "steer",
+                "cancel",
+                "resume",
+                "result"
+              ],
+              "type": "string"
+            },
+            "after": {
+              "minimum": 0,
+              "type": "integer",
+              "description": "Event cursor."
+            },
+            "call_id": {
+              "type": "string"
+            },
+            "full": {
+              "type": "boolean",
+              "description": "Original artifact."
+            },
+            "offset": {
+              "minimum": 0,
+              "type": "integer",
+              "description": "Use next_offset from result."
+            },
+            "text": {
+              "type": "string",
+              "description": "Instruction for steer."
+            },
+            "wait_ms": {
+              "maximum": 15000,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object",
+          "description": "Pass a target call_id except for list. After steer, inspect for live or next_turn delivery. Resume eligible stopped Codex sessions once."
+        },
+        "max_auto_resumes": {
+          "default": 2,
+          "description": "Idle retries for read-only Codex.",
+          "maximum": 2,
+          "minimum": 0,
           "type": "integer"
         },
+        "max_chars": {
+          "type": "integer",
+          "description": "Inline reply limit, default 8000."
+        },
         "mcps": {
-          "description": "Selective MCP server names to mount.",
           "items": {
             "type": "string"
           },
-          "type": "array"
+          "type": "array",
+          "description": "Selective MCP server names."
         },
         "mode": {
-          "description": "Default 'plan' (read-only); use 'full' when shell/SSH or outside-cwd access is required.",
+          "description": "Default plan is read-only.",
           "enum": [
             "plan",
             "write",
@@ -88,11 +155,11 @@
           "type": "string"
         },
         "model": {
-          "description": "Model ID or shorthand (e.g. '5.4codex', 'sonnet-4.6', 'opus').",
-          "type": "string"
+          "type": "string",
+          "description": "Model ID or shorthand."
         },
         "project_rules": {
-          "description": "AGENTS.md/CLAUDE.md handling (default 'smart').",
+          "description": "AGENTS.md / CLAUDE.md handling. Default smart.",
           "enum": [
             "smart",
             "on",
@@ -101,15 +168,15 @@
           "type": "string"
         },
         "prompt": {
-          "description": "Goal, file paths, constraints, and verification commands.",
+          "description": "Task, paths and constraints.",
           "type": "string"
         },
         "provider": {
-          "description": "Optional provider override (e.g. 'openai' subscription vs 'litellm' gateway).",
-          "type": "string"
+          "type": "string",
+          "description": "Optional provider override."
         },
         "review_base": {
-          "description": "Git branch/commit or 'uncommitted' for adversarial diff review.",
+          "description": "Git ref or uncommitted.",
           "type": "string"
         },
         "scope_mode": {
@@ -119,19 +186,19 @@
           ]
         },
         "service_tier": {
-          "description": "Optional Codex service tier.",
+          "description": "Codex fast = priority.",
           "type": "string"
         },
         "session_id": {
-          "description": "Session ID or 'last' to resume (single-target only).",
+          "description": "Resume one target by native session ID.",
           "type": "string"
         },
         "swarm": {
-          "description": "Structured multi-agent collaboration: {type: 'panel'|'pipeline'|'debate'|'dag', agents/stages/proposer+challenger+judge/nodes, consensus_threshold, rounds}.",
+          "description": "Panel, pipeline, debate or DAG.",
           "type": "object"
         },
         "targets": {
-          "description": "Up to 4 parallel targets: [{harness, provider, model, effort, prompt}].",
+          "description": "Up to 4 parallel targets with harness, model, effort, provider and prompt.",
           "items": {
             "properties": {
               "allowed_paths": {
@@ -158,14 +225,14 @@
           "type": "array"
         },
         "timeout_ms": {
-          "description": "Total timeout ms (default 300000).",
+          "description": "Hard deadline. Default 0 (none).",
           "type": "integer"
         },
         "verify_profile": {
           "type": "string"
         },
         "worktree": {
-          "description": "Run in isolated dirty-aware git worktree and emit a `.patch`.",
+          "description": "Isolate and export patch.",
           "type": "boolean"
         }
       },
@@ -191,31 +258,29 @@
         ]
       }
     },
-    "description": "Inspect installed harnesses, providers (subscription vs gateway), available models, MCPs/plugins, and Rust hub heap usage.",
+    "description": "Inspect harnesses, models, providers or turns.",
     "inputSchema": {
       "properties": {
         "cwd": {
-          "description": "Optional workspace path to include project-scoped MCPs.",
           "type": "string"
         },
         "include_metrics": {
-          "description": "Include process-local dispatch, swarm, routing and latency metrics, plus token and TTFT/TPOT/TPS usage history.",
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Include latency and token counts."
         },
         "probe_models": {
-          "description": "Refresh uncached dynamic CLI model lists (e.g. Trae).",
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Refresh CLI models."
         },
         "since_rev": {
-          "description": "Optional revision cursor; returns changed=false when unchanged.",
-          "type": "integer"
+          "type": "integer",
+          "description": "Revision cursor."
         },
         "turn_id": {
-          "description": "Turn ID ('t...') to inspect live or completed subagent conversation.",
-          "type": "string"
+          "type": "string",
+          "description": "Conversation ID (t...)."
         },
         "view": {
-          "description": "Optional UI view selector ('turns' list or single 'turn' detail).",
           "enum": [
             "turns",
             "turn"

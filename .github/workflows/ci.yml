@@ -27,8 +27,9 @@ jobs:
         run: cargo test
       - name: Release binary size gate (< 1 MiB)
         run: |
-          cargo build --release
-          size=$(wc -c < target/release/ext-models-mcp)
+          binary=$(./scripts/build-release.sh)
+          "$binary" --version
+          size=$(wc -c < "$binary")
           echo "Release binary bytes: $size"
           test "$size" -lt 1048576
 

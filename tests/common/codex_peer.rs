@@ -96,6 +96,17 @@ pub fn exercise(scenario: Scenario) {
             wire = wire.replace("turn-a", r#"'"$turn"'"#);
         }
         peer.push_str(&format!("printf '%s\\n' '{wire}'\n"));
+        if message["id"] == 3 && !early_exit && scenario != Scenario::LateSteerAck {
+            if scenario == Scenario::BetweenTurns {
+                peer.push_str("if test ! -f release; then\n");
+            }
+            peer.push_str("IFS= read -r rename\nprintf '%s\\n' \"$rename\" >> names\n");
+            // Old servers may reject naming without invalidating the active turn.
+            peer.push_str("echo '{\"id\":\"session-name\",\"error\":{\"code\":-32601}}'\n");
+            if scenario == Scenario::BetweenTurns {
+                peer.push_str("fi\n");
+            }
+        }
         if early_exit {
             break;
         }
@@ -113,7 +124,10 @@ cat > exec-input
 printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type":"agent_message","text":"Exec reply."}}'
 "#).unwrap();
     let mut args = json!({"harness":"codex","cwd":cwd,"prompt":"Initial task.",
-        "capabilities":"code","service_tier":"fast","keep_session":true,"timeout_ms":10000});
+        "capabilities":"code","service_tier":"fast","timeout_ms":10000});
+    if scenario == Scenario::LateSteerAck {
+        args["keep_session"] = false.into();
+    }
     if scenario == Scenario::Live {
         args["mcps"] = json!(["docs"]);
     }
@@ -168,7 +182,7 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
         .collect();
     assert_eq!(frames[0]["method"], "initialize");
     let cli = fs::read_to_string(cwd.join("app-args")).unwrap();
-    assert!(cli.contains("service_tier=\"fast\""));
+    assert!(cli.contains("service_tier=\"priority\""));
     assert_eq!(cli.contains("--disable\napps"), scenario != Scenario::Live);
     assert!(cli.contains("notify=[]") && cli.contains("mcp_servers.computer-use.enabled=false"));
     assert_eq!(cli.contains("mcp_servers={}"), scenario != Scenario::Live);
@@ -188,6 +202,7 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
             json!(cwd.canonicalize().unwrap())
         );
         assert_eq!(frames[2]["params"]["sandbox"], "read-only");
+        assert_eq!(frames[2]["params"]["serviceTier"], "priority");
     }
     if !matches!(
         scenario,
@@ -197,10 +212,20 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
             | Scenario::ThreadDisconnect
     ) {
         assert_eq!(frames[3]["method"], "turn/start");
+        assert_eq!(frames[3]["params"]["serviceTier"], "priority");
         assert!(frames[3]["params"]["input"][0]["text"]
             .as_str()
             .unwrap()
             .contains("Initial task."));
+    }
+    if matches!(scenario, Scenario::Live | Scenario::BetweenTurns) {
+        let rename: Value =
+            serde_json::from_str(&fs::read_to_string(cwd.join("names")).unwrap()).unwrap();
+        assert_eq!(rename["method"], "thread/name/set");
+        assert_eq!(
+            rename["params"],
+            json!({"threadId":"thread-a","name":"[Antigravity] Initial task."})
+        );
     }
     let call_id = report
         .split("id=")

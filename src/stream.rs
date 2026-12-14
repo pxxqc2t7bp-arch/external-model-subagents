@@ -103,8 +103,17 @@ fn ensure_secure_dir(base: &Path) -> io::Result<()> {
 
 /// Generate a short deterministic call ID (`c<pid>_<seq>`) for zero-copy handoff files.
 pub fn next_call_id() -> String {
-    let seq = CALL_SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("c{}_{}", std::process::id(), seq)
+    // A reused PID must not overwrite an earlier task or expose a stale report.
+    loop {
+        let seq = CALL_SEQ.fetch_add(1, Ordering::Relaxed);
+        let id = format!("c{}_{}", std::process::id(), seq);
+        let dir = std::env::temp_dir().join("ext-models");
+        if !dir.join(format!("{id}.events.jsonl")).exists()
+            && !dir.join(format!("{id}.report")).exists()
+        {
+            return id;
+        }
+    }
 }
 
 /// Ensure `<temp_dir>/ext-models` exists as an owner-only non-symlink directory and run lazy TTL sweep once.
@@ -290,13 +299,27 @@ pub fn read_handoff(
             text.push('\n');
         }
     }
+    let target = handoff_path(&dir, call_id)?;
+    if let Some(path) = target {
+        text.push_str(&read_file_capped(
+            &path,
+            max_bytes.saturating_sub(text.len()),
+        )?);
+    } else if text.is_empty() {
+        return Err(format!("handoff artifact not found for '{call_id}'"));
+    }
+    text.truncate(truncate_chars(&text, max_bytes).len());
+    Ok(text)
+}
+
+pub(crate) fn handoff_path(dir: &Path, call_id: &str) -> Result<Option<PathBuf>, String> {
     let exact = dir.join(format!("{call_id}.md"));
     let mut target = None;
     if exact.try_exists().map_err(|e| e.to_string())? {
         target = Some(exact);
     } else {
         let prefix = format!("{call_id}-");
-        for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
+        for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             if entry
                 .file_name()
@@ -308,16 +331,7 @@ pub fn read_handoff(
             }
         }
     }
-    if let Some(path) = target {
-        text.push_str(&read_file_capped(
-            &path,
-            max_bytes.saturating_sub(text.len()),
-        )?);
-    } else if text.is_empty() {
-        return Err(format!("handoff artifact not found for '{call_id}'"));
-    }
-    text.truncate(truncate_chars(&text, max_bytes).len());
-    Ok(text)
+    Ok(target)
 }
 
 /// Read a local context file capped at `max_bytes` on a valid UTF-8 boundary without loading

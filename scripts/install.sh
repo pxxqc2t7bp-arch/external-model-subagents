@@ -9,11 +9,11 @@ if [[ -d "$HOME/.cargo/bin" ]]; then
 fi
 
 echo "[1/3] Building release binary (lto + strip + opt-level=z)..."
-(cd "$SRC_DIR" && cargo build --release --locked --bin ext-models-mcp)
+release_bin=$("$SRC_DIR/scripts/build-release.sh")
 
 mkdir -p "$SRC_DIR/bin"
 rm -f "$SRC_DIR/bin/ext-models-mcp"
-cp "$SRC_DIR/target/release/ext-models-mcp" "$SRC_DIR/bin/ext-models-mcp"
+cp "$release_bin" "$SRC_DIR/bin/ext-models-mcp"
 ln -sfn ext-models-mcp "$SRC_DIR/bin/ext-models"
 chmod 755 "$SRC_DIR/bin/ext-models-mcp"
 if [[ "$(uname -s)" == "Darwin" ]] && command -v codesign >/dev/null 2>&1; then
@@ -49,8 +49,8 @@ cp "$SRC_DIR/ARCHITECTURE.md" "$DEST_DIR/ARCHITECTURE.md"
 cp "$SRC_DIR/CHANGELOG.md" "$DEST_DIR/CHANGELOG.md"
 cp "$SRC_DIR/LICENSE" "$DEST_DIR/LICENSE"
 cp "$SRC_DIR/skills/external-model-subagents/SKILL.md" "$DEST_DIR/skills/external-model-subagents/SKILL.md"
-cp "$SRC_DIR/scripts/install.sh" "$DEST_DIR/scripts/install.sh"
-chmod 755 "$DEST_DIR/scripts/install.sh"
+cp "$SRC_DIR/scripts/install.sh" "$SRC_DIR/scripts/build-release.sh" "$DEST_DIR/scripts/"
+chmod 755 "$DEST_DIR/scripts/install.sh" "$DEST_DIR/scripts/build-release.sh"
 
 echo "[3/3] Verifying binary health..."
 BIN_SIZE="$(ls -lh "$DEST_DIR/bin/ext-models-mcp" | awk '{print $5}')"

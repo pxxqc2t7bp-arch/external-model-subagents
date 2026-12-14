@@ -74,7 +74,7 @@ fn try_reserve(size: usize) -> bool {
 
 #[inline]
 fn release(size: usize) {
-    let _ = CURRENT_BYTES.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+    let _ = CURRENT_BYTES.try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
         Some(cur.saturating_sub(size))
     });
 }

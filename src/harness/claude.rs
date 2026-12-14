@@ -111,6 +111,9 @@ impl HarnessAdapter for ClaudeAdapter {
             args.push("--no-session-persistence".into());
         } else {
             args.push("--exclude-dynamic-system-prompt-sections".into());
+            if let Some(name) = req.new_session_name() {
+                args.extend(["--name".into(), name]);
+            }
         }
 
         if let Some(ref sid) = req.session_id {

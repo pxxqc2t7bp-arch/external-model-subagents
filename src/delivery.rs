@@ -352,8 +352,8 @@ impl Sha256 {
             0xc67178f2,
         ];
         let mut words = [0u32; 64];
-        for (slot, bytes) in words.iter_mut().zip(self.block.chunks_exact(4)) {
-            *slot = u32::from_be_bytes(bytes.try_into().unwrap());
+        for (slot, bytes) in words.iter_mut().zip(self.block.as_chunks::<4>().0) {
+            *slot = u32::from_be_bytes(*bytes);
         }
         for index in 16..64 {
             let x = words[index - 15];

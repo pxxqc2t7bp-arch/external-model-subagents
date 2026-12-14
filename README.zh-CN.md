@@ -56,15 +56,31 @@ flowchart TD
 ./scripts/install.sh
 ```
 
+安装脚本通过 rustup 按需安装 `nightly-2026-11-25` 和 `rust-src`，仅用于构建精简发布包。为满足 1 MiB 限制，x86-64 GNU/Linux 发布包遇到 Rust panic 会退出进程。
+
 ## 原生 Subagents 对话面板
 
-调用 `dispatch` 即可启动任务。协商了 MCP Apps 能力的客户端直接在 `dispatch` 上显示实时面板；附着、事件、引导和取消四个工具仅供面板使用，模型仍只看到 `dispatch` 和 `status`。命令行任务用 `ext-models-mcp run` 启动，stderr 输出会话 ID 和实时进度。`status({view:"turn", turn_id:"t…"})` 返回结构化只读快照。
+调用 `dispatch` 即可启动任务。协商了 MCP Apps 能力的客户端直接在 `dispatch` 上显示实时面板；面板通过专用工具连接任务、读取事件、引导、取消和继续执行。模型仍只看到 `dispatch` 和 `status`。命令行任务用 `ext-models-mcp run` 启动，stderr 输出会话 ID 和实时进度。`status({view:"turn", turn_id:"t…"})` 返回结构化只读快照。
 
 用 `ext-models-mcp ui [--port N]` 启动仅监听本机的 Sidecar（宿主也可通过 `ANTIGRAVITY_SIDECAR_WEB_PORT` 指定端口），用 `ext-models-mcp watch <call_id>` 在终端跟踪单个 worker。非 Unix 平台的 Sidecar 仅读取磁盘事件日志，不提供控制操作。子进程不继承 `ANTIGRAVITY_*` 和 `AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP`；默认禁止递归派发，可用 `EXT_MODELS_MAX_DEPTH` 显式放开有限层数。
 
 并行目标用 `--targets <json|file>`，评审团、流水线、辩论或 DAG 用 `--swarm <json|file>`。通过 **+ → Subagents** 可重开最新会话，`status({view:"turns", cwd:"/项目路径"})` 可查看该工作区最近八次会话。`t…` 标识整次会话，`c…` 用于单个 worker 的产物和交接。
 
 示例：`{"type":"dag","nodes":[{"id":"design","harness":"codex"},{"id":"review","depends_on":["design"],"agent":{"harness":"claude"},"prompt":"评审 {task}"}]}`。支持 1–8 个节点，ID 须匹配 `[a-z0-9_-]{1,32}`。仅就绪节点参与调度，并发受 `EXT_MODELS_MAX_JOBS` 限制。执行、`output_validation` 或交付门禁失败只剪枝后代，独立分支继续。节点可覆盖 `mode`、`worktree`、`allowed_paths`、`scope_mode`、`verify_profile`；多节点图中的 write/full 节点使用隔离工作树。每个直接父节点仅提供最多 1 KiB 的正文、截断的 diff stat、交付状态和供查询产物的 call ID。`{context.ID}`、`{prev_output}` 引用摘要，不展开完整产物；**上游补丁尚未自动合入当前工作区**。
+
+### 主代理引导与失败续接
+
+单个任务或并行任务可在 `dispatch` 中设置 `background: true`，并保持 MCP 连接。收到回执代表任务已登记。先检查 `rejected`，再保存每个目标的 `runs[].call_id`。后续每次调用 `dispatch` 只传 `manage_run`。Swarm 仍用同步调用。
+
+```json
+{"manage_run":{"action":"steer","call_id":"c1234_1","text":"先检查已有日志，再判断还需运行哪些测试。"}}
+```
+
+用 `list` 查看活跃任务，用 `inspect` 看进度。引导指令返回 `queued` 后，把回执的 `seq` 作为 `after`，配合最长 15000 毫秒的 `wait_ms` 查询是否已送达（`live` 或 `next_turn`）。`cancel` 取消单个目标，`result` 读取最终报告。命令行直接传内层对象，例如 `ext-models-mcp manage '{"action":"inspect","call_id":"c1234_1"}'`。
+
+默认保留会话。Codex 和 Claude 可用 `--ephemeral` 或 `keep_session: false` 开启临时会话。默认不限总时长，空闲超时为 600000 毫秒。用 `timeout_ms` 和 `idle_timeout_ms` 分别设置，设为 0 可关闭对应限制。
+
+空闲超时后，符合条件的只读 Codex 任务（`plan`、`code`）可在原会话自动续接，最多两次。设 `max_auto_resumes: 0` 可关闭。评审、工作树、Swarm 和带预算的任务不自动续接。最终报告显示 `can_resume: true` 时，可调用一次 `resume` 或点击面板的 **继续执行**，随后跟踪新返回的任务 ID。其他失败请先检查已有结果和操作影响，再决定是否重试。
 
 ## 工作树交付
 

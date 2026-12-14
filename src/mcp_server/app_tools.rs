@@ -115,7 +115,9 @@ pub(crate) fn steer(args: &Value) -> Result<Value, String> {
     };
     let status = run.status.lock().unwrap_or_else(|e| e.into_inner());
     if *status != RunStatus::Running {
-        return Ok(object!("ok": false, "reason": "run finished; start a new dispatch"));
+        return Ok(
+            object!("ok": false, "reason": "run finished; check the result before continuing"),
+        );
     }
     if run.cancel.load(Ordering::Acquire) {
         return Ok(object!("ok": false, "reason": "run is cancelling"));
@@ -135,7 +137,7 @@ pub(crate) fn steer(args: &Value) -> Result<Value, String> {
     }
     let sink = run.events.as_ref().ok_or("Run has no transcript")?;
     let mut journal = sink.journal();
-    journal.append(&AgentEvent::Steer {
+    let seq = journal.append(&AgentEvent::Steer {
         text: text.into(),
         delivery: "queued".into(),
     });
@@ -147,7 +149,12 @@ pub(crate) fn steer(args: &Value) -> Result<Value, String> {
         interrupt,
     });
     run.steer_cv.notify_one();
-    Ok(object!("ok": true, "delivery": "queued"))
+    let mut ack = object!("ok":true,"delivery":"queued");
+    if args["receipt"] == true {
+        ack["seq"] = seq.into();
+        ack["steering"] = queue.mode.unwrap_or(run.steering).as_str().into();
+    }
+    Ok(ack)
 }
 
 pub(crate) fn cancel(args: &Value) -> Result<Value, String> {

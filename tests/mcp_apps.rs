@@ -1,12 +1,12 @@
 #![cfg(unix)]
 #[path = "common/live.rs"]
 pub mod live;
-use live::{server_command, Server};
+use live::{fixture_cli, server_command, Server};
 use serde_json::{json, Value};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
     thread,
     time::{Duration, Instant},
@@ -85,12 +85,18 @@ fn both_client_capability_fields_negotiate_the_app_tools() {
         server.send(2, "tools/list", json!({}));
         let list = server.result(2);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 7);
         assert_eq!(tools[0]["name"], "dispatch");
         assert_eq!(tools[0]["_meta"], json!({"ui":{"resourceUri":URI}}));
         assert_eq!(tools[1]["name"], "status");
         assert!(tools[1].get("_meta").is_none());
-        for name in ["run_attach", "run_events", "run_steer", "run_cancel"] {
+        for name in [
+            "run_attach",
+            "run_events",
+            "run_steer",
+            "run_cancel",
+            "run_resume",
+        ] {
             let tool = tools[2..].iter().find(|t| t["name"] == name).unwrap();
             assert_eq!(tool["_meta"], json!({"ui":{"visibility":["app"]}}));
         }
@@ -231,13 +237,6 @@ fn live_poll_allows_ping_steer_and_cancel_on_the_same_connection() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-fn fixture_cli(dir: &Path, name: &str, script: &str) -> PathBuf {
-    let path = dir.join(name);
-    fs::write(&path, format!("#!/bin/sh\nset -eu\nif [ \"${{1:-}}\" = --version ]; then echo fixture-1.0; exit 0; fi\n{script}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-    path
-}
-
 #[test]
 fn host_eof_waits_for_dispatch_to_clean_up_its_process_group() {
     let dir = Path::new("/tmp").join(format!("host-eof-{}", std::process::id()));
@@ -291,7 +290,7 @@ fn failed_children_explain_the_failure_in_each_targets_transcript() {
     fs::set_permissions(&unlaunchable, fs::Permissions::from_mode(0o700)).unwrap();
     let config = dir.join("harnesses.json");
     fs::write(&config, json!({"harnesses":[
-        {"id":"stderr-cli","binary":"/bin/sh","args":["-c","echo 'sign-in required' >&2; exit 1"]},
+        {"id":"stderr-cli","binary":"/bin/sh","args":["-c","cat >/dev/null; echo 'sign-in required' >&2; exit 1"]},
         {"id":"spawn-failure","binary":unlaunchable}
     ]}).to_string()).unwrap();
     let mut server = Server::start(
@@ -372,6 +371,9 @@ echo '{"result":"ZCode finished"}'"#,
     );
     let mut server = Server::start(
         server_command()
+            .env_clear()
+            .env("HOME", &dir)
+            .env("PATH", "/usr/bin:/bin")
             .current_dir(&dir)
             .env("CLAUDE_BIN", claude)
             .env("TRAE_BIN", trae)
@@ -480,7 +482,7 @@ echo '{"result":"ZCode finished"}'"#,
     server.tool(
         10,
         "dispatch",
-        json!({"harness":"claude", "prompt":"temporary", "timeout_ms":5000}),
+        json!({"harness":"claude", "prompt":"temporary", "keep_session":false,"timeout_ms":5000}),
     );
     let temporary = server.result(10);
     assert_eq!(temporary["isError"], false);
@@ -537,6 +539,9 @@ if IFS= read -r extra; then exit 9; fi"#,
     );
     let mut server = Server::start(
         server_command()
+            .env_clear()
+            .env("HOME", &dir)
+            .env("PATH", "/usr/bin:/bin")
             .current_dir(&dir)
             .env("CLAUDE_BIN", peer)
             .env("TMPDIR", &dir),
@@ -683,5 +688,80 @@ fi"#;
         .last()
         .unwrap()
         .contains("] status completed "));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn app_continuation_is_single_use_and_ignores_caller_supplied_settings() {
+    let dir = Path::new("/tmp").join(format!("resume-test-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let peer = fixture_cli(
+        &dir,
+        "codex",
+        r#"
+if test "$1" = app-server; then exit 1; fi
+echo "$@" >> calls
+cat >> prompts
+echo '{"type":"thread.started","thread_id":"known-session"}'
+echo '{"type":"turn.started"}'
+case "$*" in
+    *"resume known-session -"*) echo '{"type":"item.completed","item":{"type":"agent_message","text":"recovered"}}'
+        echo '{"type":"turn.completed"}';;
+    *) echo '{"type":"turn.failed","error":{"message":"interrupted"}}';;
+esac"#,
+    );
+    let mut command = server_command();
+    command
+        .env("TMPDIR", &dir)
+        .env("HOME", &dir)
+        .env("CODEX_BIN", peer);
+    let mut server = Server::start(&mut command);
+    server.send(1, "initialize", json!({"capabilities":ui_caps()}));
+    server.result(1);
+    let attached = server.dispatch_and_attach(json!({"cwd":dir,"harness":"codex","prompt":"original-user-input","mode":"plan","effort":"high","service_tier":"default"}));
+    let id = &attached["runs"][0]["call_id"];
+    let first = server.result(2);
+    assert_eq!(first["isError"], true);
+    assert!(first["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("--session known-session"));
+    server.tool(
+        4,
+        "run_resume",
+        json!({"call_id":id,"mode":"full","prompt":"untrusted","session_id":"wrong-session"}),
+    );
+    let resumed = server.app_result(4);
+    assert_eq!(resumed["ok"], true);
+    let next = &resumed["call_id"];
+    assert_ne!(next, id);
+    server.tool(5, "run_resume", json!({"call_id":id}));
+    assert_eq!(server.result(5)["isError"], true);
+    let mut after = 0;
+    let mut events = vec![];
+    for i in 6..24 {
+        server.tool(i, "run_events", json!({"call_id":next,"after":after}));
+        let data = server.app_result(i);
+        after = data["seq"].as_u64().unwrap();
+        events.extend_from_slice(data["events"].as_array().unwrap());
+        if data["done"] == true {
+            break;
+        }
+    }
+    assert_eq!(events.last().unwrap()["state"], "completed");
+    assert!(events.iter().any(|e| e["text"] == "recovered"));
+    let calls = fs::read_to_string(dir.join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 2);
+    for flag in [
+        "-s read-only",
+        "model_reasoning_effort=\"high\"",
+        "service_tier=\"default\"",
+    ] {
+        assert_eq!(calls.matches(flag).count(), 2, "{calls}");
+    }
+    let inputs = fs::read_to_string(dir.join("prompts")).unwrap();
+    assert_eq!(inputs.matches("original-user-input").count(), 1);
+    assert!(!inputs.contains("untrusted"));
+    drop(server);
     fs::remove_dir_all(dir).unwrap();
 }
