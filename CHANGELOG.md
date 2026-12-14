@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.1.0] - 2026-12-14
+
+### 更新内容
+
+- Antigravity 主代理可跟踪后台子代理，补充指令、取消单个任务并读取结果。侧边栏展示实时进度和补丁。
+- 符合条件的只读 Codex 任务空闲超时后可在原会话续接，最多两次。保留原模型、推理强度和速度设置。会话默认持久化，可用 `--ephemeral` 创建临时会话。
+- 新增工作树交付检查、补丁预览、DAG 任务编排、调用预算和配额冷却。
+- 提供三平台预编译插件和 SHA-256 校验值。macOS 版适用于 Apple 芯片，使用临时签名，未经 Apple 公证。Windows 的跨进程侧边栏监控为只读。
+
+### Highlights
+
+- Inspect, steer, cancel and read background workers from Antigravity. Monitor progress and patches in the sidecar.
+- Continue eligible idle Codex sessions up to twice with the original settings. Sessions persist by default. Use `--ephemeral` for a temporary session.
+- Preview worktree patches, verify delivery, orchestrate DAGs, set dispatch budgets and respect provider cooldowns.
+- Install prebuilt plugins with SHA-256 checksums. The Apple Silicon binary is ad hoc signed and unnotarized. Windows sidecar monitoring of other processes is read-only.
+
 ## [3.0.0] - 2026-11-28
 
 ### Added

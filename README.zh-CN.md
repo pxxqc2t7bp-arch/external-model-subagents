@@ -1,10 +1,10 @@
-# External Model Subagents（v3.0 — 受控堆内存的 Rust 多模型子代理与 Swarm 调度中心）
+# External Model Subagents（v3.1 — 受控堆内存的 Rust 多模型子代理与 Swarm 调度中心）
 
 [English](./README.md) | 简体中文
 
 超轻量级原生**纯 `std` Rust MCP Server 与 CLI 调度中枢**（`< 1 MB` Release 二进制、`~2 MB` 空闲 RSS、`0.0%` 空闲 CPU），用于在 Antigravity 中统一编排外部 AI 编程 CLI（**OpenAI Codex**、**Claude Code**、**Trae**、**ZCode**、**DeepSeek**、**Kimi** 及自定义 CLI）与零密钥暴露的 **HTTP SSE 模型通道**（**Pi**、**OpenRouter**、自定义网关）。
 
-## v3.0 核心能力
+## v3.1 核心能力
 
 - **结构化多模型 Swarm 协作模式（`swarm`）**：
   - **`panel`（评审团）**：多模型并行审查/分析，基于置信度加权的 `SWARM_VOTE` 共识裁决，容忍单节点局部失败。
@@ -51,6 +51,18 @@ flowchart TD
 - **严格受控的资源开销**：`256 KiB` 工作线程栈、`64 KiB` 有界行读取器、保留前序诊断上下文的 `TailBuffer` 环形尾缓冲，以及 `< 1 MB` 的 LTO Strip Release 二进制体积。
 
 ## 快速安装
+
+在 [GitHub Releases](https://github.com/pxxqc2t7bp-arch/external-model-subagents/releases/latest) 下载对应平台的压缩包和 `SHA256SUMS`。将下表中的 `<压缩包>` 换成下载的文件名，运行校验命令，与 `SHA256SUMS` 中对应的值比对。确认一致后解压，在解压后的目录运行安装命令。
+
+| 平台 | 文件名后缀 | 校验命令 | 安装命令 |
+| --- | --- | --- | --- |
+| macOS，Apple 芯片 | `macos-arm64.tar.gz` | `shasum -a 256 <压缩包>` | `./install.sh` |
+| Linux，x86-64，glibc | `linux-x64.tar.gz` | `sha256sum <压缩包>` | `./install.sh` |
+| Windows，x64 | `windows-x64.zip` | `Get-FileHash <压缩包> -Algorithm SHA256` | 在 PowerShell 中运行 `.\install.ps1` |
+
+插件安装到 `~/.gemini/config/plugins/external-model-subagents`，重启 Antigravity 即可加载。预编译包无需 Rust。外部模型的 CLI 和账号需单独配置。Windows 侧边栏对其他进程的任务仅支持只读监控。macOS 可执行文件使用临时签名，未经 Apple 公证。
+
+### 从源码构建并安装
 
 ```bash
 ./scripts/install.sh
