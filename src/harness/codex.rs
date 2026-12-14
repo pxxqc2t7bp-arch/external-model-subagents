@@ -241,6 +241,7 @@ impl HarnessAdapter for CodexAdapter {
             }
             Some("turn.started") => {
                 state.turn_no += 1;
+                state.saw_final_envelope = false;
                 state.emit(AgentEvent::Turn {
                     turn: state.turn_no,
                     state: "started".into(),
@@ -248,8 +249,20 @@ impl HarnessAdapter for CodexAdapter {
             }
             Some("item.started") => emit_item(&v["item"], false, state),
             Some("item.completed") => emit_item(&v["item"], true, state),
-            Some("turn.failed" | "error") => {
-                state.is_error = true;
+            Some("turn.completed") => {
+                state.saw_final_envelope = true;
+                state.codex_diagnostic = false;
+                state.emit(AgentEvent::Turn {
+                    turn: state.turn_no.max(1),
+                    state: "completed".into(),
+                });
+            }
+            Some(kind @ ("turn.failed" | "error")) => {
+                if kind == "turn.failed" {
+                    state.is_error = true;
+                } else {
+                    state.codex_diagnostic = true;
+                }
                 let message = v
                     .get("message")
                     .or_else(|| v["error"].get("message"))
@@ -346,7 +359,7 @@ pub(super) fn emit_item(item: &Value, completed: bool, state: &mut ParseState) {
             call(ToolKind::Todo, "plan".into(), item["items"].to_string())
         }
         (Some("error"), true) => {
-            state.is_error = true;
+            state.codex_diagnostic = true;
             AgentEvent::Log {
                 text: item["message"].as_str().unwrap_or("error").into(),
             }

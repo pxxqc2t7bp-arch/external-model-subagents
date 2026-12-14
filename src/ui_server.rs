@@ -165,6 +165,7 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
     let mut length = None;
     let mut host = None;
     let mut origin = None;
+    let mut resume_header = false;
     for line in lines.take_while(|line| !line.is_empty()) {
         let (key, value) = line.split_once(':').ok_or_else(|| bad("invalid header"))?;
         let value = value.trim();
@@ -179,6 +180,8 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
             host = Some(value);
         } else if key.eq_ignore_ascii_case("Origin") {
             origin = Some(value);
+        } else if key.eq_ignore_ascii_case("X-Ext-Models-Action") {
+            resume_header = value == "resume";
         }
     }
     let local_host =
@@ -191,6 +194,17 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
     };
     if !local_host || (method == "POST" && origin.is_some_and(|orig| !allowed_origin(orig))) {
         return Err((403, "local requests only".into()));
+    }
+    // A browser form cannot set this header. Never allow a cross-origin
+    // simple POST to start a new worker.
+    if method == "POST"
+        && target
+            .split('?')
+            .next()
+            .is_some_and(|p| p.ends_with("/resume"))
+        && (!resume_header || host.is_none())
+    {
+        return Err((403, "missing resume action header".into()));
     }
     let length = length.unwrap_or(0);
     if length > BODY_BYTES {
@@ -229,6 +243,7 @@ fn route(method: &str, target: &str, body: &[u8]) -> Response {
     }
     let value = match (method, action) {
         ("GET", "events") => poll(id, query)?,
+        ("POST", "resume") => crate::harness::recovery::launch(id).map_err(|e| (409, e))?,
         ("GET", "artifact") => {
             json!({"ok":true, "text":stream::read_handoff(id, 256 * 1024).map_err(|reason| (404, reason))?})
         }

@@ -220,6 +220,15 @@ impl Client<'_> {
             self.notification(method, &msg["params"]);
             return Ok(());
         }
+        // Naming is optional. Its reply must never trigger a fallback or replay a turn.
+        if msg["id"] == "session-name" {
+            if msg.get("error").is_some() {
+                self.state.emit(AgentEvent::Log {
+                    text: "Codex could not set the session name".into(),
+                });
+            }
+            return Ok(());
+        }
         let Some(id) = msg["id"].as_u64() else {
             return Ok(());
         };
@@ -304,6 +313,17 @@ impl Client<'_> {
                 let Some(thread_id) = result["thread"]["id"].as_str() else {
                     return self.fallback("missing thread ID");
                 };
+                if self
+                    .req
+                    .session_id
+                    .as_deref()
+                    .is_some_and(|sid| sid != thread_id)
+                {
+                    self.phase = Phase::Rejected;
+                    return Err(
+                        "Codex returned a different thread on resume. No turn started.".into(),
+                    );
+                }
                 self.state.session_id = Some(thread_id.into());
                 self.state.used_model = result["model"].as_str().map(str::to_owned);
                 self.check_thread_settings(result)?;
@@ -329,6 +349,17 @@ impl Client<'_> {
                 }
                 self.start_turn(id);
                 self.phase = Phase::Running;
+                if let Some(name) = self.req.new_session_name() {
+                    let rename = json!({
+                        "id": "session-name", "method": "thread/name/set",
+                        "params": {"threadId": self.state.session_id, "name": name}
+                    });
+                    if stdin.send(&frame(rename)).is_err() {
+                        self.state.emit(AgentEvent::Log {
+                            text: "Codex session name request was not sent".into(),
+                        });
+                    }
+                }
             }
             Phase::Running => {
                 if result["turnId"].as_str() != Some(self.turn_id.as_str()) {
@@ -382,6 +413,8 @@ impl Client<'_> {
             }
             "turn/completed" => {
                 self.completed = true;
+                self.state.saw_final_envelope = true;
+                self.state.codex_diagnostic = false;
                 let status = turn["status"].as_str().unwrap_or("failed");
                 if status != "completed" {
                     self.state.is_error = true;
@@ -492,7 +525,7 @@ pub(super) fn run(
     exec_spec: &CommandSpec,
     state: &mut ParseState,
     handle: &Arc<RunHandle>,
-    remaining: Duration,
+    remaining: Option<Duration>,
     dispatch_cancel: Arc<AtomicBool>,
 ) -> Result<Option<ExecOutcome>, String> {
     if req.review_base.is_some() || req.session_id.as_deref() == Some("last") {

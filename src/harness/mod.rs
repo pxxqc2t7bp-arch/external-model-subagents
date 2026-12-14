@@ -7,6 +7,7 @@ pub mod codex;
 pub mod codex_app_server;
 pub mod custom;
 pub mod discovery;
+pub(crate) mod recovery;
 pub mod trae;
 pub mod zcode;
 
@@ -127,8 +128,19 @@ pub struct RunRequest {
 }
 
 impl RunRequest {
-    fn has_persistent_session(&self, harness: &str) -> bool {
-        self.keep_session || self.session_id.is_some() || harness == "trae"
+    fn new_session_name(&self) -> Option<String> {
+        if !self.keep_session || self.session_id.is_some() {
+            return None;
+        }
+        // Only use the task itself, never appended files, handoffs or system instructions.
+        let first = self.prompt.lines().map(str::trim).find(|s| !s.is_empty());
+        let title: String = first
+            .unwrap_or(&self.call_id)
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(60)
+            .collect();
+        Some(format!("[Antigravity] {title}"))
     }
 }
 
@@ -145,6 +157,11 @@ pub struct ParseState {
     /// Most recent root user input acknowledged by Claude's stream-json replay.
     pub claude_replayed_user: Option<String>,
     pub is_error: bool,
+    // Non-terminal diagnostics can precede a successful Codex turn.
+    pub codex_diagnostic: bool,
+    pub unsafe_to_continue: bool,
+    pub auto_resumes: u8,
+    pub saw_final_envelope: bool,
     pub raw_tail: TailBuffer,
 }
 
@@ -189,6 +206,17 @@ impl ParseState {
 
     /// Append an event when transcript recording is enabled.
     pub fn emit(&mut self, ev: AgentEvent) {
+        if matches!(
+            &ev,
+            AgentEvent::FileChange { .. }
+                | AgentEvent::ToolCall {
+                    kind: crate::events::ToolKind::Mcp,
+                    ..
+                }
+                | AgentEvent::Steer { .. }
+        ) {
+            self.unsafe_to_continue = true;
+        }
         if let Some(sink) = &mut self.events {
             sink.emit(ev);
         }
@@ -203,6 +231,10 @@ impl ParseState {
             turn_no: 0,
             claude_replayed_user: None,
             is_error: false,
+            codex_diagnostic: false,
+            unsafe_to_continue: false,
+            auto_resumes: 0,
+            saw_final_envelope: false,
             events: None,
             raw_tail: TailBuffer::new(32 * 1024),
         }
@@ -318,6 +350,14 @@ fn build_prompts(
 
 /// Execute a single or multi-target (`targets`) dispatch call and format a compact report.
 pub fn execute_dispatch(args: &Value, cancel: Arc<AtomicBool>) -> (bool, String) {
+    dispatch(args, cancel, None)
+}
+
+fn dispatch(
+    args: &Value,
+    cancel: Arc<AtomicBool>,
+    ready: Option<std::sync::mpsc::Sender<Result<String, String>>>,
+) -> (bool, String) {
     runs::registry().sweep();
     let raw_prompt = args
         .get("prompt")
@@ -382,24 +422,42 @@ pub fn execute_dispatch(args: &Value, cancel: Arc<AtomicBool>) -> (bool, String)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from);
-    let keep_session = args
-        .get("keep_session")
-        .and_then(Value::as_bool)
-        .unwrap_or(session_req.is_some());
+    let keep_session = match args.get("keep_session") {
+        None => true,
+        Some(Value::Bool(keep)) => *keep,
+        Some(_) => return (true, "keep_session must be a boolean.".into()),
+    };
+    if !keep_session && session_req.is_some() {
+        return (true, "A resumed session cannot be temporary.".into());
+    }
     let worktree = args
         .get("worktree")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let timeout_ms = args
-        .get("timeout_ms")
-        .and_then(Value::as_u64)
-        .unwrap_or(300_000)
-        .clamp(5_000, 3_600_000);
-    let idle_timeout_ms = args
-        .get("idle_timeout_ms")
-        .and_then(Value::as_u64)
-        .unwrap_or(180_000)
-        .clamp(10_000.min(timeout_ms), timeout_ms);
+    for key in ["timeout_ms", "idle_timeout_ms", "max_auto_resumes"] {
+        if args.get(key).is_some_and(|v| !v.is_u64()) {
+            return (true, format!("{key} must be a nonnegative integer."));
+        }
+    }
+    let max_auto_resumes = args["max_auto_resumes"].as_u64().unwrap_or(2);
+    if max_auto_resumes > 2 {
+        return (true, "max_auto_resumes must be 0, 1 or 2.".into());
+    }
+    let timeout_ms = match args.get("timeout_ms").and_then(Value::as_u64) {
+        None | Some(0) => 0,
+        Some(n) => n.max(5_000),
+    };
+    let idle_timeout_ms = match args.get("idle_timeout_ms").and_then(Value::as_u64) {
+        Some(0) => 0,
+        Some(n) => n.max(5_000),
+        None => {
+            if timeout_ms > 0 {
+                600_000u64.min(timeout_ms)
+            } else {
+                600_000
+            }
+        }
+    };
     let total_max_chars = args
         .get("max_chars")
         .and_then(Value::as_u64)
@@ -432,6 +490,12 @@ pub fn execute_dispatch(args: &Value, cancel: Arc<AtomicBool>) -> (bool, String)
 
     let per_target_budget = (total_max_chars / targets.len().max(1)).max(800);
     let multi = targets.len() > 1;
+    if session_req.is_some() && (multi || review_base.is_some()) {
+        return (
+            true,
+            "Resume one target at a time without review_base.".into(),
+        );
+    }
 
     let group_id = next_call_id();
     let registration = Registration {
@@ -477,15 +541,28 @@ pub fn execute_dispatch(args: &Value, cancel: Arc<AtomicBool>) -> (bool, String)
             .filter_map(|plan| plan.as_ref().ok())
             .map(|plan| plan.recording.handle.clone()),
     );
+    if let Some(tx) = ready {
+        let _ = tx.send(
+            plans[0]
+                .as_ref()
+                .map(|_| group_id.clone())
+                .map_err(Clone::clone),
+        );
+    }
 
-    let execute =
-        |plan: Result<TargetPlan, String>, deps: &Deps| match plan.and_then(|p| prepare(p, deps)) {
-            Ok(mut prep) => {
-                let outcome = run_turns(&mut prep, deps.dispatch_cancel.clone());
-                report(prep, outcome)
-            }
-            Err(error) => (true, error),
-        };
+    let execute = move |plan: Result<TargetPlan, String>, deps: &Deps| match plan
+        .and_then(|p| prepare(p, deps))
+    {
+        Ok(mut prep) => {
+            let outcome = run_turns(
+                &mut prep,
+                deps.dispatch_cancel.clone(),
+                max_auto_resumes as u8,
+            );
+            report(prep, outcome)
+        }
+        Err(error) => (true, error),
+    };
     if !multi {
         return execute(plans.pop().unwrap(), &deps);
     }
@@ -768,6 +845,12 @@ fn prepare(plan: TargetPlan, deps: &Deps) -> Result<Prepared<'_>, String> {
         .find(|a| a.id() == route.harness)
         .expect("registered adapter");
     let call_id = recording.handle.call_id.clone();
+    if !keep_session && !matches!(route.harness.as_str(), "codex" | "claude") {
+        return Err(recording.failure(format!(
+            "{} does not support temporary sessions in this plugin. No child was launched.",
+            route.harness
+        )));
+    }
     let wt_session = if worktree {
         match WorktreeSession::create(&cwd, &call_id) {
             Ok(ws) => Some(ws),
@@ -884,12 +967,24 @@ struct TurnsOutcome {
 fn run_turns(
     prep: &mut Prepared<'_>,
     dispatch_cancel: Arc<AtomicBool>,
+    max_auto_resumes: u8,
 ) -> Result<TurnsOutcome, String> {
     let start = Instant::now();
-    let deadline = start + Duration::from_millis(prep.req.timeout_ms);
+    let deadline = if prep.req.timeout_ms == 0 {
+        None
+    } else {
+        Some(
+            start
+                .checked_add(Duration::from_millis(prep.req.timeout_ms))
+                .ok_or("timeout_ms too large")?,
+        )
+    };
     let handle = prep.recording.handle.clone();
     let original_task = crate::stream::truncate_chars(&prep.req.prompt, 4096).to_owned();
+    let mut pending_followup: Vec<SteerMsg> = Vec::new();
     loop {
+        let turns_before = prep.recording.state.turn_no;
+        let remaining = deadline.map(|d| d.saturating_duration_since(Instant::now()));
         let app_outcome =
             if prep.adapter.id() == "codex" && handle.steering_mode() == Steering::Live {
                 codex_app_server::run(
@@ -897,7 +992,7 @@ fn run_turns(
                     &prep.spec,
                     &mut prep.recording.state,
                     &handle,
-                    deadline.saturating_duration_since(Instant::now()),
+                    remaining,
                     dispatch_cancel.clone(),
                 )?
             } else {
@@ -909,18 +1004,67 @@ fn run_turns(
                 if prep.adapter.id() == "codex" {
                     handle.set_steering(Steering::NextTurn, "codex exec");
                 }
-                run_cli_turn(prep, deadline, dispatch_cancel.clone())?
+                match run_cli_turn(prep, deadline, dispatch_cancel.clone()) {
+                    Ok(exec) => {
+                        let delivery = if exec.stdin_error.is_some() {
+                            "undelivered"
+                        } else {
+                            "next_turn"
+                        };
+                        for msg in pending_followup.drain(..) {
+                            prep.recording.state.emit(AgentEvent::Steer {
+                                text: msg.text,
+                                delivery: delivery.into(),
+                            });
+                        }
+                        exec
+                    }
+                    Err(err) => {
+                        for msg in pending_followup.drain(..) {
+                            prep.recording.state.emit(AgentEvent::Steer {
+                                text: msg.text,
+                                delivery: "undelivered".into(),
+                            });
+                        }
+                        return Err(err);
+                    }
+                }
             }
         };
+        if prep.recording.state.codex_diagnostic && !exec.idle_timed_out {
+            prep.recording.state.is_error = true;
+        }
         exec.duration_ms = start.elapsed().as_millis() as u64;
         if dispatch_cancel.load(Ordering::Acquire) || handle.cancel.load(Ordering::Acquire) {
             exec.cancelled = true;
         }
         let reply = turn_reply(&prep.spec, &mut prep.recording.state);
+        if recovery::can_retry(prep, &exec, turns_before, max_auto_resumes, deadline) {
+            let state = &mut prep.recording.state;
+            state.auto_resumes += 1;
+            let attempt = state.auto_resumes;
+            let sid = state.session_id.as_deref().unwrap();
+            state.emit(AgentEvent::Log {
+                text: format!(
+                    "idle_timeout: resuming Codex session {sid} ({attempt}/{max_auto_resumes})"
+                ),
+            });
+            prepare_followup(
+                prep,
+                "",
+                "",
+                &[SteerMsg {
+                    text: recovery::CONTINUE.into(),
+                    interrupt: false,
+                }],
+            )?;
+            continue;
+        }
         if exec.cancelled
             || exec.timed_out
             || exec.idle_timed_out
             || exec.exit_code != 0
+            || exec.stdin_error.is_some()
             || prep.recording.state.is_error
         {
             return Ok(TurnsOutcome { exec, reply });
@@ -929,19 +1073,20 @@ fn run_turns(
         if followup.is_empty() {
             return Ok(TurnsOutcome { exec, reply });
         }
-        if Instant::now() >= deadline {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
             handle.restore_steers(followup);
             exec.timed_out = true;
             return Ok(TurnsOutcome { exec, reply });
         }
         prepare_followup(prep, &original_task, &reply, &followup)
-            .inspect_err(|_| handle.restore_steers(followup))?;
+            .inspect_err(|_| handle.restore_steers(followup.clone()))?;
+        pending_followup = followup;
     }
 }
 
 fn run_cli_turn(
     prep: &mut Prepared<'_>,
-    deadline: Instant,
+    deadline: Option<Instant>,
     dispatch_cancel: Arc<AtomicBool>,
 ) -> Result<ExecOutcome, String> {
     let handle = &prep.recording.handle;
@@ -959,7 +1104,7 @@ fn run_cli_turn(
     }
     run_supervised_live(
         &prep.spec,
-        deadline.saturating_duration_since(Instant::now()),
+        deadline.map(|d| d.saturating_duration_since(Instant::now())),
         Duration::from_millis(prep.req.idle_timeout_ms),
         move || target_cancel.load(Ordering::Acquire) || dispatch_cancel.load(Ordering::Acquire),
         |line, stdin| {
@@ -1059,7 +1204,7 @@ fn prepare_followup(
 ) -> Result<(), String> {
     let req = &mut prep.req;
     let state = &mut prep.recording.state;
-    if req.has_persistent_session(prep.adapter.id()) {
+    if req.keep_session {
         if let Some(session) = &state.session_id {
             req.session_id = Some(session.clone());
         }
@@ -1083,13 +1228,43 @@ fn prepare_followup(
     state.raw_tail = TailBuffer::new(32 * 1024);
     state.codex_thread_settings = None;
     state.last_message = None;
-    for msg in messages {
-        state.emit(AgentEvent::Steer {
-            text: msg.text.clone(),
-            delivery: "next_turn".into(),
-        });
-    }
+    state.saw_final_envelope = false;
+    state.codex_diagnostic = false;
     Ok(())
+}
+
+// Only fixed command prefixes and a single inert CLI argument may reach the clipboard.
+fn native_session(harness: &str, sid: &str) -> Option<AgentEvent> {
+    if sid.len() > 128
+        || sid.eq_ignore_ascii_case("last")
+        || !sid.starts_with(|c: char| c.is_ascii_alphanumeric())
+        || !sid
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
+        return None;
+    }
+    let prefix = match harness {
+        "codex" => "codex resume",
+        "claude" => "claude --resume",
+        "trae" => "traecli --resume",
+        "zcode"
+            if discovery::bins().zcode_standalone.is_none()
+                && discovery::bins().zcode_script.as_deref()
+                    == Some(Path::new(
+                        "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
+                    )) =>
+        {
+            "node /Applications/ZCode.app/Contents/Resources/glm/zcode.cjs --resume"
+        }
+        "zcode" => "zcode --resume",
+        _ => return None,
+    };
+    Some(AgentEvent::Session {
+        session_id: sid.to_owned(),
+        resume: format!("{prefix} {sid}"),
+        continuation: None,
+    })
 }
 
 fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, String) {
@@ -1108,18 +1283,19 @@ fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, S
     } = match outcome {
         Ok(turn) => turn,
         Err(error) => {
+            let mut msg = error;
+            if let Some(hint) = recovery::publish(&route.harness, &req, &mut recording.state, true)
+            {
+                msg.push_str(&format!("\n[recovery] {hint}"));
+            }
             if let Some(ws) = worktree {
                 let _ = ws.finalize();
             }
-            return (true, recording.failure(error));
+            return (true, recording.failure(msg));
         }
     };
     let state = &mut recording.state;
-    if let Some(sid) = state
-        .session_id
-        .as_ref()
-        .filter(|_| req.has_persistent_session(&route.harness))
-    {
+    if let Some(sid) = state.session_id.as_ref().filter(|_| req.keep_session) {
         if let Ok(mut tbl) = session_table().lock() {
             tbl.insert((route.harness.clone(), cwd.to_path_buf()), sid.clone());
         }
@@ -1135,6 +1311,7 @@ fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, S
     let failed = outcome.cancelled
         || outcome.timed_out
         || outcome.idle_timed_out
+        || outcome.stdin_error.is_some()
         || state.is_error
         || outcome.exit_code != 0;
 
@@ -1154,6 +1331,9 @@ fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, S
         raw_reply
     };
 
+    if let Some(ref sin_err) = outcome.stdin_error {
+        full_body.push_str(&format!("\n\n[stdin error]\n{sin_err}"));
+    }
     if failed && !outcome.stderr_tail.is_empty() && !full_body.contains(&outcome.stderr_tail) {
         full_body.push_str("\n\n[stderr tail]\n");
         full_body.push_str(&outcome.stderr_tail);
@@ -1177,8 +1357,19 @@ fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, S
     } else if route.harness == "codex" && (req.effort.is_some() || req.service_tier.is_some()) {
         meta.push("Codex settings unverified".into());
     }
+    if state.auto_resumes > 0 {
+        meta.push(format!("auto_resumes={}", state.auto_resumes));
+    }
     if let Some(sid) = &state.session_id {
         meta.push(format!("session_id={sid}"));
+    }
+    let recovery_hint = if outcome.cancelled {
+        None
+    } else {
+        recovery::publish(&route.harness, &req, state, failed)
+    };
+    if !req.keep_session {
+        meta.push("session=temporary".into());
     }
     meta.push(format!("{}ms", outcome.duration_ms));
     if outcome.cancelled {
@@ -1188,6 +1379,7 @@ fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, S
     } else if outcome.idle_timed_out {
         meta.push("status=idle_timeout".into());
     } else if failed {
+        meta.push("status=failed".into());
         meta.push(format!("exit={}", outcome.exit_code));
     }
     if let Some(ref p) = saved_path {
@@ -1196,6 +1388,9 @@ fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, S
 
     meta.push(format!("transcript={}", recording.transcript().display()));
     let mut out = format!("[{}]\n", meta.join(" | "));
+    if let Some(hint) = recovery_hint {
+        out.push_str(&format!("[recovery] {hint}\n"));
+    }
     if let Some(note) = route.note {
         out.push_str(&format!("[route: {note}]\n"));
     }
@@ -1215,17 +1410,14 @@ fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, S
 
     let status = if outcome.cancelled {
         RunStatus::Cancelled
+    } else if outcome.timed_out || outcome.idle_timed_out {
+        RunStatus::TimedOut
     } else if failed {
         RunStatus::Failed
     } else {
         RunStatus::Completed
     };
-    let name = if !outcome.cancelled && (outcome.timed_out || outcome.idle_timed_out) {
-        "timeout"
-    } else {
-        status.status_str()
-    };
-    recording.finish(status, name, outcome.duration_ms);
+    recording.finish(status, status.status_str(), outcome.duration_ms);
     if let Some(error) = recording.state.events.as_ref().unwrap().journal().error() {
         out.push_str(&format!("\n[transcript write failed: {error}]"));
     }

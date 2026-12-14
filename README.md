@@ -52,13 +52,30 @@ After installing, restart the plugin's MCP server in Antigravity. Use `status` t
 {
   "cwd": "/path/to/project",
   "mode": "plan",
-  "keep_session": true,
   "prompt": "Review the current diff and identify one missing test. Cite the relevant files.",
   "targets": [{"harness": "codex"}, {"harness": "claude"}, {"harness": "zcode"}]
 }
 ```
 
-This example allows all three harnesses to persist their sessions. ZCode 0.18 requires `keep_session: true` for a fresh run because its CLI lacks an ephemeral-session option. If ZCode is unavailable, another installed harness such as Trae can take its place.
+New dispatches and CLI runs save native history by default. Each harness sees its own task and attached context. The Antigravity main conversation stays separate. Codex app-server and Claude Code use `[Antigravity]` plus up to 60 characters from the first nonempty task line for new titles. Keep sensitive details out of that line. Resuming preserves the existing name. Codex exec, ZCode and Trae use their own titles.
+
+After a completed or interrupted persistent run with a confirmed session ID, use **复制恢复命令** in the inline view or sidecar and run the command in the original project directory. Codex and Claude Code also offer **在 Codex 打开** and **在 Claude Code 打开** for UUIDs. These links require a local desktop app and a host that allows its URL scheme. Claude Desktop can prompt to import a CLI session into Code. A saved session may be absent from the sidebar, especially with a different profile or a temporary worktree. The report includes `session_id=` and `ext-models watch` shows the resume command.
+
+For a fresh temporary Codex or Claude task, set `"keep_session": false` at the top level or use `ext-models run -H codex --ephemeral "Review the current diff."`. The hub still writes its event journal and output artifacts. A resume request cannot be temporary. Other targets reject temporary mode before launching their CLI.
+
+### Continuing interrupted Codex work
+
+The hub has no default total time limit. The inactivity limit is 10 minutes. Set `timeout_ms` / `--timeout-ms` for a hard deadline covering every turn and retry. Set `idle_timeout_ms` / `--idle-timeout-ms` to change the inactivity limit. Zero disables the corresponding limit. An MCP host can impose a separate deadline. Use a background CLI run for long jobs.
+
+An idle timeout can start up to two continuation turns in the **same** confirmed Codex session. The hub keeps the call ID, workspace, model, provider, reasoning effort and speed. It sends a short continuation instruction and records each attempt in the timeline. Set `max_auto_resumes` / `--max-auto-resumes` to 0, 1 or 2. Automatic continuation requires a persistent `plan` run with `code` capabilities. Reviews, temporary worktrees, external tool calls, edits, uncertain steering delivery, cancellations, explicit failures and exhausted total deadlines do not automatically restart.
+
+On an eligible failure or timeout, **继续执行** in either view starts a fresh call in the original thread. The button is single-use per interrupted call. It preserves the timeout settings and disables further automatic attempts for that manual call. The UI follows the new call. Use **复制恢复命令** to inspect a saved session in its native CLI. For write-capable tasks check the workspace, patch and external effects before continuing. If the thread never started, correct the reported setup problem first.
+
+To resume a single interrupted target from Antigravity, pass its exact `session_id` to `dispatch`, or run this with the original directory and settings.
+
+```sh
+ext-models run -H codex --cwd "/path/to/project" --mode plan --session "<session_id>" "Continue from the saved evidence and finish the report."
+```
 
 Select a target tab to see its call ID, elapsed time and event timeline. Expand a tool call to inspect its arguments and result. The **在侧边栏打开** button requests a side panel on hosts that offer one.
 

@@ -79,9 +79,6 @@ impl HarnessAdapter for ZCodeAdapter {
         if let Some(ref m) = req.model {
             args.extend(["--model".into(), m.clone()]);
         }
-        if !req.keep_session && req.session_id.is_none() {
-            args.push("--ephemeral".into());
-        }
         if let Some(ref sid) = req.session_id {
             if sid.eq_ignore_ascii_case("last") {
                 args.push("-c".into());

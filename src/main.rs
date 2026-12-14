@@ -43,6 +43,7 @@ fn main() {
 }
 
 fn cmd_ui(args: &[String]) -> i32 {
+    let _ctl = ext_models_mcp::control::start_server();
     let port = match args {
         [] => env::var("ANTIGRAVITY_SIDECAR_WEB_PORT").ok(),
         [flag, port] if flag == "--port" => Some(port.clone()),
@@ -106,6 +107,7 @@ fn write_event(out: &mut impl Write, event: &Value) -> io::Result<()> {
         "file_change" => format!("{} {}", field("change"), field("path")),
         "steer" => format!("{} {}", field("delivery"), field("text")),
         "turn" => format!("{} {}", event["turn"], field("state")),
+        "session" => field("resume").into(),
         "status" => format!("{} ({}ms)", field("state"), event["duration_ms"]),
         _ => event.to_string(),
     };
@@ -208,16 +210,18 @@ fn cmd_run(args: &[String]) -> i32 {
                 obj.insert("session_id".into(), json!(next.unwrap()));
                 i += 1;
             }
-            "--keep-session" => {
-                obj.insert("keep_session".into(), json!(true));
+            "--keep-session" | "--ephemeral" => {
+                obj.insert("keep_session".into(), json!(flag == "--keep-session"));
             }
             "--worktree" | "-w" => {
                 obj.insert("worktree".into(), json!(true));
             }
-            "--timeout-ms" if next.is_some() => {
-                if let Ok(n) = next.unwrap().parse::<u64>() {
-                    obj.insert("timeout_ms".into(), json!(n));
-                }
+            "--timeout-ms" | "--idle-timeout-ms" | "--max-auto-resumes" => {
+                let Some(n) = next.and_then(|s| s.parse::<u64>().ok()) else {
+                    eprintln!("{flag} requires a nonnegative integer.");
+                    return 2;
+                };
+                obj.insert(flag[2..].replace('-', "_"), json!(n));
                 i += 1;
             }
             "--max-chars" if next.is_some() => {
@@ -292,7 +296,11 @@ fn print_help() {
            --review <base|uncommitted>\n  \
            --handoff <call_id>       Zero-copy pipe previous call artifact\n  \
            --session <id|last>       Resume session\n  \
-           --keep-session            Persist session on disk",
+           --keep-session            Persist session on disk (default)\n  \
+           --ephemeral               New Codex or Claude session without native history\n  \
+           --timeout-ms <ms>         Hard wall timeout (0 = unlimited, default: 0)\n  \
+           --idle-timeout-ms <ms>    Inactivity timeout (0 = disabled, default: 600000)\n  \
+           --max-auto-resumes <0..2> Resume eligible read-only Codex idle timeouts (default: 2)",
         env!("CARGO_PKG_VERSION")
     );
 }

@@ -7,6 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// A queued instruction for a run.
+#[derive(Clone)]
 pub struct SteerMsg {
     /// User-supplied instruction.
     pub text: String,
@@ -23,12 +24,13 @@ pub struct SteerQueue {
     pub(crate) closed: bool,
 }
 
-/// Registry lifecycle state. Timeout is a failed run.
+/// Registry lifecycle state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunStatus {
     Running,
     Completed,
     Failed,
+    TimedOut,
     Cancelled,
 }
 
@@ -39,6 +41,7 @@ impl RunStatus {
             Self::Running => "running",
             Self::Completed => "completed",
             Self::Failed => "failed",
+            Self::TimedOut => "timeout",
             Self::Cancelled => "cancelled",
         }
     }

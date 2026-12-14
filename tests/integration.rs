@@ -769,7 +769,8 @@ fn codex_exec_events() {
             {"type":"tool_result","id":"i6","ok":false,"summary":"Test failed"},
             {"type":"file_change","path":"src/lib.rs","change":"update"},
             {"type":"file_change","path":"tests/parser.rs","change":"add"},
-            {"type":"message","text":"One test failed."}
+            {"type":"message","text":"One test failed."},
+            {"type":"turn","turn":1,"state":"completed"}
         ])
     );
 }

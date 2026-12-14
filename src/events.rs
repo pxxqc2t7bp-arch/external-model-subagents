@@ -108,6 +108,11 @@ pub enum AgentEvent {
     Log {
         text: String,
     },
+    Session {
+        session_id: String,
+        resume: String,
+        continuation: Option<Value>,
+    },
     Status {
         state: String,
         duration_ms: u64,
@@ -150,6 +155,7 @@ pub fn format_progress_line(call_id: &str, ev: &AgentEvent, t_ms: u64) -> String
         FileChange { path, change } => format!("file_change {change} {path}"),
         Steer { delivery, text } => format!("steer {delivery} {}", compact(text)),
         Turn { turn, state } => format!("turn {turn} {state}"),
+        Session { resume, .. } => format!("resume: {resume}"),
         Status { state, duration_ms } => format!("status {state} ({duration_ms}ms)"),
     };
     format!(
@@ -208,6 +214,18 @@ impl AgentEvent {
                 json!({"type": "turn", "turn": turn, "state": field(state)})
             }
             Self::Log { text } => json!({"type": "log", "text": field(text)}),
+            Self::Session {
+                session_id,
+                resume,
+                continuation,
+            } => {
+                let mut event =
+                    json!({"type": "session", "session_id": session_id, "resume": resume});
+                if let Some(settings) = continuation {
+                    event["continuation"] = settings.clone();
+                }
+                event
+            }
             Self::Status { state, duration_ms } => {
                 json!({"type": "status", "state": field(state), "duration_ms": duration_ms})
             }
@@ -237,6 +255,7 @@ pub struct DiskRunSummary {
     pub steering: String,
     pub transport: String,
     pub status: Option<String>,
+    pub(crate) continuation: Option<Value>,
     pub duration_ms: Option<u64>,
     pub seq: u64,
     pub updated_ms: u64,
@@ -269,6 +288,7 @@ pub fn read_disk_summary(path: &Path) -> Option<DiskRunSummary> {
         steering: field("steering"),
         transport: field("transport"),
         status: None,
+        continuation: None,
         duration_ms: None,
         seq: first["seq"].as_u64().unwrap_or_default(),
         updated_ms: updated.as_millis() as u64,
@@ -286,6 +306,9 @@ pub fn read_disk_summary(path: &Path) -> Option<DiskRunSummary> {
         };
         summary.seq = seq;
         match kind {
+            "session" => {
+                summary.continuation = event.get("continuation").cloned();
+            }
             "status" => {
                 summary.status = event["state"].as_str().map(str::to_owned);
                 summary.duration_ms = event["duration_ms"].as_u64();

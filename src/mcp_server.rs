@@ -11,7 +11,7 @@ use crate::stream::read_bounded_line;
 use serde_json::{json, Value};
 use std::io::{self, BufReader};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -96,7 +96,13 @@ pub fn serve_stdio() -> i32 {
     ctx.active.cancel_all();
     // Allow a watchdog tick before TERM and time to drain output after KILL.
     let deadline = Instant::now() + PROCESS_GROUP_GRACE + Duration::from_secs(1);
-    while !ctx.active.is_empty() && Instant::now() < deadline {
+    while (!ctx.active.is_empty() || ACTIVE_DISPATCHES.load(Ordering::Acquire) != 0)
+        && Instant::now() < deadline
+    {
+        // A UI continuation keeps running after its launch RPC has returned.
+        for run in crate::runs::registry().list() {
+            run.cancel.store(true, Ordering::Release);
+        }
         thread::sleep(Duration::from_millis(40));
     }
     0
@@ -155,6 +161,45 @@ fn handle_message(msg: Value, ctx: &ToolCtx) {
     }
 }
 
+const MAX_DISPATCH_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
+
+static ACTIVE_DISPATCHES: AtomicUsize = AtomicUsize::new(0);
+
+fn max_queued_dispatches() -> usize {
+    std::env::var("EXT_MODELS_MAX_QUEUED_DISPATCHES")
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(16)
+        .clamp(1, 64)
+}
+
+pub(crate) struct DispatchAdmissionGuard;
+
+impl Drop for DispatchAdmissionGuard {
+    fn drop(&mut self) {
+        ACTIVE_DISPATCHES.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub(crate) fn try_admit_dispatch(args: &Value) -> Result<DispatchAdmissionGuard, String> {
+    let payload_bytes = args.to_string().len();
+    if payload_bytes > MAX_DISPATCH_PAYLOAD_BYTES {
+        return Err(format!(
+            "busy: dispatch arguments exceed {} bytes limit ({payload_bytes} bytes)",
+            MAX_DISPATCH_PAYLOAD_BYTES
+        ));
+    }
+    let limit = max_queued_dispatches();
+    let prev = ACTIVE_DISPATCHES.fetch_add(1, Ordering::AcqRel);
+    if prev >= limit {
+        ACTIVE_DISPATCHES.fetch_sub(1, Ordering::AcqRel);
+        return Err(format!(
+            "busy: {limit} dispatches already active/queued; retry after one completes"
+        ));
+    }
+    Ok(DispatchAdmissionGuard)
+}
+
 fn spawn_tool_call(id: Value, params: &Value, ctx: &ToolCtx) {
     let name = params["name"].as_str().unwrap_or("");
     let args = &params["arguments"];
@@ -162,8 +207,16 @@ fn spawn_tool_call(id: Value, params: &Value, ctx: &ToolCtx) {
     let ui = ctx.caps.ui();
     let result = match name {
         "dispatch" => {
+            let guard = match try_admit_dispatch(args) {
+                Ok(g) => g,
+                Err(msg) => {
+                    ctx.writer.send_result(id, text_result(msg, true));
+                    return;
+                }
+            };
             let args = args.clone();
             spawn_worker(id, ctx, token(), move |cancel| {
+                let _guard = guard;
                 let (is_error, text) = execute_dispatch(&args, cancel);
                 text_result(text, is_error)
             });
@@ -191,6 +244,16 @@ fn spawn_tool_call(id: Value, params: &Value, ctx: &ToolCtx) {
             return;
         }
         "run_attach" if ui => app_result(app_tools::attach(args)),
+        "run_resume" if ui => {
+            let call_id = args["call_id"].as_str().unwrap_or_default().to_owned();
+            spawn_worker(id, ctx, None, move |_| {
+                if crate::runs::registry().get(&call_id).is_none() {
+                    return app_result(Err("Unknown run".into()));
+                }
+                app_result(crate::harness::recovery::launch(&call_id))
+            });
+            return;
+        }
         "run_steer" if ui => app_result(app_tools::steer(args)),
         "run_cancel" if ui => app_result(app_tools::cancel(args)),
         _ => text_result(format!("Unknown tool: {name}"), true),

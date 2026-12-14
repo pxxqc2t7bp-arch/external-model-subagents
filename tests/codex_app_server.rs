@@ -124,6 +124,17 @@ fn exercise(scenario: Scenario) {
             wire = wire.replace("turn-a", r#"'"$turn"'"#);
         }
         peer.push_str(&format!("printf '%s\\n' '{wire}'\n"));
+        if message["id"] == 3 && !early_exit && scenario != Scenario::LateSteerAck {
+            if scenario == Scenario::BetweenTurns {
+                peer.push_str("if test ! -f release; then\n");
+            }
+            peer.push_str("IFS= read -r rename\nprintf '%s\\n' \"$rename\" >> names\n");
+            // Old servers may reject naming without invalidating the active turn.
+            peer.push_str("echo '{\"id\":\"session-name\",\"error\":{\"code\":-32601}}'\n");
+            if scenario == Scenario::BetweenTurns {
+                peer.push_str("fi\n");
+            }
+        }
         if early_exit {
             break;
         }
@@ -141,7 +152,10 @@ cat > exec-input
 printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type":"agent_message","text":"Exec reply."}}'
 "#).unwrap();
     let mut args = json!({"harness":"codex","cwd":cwd,"prompt":"Initial task.",
-        "capabilities":"code","keep_session":true,"timeout_ms":10000});
+        "capabilities":"code","timeout_ms":10000});
+    if scenario == Scenario::LateSteerAck {
+        args["keep_session"] = false.into();
+    }
     if scenario == Scenario::Live {
         args["mcps"] = json!(["docs"]);
     }
@@ -228,6 +242,10 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
             assert_eq!(frames[2]["params"]["threadId"], "missing-thread");
         } else {
             assert_eq!(frames[2]["method"], "thread/start");
+            assert_eq!(
+                frames[2]["params"]["ephemeral"],
+                scenario == Scenario::LateSteerAck
+            );
         }
         assert_eq!(frames[2]["params"]["cwd"], json!(cwd));
         assert_eq!(frames[2]["params"]["sandbox"], "read-only");
@@ -290,6 +308,15 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
             .unwrap()
             .contains("Initial task."));
     }
+    if matches!(scenario, Scenario::Live | Scenario::BetweenTurns) {
+        let rename: Value =
+            serde_json::from_str(&fs::read_to_string(cwd.join("names")).unwrap()).unwrap();
+        assert_eq!(rename["method"], "thread/name/set");
+        assert_eq!(
+            rename["params"],
+            json!({"threadId":"thread-a","name":"[Antigravity] Initial task."})
+        );
+    }
     let call_id = report
         .split("id=")
         .nth(1)
@@ -306,6 +333,14 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
             "Adjust the answer."
         );
         let (events, _) = read_events(call_id, 0, 200, 65536).unwrap();
+        if scenario == Scenario::Live {
+            assert!(events
+                .iter()
+                .any(|e| e["resume"] == "codex resume thread-a"));
+        }
+        if scenario == Scenario::LateSteerAck {
+            assert!(!events.iter().any(|e| e["type"] == "session"));
+        }
         let delivery = match scenario {
             Scenario::Live | Scenario::LateSteerAck => "live",
             Scenario::DisconnectedAfterSteer => "unconfirmed",

@@ -214,6 +214,7 @@ pub struct ExecOutcome {
     pub cancelled: bool,
     pub stderr_tail: String,
     pub duration_ms: u64,
+    pub stdin_error: Option<String>,
 }
 
 /// Spawn `spec` in its own Unix process group (`setpgid(0, 0)`), feed stdin, drain stderr on a
@@ -250,7 +251,7 @@ where
 {
     run_supervised_live(
         spec,
-        total_timeout,
+        Some(total_timeout),
         idle_timeout,
         cancelled,
         |line, input| {
@@ -265,7 +266,7 @@ where
 
 pub(crate) fn run_supervised_live(
     spec: &CommandSpec,
-    total_timeout: Duration,
+    total_timeout: Option<Duration>,
     idle_timeout: Duration,
     cancelled: impl Fn() -> bool + Send + 'static,
     mut on_event: impl FnMut(Option<(&str, bool)>, &mut StdinHandle) -> Result<(), String>,
@@ -292,9 +293,9 @@ pub(crate) fn run_supervised_live(
     }
 
     let start = Instant::now();
-    let Some(_permit) =
-        acquire_job_permit_until(|| cancelled() || start.elapsed() >= total_timeout)
-    else {
+    let Some(_permit) = acquire_job_permit_until(|| {
+        cancelled() || total_timeout.is_some_and(|limit| start.elapsed() >= limit)
+    }) else {
         let was_cancelled = cancelled();
         return Ok(ExecOutcome {
             exit_code: -1,
@@ -303,6 +304,7 @@ pub(crate) fn run_supervised_live(
             cancelled: was_cancelled,
             stderr_tail: String::new(),
             duration_ms: start.elapsed().as_millis() as u64,
+            stdin_error: None,
         });
     };
     let mut child = cmd
@@ -310,18 +312,24 @@ pub(crate) fn run_supervised_live(
         .map_err(|e| format!("failed to spawn {}: {e}", spec.program.display()))?;
     let pgid = child.id() as i32;
 
-    if let Stdin::Once(payload) = &spec.stdin {
+    let stdin_handle = if let Stdin::Once(payload) = &spec.stdin {
         let mut sin = child.stdin.take().expect("piped stdin");
         let payload = payload.clone();
-        let _ = thread::Builder::new()
-            .name("ext-stdin".into())
-            .stack_size(SMALL_STACK)
-            .spawn(move || {
-                let _ = sin.write_all(payload.as_bytes());
-                let _ = sin.flush();
-                // Dropping `sin` immediately closes pipe EOF so CLI starts working.
-            });
-    }
+        Some(
+            thread::Builder::new()
+                .name("ext-stdin".into())
+                .stack_size(SMALL_STACK)
+                .spawn(move || -> Result<(), String> {
+                    sin.write_all(payload.as_bytes())
+                        .and_then(|_| sin.flush())
+                        .map_err(|e| format!("writing child stdin: {e}"))
+                    // Dropping `sin` immediately closes pipe EOF so CLI starts working.
+                })
+                .map_err(|e| format!("stdin thread error: {e}"))?,
+        )
+    } else {
+        None
+    };
 
     let cleanup = Arc::new(Once::new());
     let timed_out = Arc::new(AtomicBool::new(false));
@@ -357,7 +365,7 @@ pub(crate) fn run_supervised_live(
         .name("ext-watchdog".into())
         .stack_size(SMALL_STACK)
         .spawn(move || {
-            let total_ms = total_timeout.as_millis() as u64;
+            let total_ms = total_timeout.map(|d| d.as_millis() as u64);
             let idle_ms = idle_timeout.as_millis() as u64;
             while !wd_cleanup.is_completed() {
                 thread::sleep(Duration::from_millis(80));
@@ -368,7 +376,7 @@ pub(crate) fn run_supervised_live(
                 let last_act = act_wd.load(Ordering::Relaxed);
                 let reason = if cancelled() {
                     &can_wd
-                } else if elapsed >= total_ms {
+                } else if total_ms.is_some_and(|limit| elapsed >= limit) {
                     &to_wd
                 } else if idle_ms > 0 && elapsed.saturating_sub(last_act) >= idle_ms {
                     &idle_wd
@@ -422,11 +430,16 @@ pub(crate) fn run_supervised_live(
     cleanup.call_once(|| terminate_process_group(pgid));
     let _ = watchdog.join();
     let stderr_tail = stderr_handle.join().unwrap_or_default();
+    let stdin_error = stdin_handle.and_then(|h| match h.join() {
+        Ok(Ok(())) => None,
+        Ok(Err(e)) => Some(e),
+        Err(_) => Some("stdin writer panicked".to_string()),
+    });
     let status = status.map_err(|e| format!("wait error: {e}"))?;
-    if !was_cancelled.load(Ordering::Acquire)
-        && !timed_out.load(Ordering::Acquire)
-        && !idle_timed_out.load(Ordering::Acquire)
-    {
+    let terminated = was_cancelled.load(Ordering::Acquire)
+        || timed_out.load(Ordering::Acquire)
+        || idle_timed_out.load(Ordering::Acquire);
+    if !terminated {
         io_result?;
     }
 
@@ -437,6 +450,7 @@ pub(crate) fn run_supervised_live(
         cancelled: was_cancelled.load(Ordering::Acquire),
         stderr_tail,
         duration_ms: start.elapsed().as_millis() as u64,
+        stdin_error: if terminated { None } else { stdin_error },
     })
 }
 
@@ -722,7 +736,7 @@ mod tests {
         let mut sent = false;
         let outcome = run_supervised_live(
             &spec,
-            Duration::from_secs(5),
+            Some(Duration::from_secs(5)),
             Duration::from_secs(5),
             || false,
             |line, input| {

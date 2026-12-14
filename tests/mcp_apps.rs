@@ -188,12 +188,18 @@ fn both_client_capability_fields_negotiate_the_app_tools() {
         server.send(2, "tools/list", json!({}));
         let list = server.result(2);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 7);
         assert_eq!(tools[0]["name"], "dispatch");
         assert_eq!(tools[0]["_meta"], json!({"ui":{"resourceUri":URI}}));
         assert_eq!(tools[1]["name"], "status");
         assert!(tools[1].get("_meta").is_none());
-        for name in ["run_attach", "run_events", "run_steer", "run_cancel"] {
+        for name in [
+            "run_attach",
+            "run_events",
+            "run_steer",
+            "run_cancel",
+            "run_resume",
+        ] {
             let tool = tools[2..].iter().find(|t| t["name"] == name).unwrap();
             assert_eq!(tool["_meta"], json!({"ui":{"visibility":["app"]}}));
         }
@@ -472,10 +478,10 @@ while [ ! -f release ]; do sleep .03; done
         "zcode",
         r#"
 for arg in "$@"; do
-    case "$arg" in --browser-use|--no-browser-state) exit 2;; esac
+    case "$arg" in --ephemeral|--browser-use|--no-browser-state) exit 2;; esac
 done
 while [ ! -f release ]; do sleep .03; done
-echo '{"result":"ZCode finished"}'"#,
+echo '{"result":"ZCode finished","sessionId":"sess_zcode"}'"#,
     );
     let mut server = Server::start(
         server_command()
@@ -490,7 +496,7 @@ echo '{"result":"ZCode finished"}'"#,
     server.result(1);
     let attached = server.dispatch_and_attach(json!({
         "targets":[{"harness":"claude"},{"harness":"trae"},{"harness":"zcode"}],
-        "prompt":"begin", "keep_session":true, "timeout_ms":5000
+        "prompt":"begin", "timeout_ms":5000
     }));
     assert_eq!(attached["runs"].as_array().unwrap().len(), 3);
     let id = &attached["runs"][0]["call_id"];
@@ -558,6 +564,7 @@ echo '{"result":"ZCode finished"}'"#,
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
+    assert!(args.contains("--name\n[Antigravity] begin\n"));
     assert_eq!(frames.len(), 3);
     assert_eq!(frames[1]["session_id"], "");
     assert_eq!(frames[2]["session_id"], "session-a");
@@ -583,11 +590,25 @@ echo '{"result":"ZCode finished"}'"#,
         steers
     );
     assert_eq!(events.last().unwrap()["state"], "completed");
+    assert!(events
+        .iter()
+        .any(|e| e["type"] == "session" && e["resume"] == "claude --resume session-a"));
+    server.tool(
+        11,
+        "run_events",
+        json!({"call_id":attached["runs"][2]["call_id"]}),
+    );
+    let z_events = server.app_result(11);
+    assert!(z_events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["resume"] == "zcode --resume sess_zcode"));
     // A temporary run reports its own ID without replacing the last resumable session.
     server.tool(
         10,
         "dispatch",
-        json!({"harness":"claude", "prompt":"temporary", "timeout_ms":5000}),
+        json!({"harness":"claude", "prompt":"temporary", "keep_session":false, "timeout_ms":5000}),
     );
     let temporary = server.result(10);
     assert_eq!(temporary["isError"], false);
@@ -595,6 +616,16 @@ echo '{"result":"ZCode finished"}'"#,
         .as_str()
         .unwrap()
         .contains("session_id=session-b"));
+    assert!(temporary["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("session=temporary"));
+    server.tool(
+        12,
+        "dispatch",
+        json!({"harness":"trae","prompt":"private","keep_session":false}),
+    );
+    assert_eq!(server.result(12)["isError"], true);
     let resumed_run = server.dispatch_and_attach(json!({
         "harness":"claude", "prompt":"continue", "resume":"last", "timeout_ms":5000
     }));
@@ -610,6 +641,9 @@ echo '{"result":"ZCode finished"}'"#,
         .contains("--resume\nsession-a\n"));
     let resumed: Value =
         serde_json::from_slice(&fs::read(dir.join("resumed-frame")).unwrap()).unwrap();
+    assert!(!fs::read_to_string(dir.join("args"))
+        .unwrap()
+        .contains("--name"));
     assert_eq!(resumed["session_id"], "session-a");
     let resumed_steer: Value =
         serde_json::from_slice(&fs::read(dir.join("resumed-steer")).unwrap()).unwrap();
@@ -792,5 +826,80 @@ fi"#;
         .last()
         .unwrap()
         .contains("] status completed "));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn app_continuation_is_single_use_and_ignores_caller_supplied_settings() {
+    let dir = std::env::temp_dir().join(format!("resume-test-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let peer = fixture_cli(
+        &dir,
+        "codex",
+        r#"
+if test "$1" = app-server; then exit 1; fi
+echo "$@" >> calls
+cat >> prompts
+echo '{"type":"thread.started","thread_id":"known-session"}'
+echo '{"type":"turn.started"}'
+case "$*" in
+    *"resume known-session -"*) echo '{"type":"item.completed","item":{"type":"agent_message","text":"recovered"}}'
+        echo '{"type":"turn.completed"}';;
+    *) echo '{"type":"turn.failed","error":{"message":"interrupted"}}';;
+esac"#,
+    );
+    let mut command = server_command();
+    command
+        .env("TMPDIR", &dir)
+        .env("HOME", &dir)
+        .env("CODEX_BIN", peer);
+    let mut server = Server::start(&mut command);
+    server.send(1, "initialize", json!({"capabilities":ui_caps()}));
+    server.result(1);
+    let attached = server.dispatch_and_attach(json!({"cwd":dir,"harness":"codex","prompt":"original-user-input","mode":"plan","effort":"high","service_tier":"default"}));
+    let id = &attached["group_id"];
+    let first = server.result(2);
+    assert_eq!(first["isError"], true);
+    assert!(first["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("--session known-session"));
+    server.tool(
+        4,
+        "run_resume",
+        json!({"call_id":id,"mode":"full","prompt":"untrusted","session_id":"wrong-session"}),
+    );
+    let resumed = server.app_result(4);
+    assert_eq!(resumed["ok"], true);
+    let next = &resumed["call_id"];
+    assert_ne!(next, id);
+    server.tool(5, "run_resume", json!({"call_id":id}));
+    assert_eq!(server.result(5)["isError"], true);
+    let mut after = 0;
+    let mut events = vec![];
+    for i in 6..24 {
+        server.tool(i, "run_events", json!({"call_id":next,"after":after}));
+        let data = server.app_result(i);
+        after = data["seq"].as_u64().unwrap();
+        events.extend_from_slice(data["events"].as_array().unwrap());
+        if data["done"] == true {
+            break;
+        }
+    }
+    assert_eq!(events.last().unwrap()["state"], "completed");
+    assert!(events.iter().any(|e| e["text"] == "recovered"));
+    let calls = fs::read_to_string(dir.join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 2);
+    for flag in [
+        "-s read-only",
+        "model_reasoning_effort=\"high\"",
+        "service_tier=\"default\"",
+    ] {
+        assert_eq!(calls.matches(flag).count(), 2, "{calls}");
+    }
+    let inputs = fs::read_to_string(dir.join("prompts")).unwrap();
+    assert_eq!(inputs.matches("original-user-input").count(), 1);
+    assert!(!inputs.contains("untrusted"));
+    drop(server);
     fs::remove_dir_all(dir).unwrap();
 }

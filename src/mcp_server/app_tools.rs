@@ -96,7 +96,9 @@ pub(crate) fn steer(args: &Value) -> Result<Value, String> {
     };
     let status = run.status.lock().unwrap_or_else(|e| e.into_inner());
     if *status != RunStatus::Running {
-        return Ok(json!({"ok": false, "reason": "run finished; start a new dispatch"}));
+        return Ok(
+            json!({"ok": false, "reason": "run finished; inspect the result and continue with the saved session ID if needed"}),
+        );
     }
     if run.cancel.load(Ordering::Acquire) {
         return Ok(json!({"ok": false, "reason": "run is cancelling"}));

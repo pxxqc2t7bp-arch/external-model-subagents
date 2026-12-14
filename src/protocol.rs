@@ -113,13 +113,15 @@ pub fn tools_schema() -> Value {
                     "handoff_from": { "type": "string", "description": "Previous `id` (`c...`) to pipe locally without re-copying text." },
                     "context_files": { "type": "array", "items": { "type": "string" }, "description": "File paths to attach locally." },
                     "session_id": { "type": "string", "description": "Session ID or 'last' to resume." },
-                    "keep_session": { "type": "boolean", "description": "Persist session on disk for multi-turn reuse." },
+                    "keep_session": { "type": "boolean", "default": true, "description": "Save native history by default. Set false only for new Codex or Claude tasks. Hub transcripts are separate." },
                     "targets": {
                         "type": "array",
                         "description": "Up to 4 parallel targets: [{harness, provider, model, effort, service_tier, prompt}]. Target effort and service_tier override top-level values.",
                         "items": { "type": "object" }
                     },
-                    "timeout_ms": { "type": "integer", "description": "Total timeout ms (default 300000)." },
+                    "timeout_ms": { "type": "integer", "description": "Optional hard total timeout ms (0 or omitted = unlimited; guarded by idle_timeout_ms)." },
+                    "idle_timeout_ms": { "type": "integer", "description": "Inactivity timeout ms (default 600000; 0 = disabled)." },
+                    "max_auto_resumes": { "type": "integer", "minimum": 0, "maximum": 2, "default": 2, "description": "Resume eligible read-only Codex sessions after idle timeouts within the total deadline. 0 disables." },
                     "max_chars": { "type": "integer", "description": "Inline output char budget (default 8000)." }
                 }
             }
@@ -168,6 +170,12 @@ pub(crate) fn tools_for_client(ui: bool) -> Value {
                 json!({ "call_id": call_id, "text": { "type": "string" },
                     "interrupt": { "type": "boolean" } }),
                 &["call_id", "text"],
+            ),
+            app_tool(
+                "run_resume",
+                "Continue an interrupted read-only Codex session.",
+                json!({ "call_id": call_id }),
+                &["call_id"],
             ),
             app_tool(
                 "run_cancel",
