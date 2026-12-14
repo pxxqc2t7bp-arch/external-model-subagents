@@ -59,15 +59,8 @@ jobs:
       - name: Build compact Windows executable and test PowerShell installation
         shell: bash
         env:
-          # Keep MSVC unwind tables out of the compact distribution only.
+          # Match the compact Linux build without changing the stable build or tests.
           CARGO_PROFILE_RELEASE_PANIC: abort
-          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: >-
-            -Cllvm-args=-enable-machine-outliner=always
-            -Cllvm-args=-enable-merge-functions=1
-            -Cllvm-args=-machine-outliner-reruns=3
-            -Cllvm-args=-ir-outliner
-            -Cllvm-args=-enable-linkonceodr-outlining
-            -Clink-arg=/OPT:REF,ICF
         run: |
           toolchain=nightly-2026-11-25
           rustup toolchain install "$toolchain" --profile minimal --component rust-src --no-self-update
