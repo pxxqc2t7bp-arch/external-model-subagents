@@ -18,7 +18,7 @@ pub mod zcode;
 use crate::alloc_cap::heap_stats_kb;
 use crate::delivery::{DeliveryPolicy, DeliveryState, ScopeMode};
 use crate::error::{record_worker_panic, ErrorKind, RichError};
-use crate::events::{AgentEvent, EventSink, Journal, Steering};
+use crate::events::{AgentEvent, EventSink, Steering};
 use crate::harness::catalog::{
     canonical_harness_id, resolve_route_rich, scan_registered_inventories, HarnessInventory,
 };
@@ -105,6 +105,7 @@ impl CapabilityMode {
 
 #[derive(Clone, Debug)]
 pub struct DispatchTarget {
+    pub task_name: Option<String>,
     pub(crate) mode: Option<WorkMode>,
     pub(crate) worktree: Option<bool>,
     pub harness: Option<String>,
@@ -1282,7 +1283,7 @@ impl DispatchEnv {
             } else {
                 Steering::NextTurn
             };
-            let events = match Journal::with_secrets(&call_id, self.secrets.clone()) {
+            let events = match crate::task_info::create_journal(&call_id, self.secrets.clone()) {
                 Ok(journal) => EventSink::new(journal),
                 Err(err) => {
                     let msg = format!("failed to create journal: {err}");
@@ -1290,11 +1291,9 @@ impl DispatchEnv {
                 }
             };
             let prompt = target.prompt_override.as_deref().unwrap_or(base_prompt);
-            let task = crate::stream::truncate_chars(
-                &crate::debug_cli::redact_str(prompt, &self.secrets),
-                200,
-            )
-            .to_owned();
+            let description =
+                crate::task_info::redact(&crate::debug_cli::redact_str(prompt, &self.secrets));
+            let task = crate::task_info::summary(&description);
             let mode = match work_mode {
                 WorkMode::Plan => "plan",
                 WorkMode::Write => "write",
@@ -1341,6 +1340,17 @@ impl DispatchEnv {
                 steering,
                 transport: transport.into(),
             });
+            let name = crate::debug_cli::redact_str(
+                target.task_name.as_deref().unwrap_or_default(),
+                &self.secrets,
+            );
+            if crate::task_info::save(&call_id, handle.started_epoch_ms, &name, description)
+                .is_err()
+            {
+                state.emit(AgentEvent::Log {
+                    text: "Could not save task metadata".into(),
+                });
+            }
             crate::runs::registry().register(handle.clone());
             registered = Some(handle.clone());
             if let Some(tx) = &self.ready {
@@ -1963,6 +1973,18 @@ fn run_turns(
             return Err("cancelled before worker launch".into());
         }
         let turns_before = prep.state.turn_no;
+        if prep.adapter.id() == "codex" {
+            if let Some(sink) = &prep.state.events {
+                let settings = codex::CodexSettings::from_request(prep.req);
+                sink.observe(|rec, _| {
+                    rec.begin(
+                        settings.effort.as_deref(),
+                        settings.service_tier.as_deref(),
+                        prep.req.session_id.is_some(),
+                    )
+                });
+            }
+        }
         let app_outcome =
             if prep.adapter.id() == "codex" && handle.steering_mode() == Steering::Live {
                 codex_app_server::run(
@@ -2262,6 +2284,18 @@ fn parse_targets(
     cwd: &Path,
     worktree: bool,
 ) -> Result<Vec<DispatchTarget>, RichError> {
+    let name = |t: &Value| {
+        t.get("task_name")
+            .or_else(|| args.get("task_name"))
+            .map(|v| {
+                v.as_str()
+                    .and_then(|s| crate::task_info::validate_name(s).ok())
+                    .ok_or_else(|| {
+                        RichError::new(ErrorKind::InvalidInput, "Invalid task_name".to_string())
+                    })
+            })
+            .transpose()
+    };
     let setting = |t: &Value, k: &str| -> Result<Option<String>, RichError> {
         match t.get(k).unwrap_or(&args[k]) {
             Value::Null => Ok(None),
@@ -2286,6 +2320,7 @@ fn parse_targets(
                 .iter()
                 .map(|t| {
                     Ok(DispatchTarget {
+                        task_name: name(t)?,
                         mode: None,
                         worktree: None,
                         policy: Some(DeliveryPolicy::parse(t, base, cwd, worktree)?),
@@ -2305,6 +2340,7 @@ fn parse_targets(
         }
     }
     Ok(vec![DispatchTarget {
+        task_name: name(args)?,
         mode: None,
         worktree: None,
         policy: None,

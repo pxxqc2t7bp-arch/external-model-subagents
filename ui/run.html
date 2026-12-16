@@ -551,7 +551,14 @@ const renderers = {
     entry(run, e, '运行方式', 'route', 'compact').append(el('code', '', e.transport));
   },
   thinking(run, e) {
-    disclosure(entry(run, e, '', 'thinking'), '思考过程').append(prose(e.text));
+    const text = e.text?.trim();
+    if (!text) return;
+    const label = e.truncated ? '推理摘要 · 记录已截断' : '推理摘要';
+    if (Array.from(text).length <= 240 && text.split('\n').length <= 4) {
+      entry(run, e, label, 'thinking').append(prose(text));
+    } else {
+      disclosure(entry(run, e, '', 'thinking'), label).append(prose(text));
+    }
   },
   message(run, e) {
     if (e.text?.trim()) run.lastMessage = e.text;
@@ -707,6 +714,7 @@ function appendPage(run, page) {
   let changed = false;
   for (const event of page.events) {
     if (!Number.isSafeInteger(event.seq) || event.seq <= run.seq) continue;
+    if (event.type === 'monitor') { run.seq = event.seq; continue; }
     if (event.type !== 'tool_call' && event.type !== 'tool_result') run.group = null;
     if (Number.isFinite(event.t)) run.start = Math.min(run.start, performance.now() - event.t);
     if (Object.hasOwn(renderers, event.type)) renderers[event.type](run, event);

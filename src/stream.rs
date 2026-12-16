@@ -150,6 +150,13 @@ pub fn cleanup_expired_artifacts_in(dir: &Path, max_age: Duration) -> usize {
         if !meta.file_type().is_file() {
             continue;
         }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if let Some(id) = name.strip_suffix(".task-info") {
+            if valid_call_id(id) && dir.join(format!("{id}.events.jsonl")).exists() {
+                continue;
+            }
+        }
         let expired = meta
             .modified()
             .ok()
@@ -157,6 +164,17 @@ pub fn cleanup_expired_artifacts_in(dir: &Path, max_age: Duration) -> usize {
             .is_some_and(|age| age >= max_age);
         if expired && fs::remove_file(&path).is_ok() {
             removed += 1;
+            if let Some(id) = name
+                .strip_suffix(".events.jsonl")
+                .filter(|id| valid_call_id(id))
+            {
+                let info = dir.join(format!("{id}.task-info"));
+                if fs::symlink_metadata(&info).is_ok_and(|m| m.is_file())
+                    && fs::remove_file(info).is_ok()
+                {
+                    removed += 1;
+                }
+            }
         }
     }
     removed

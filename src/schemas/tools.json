@@ -197,8 +197,9 @@
           "description": "Panel, pipeline, debate or DAG.",
           "type": "object"
         },
+        "task_name": {"type": "string", "maxLength": 80},
         "targets": {
-          "description": "Up to 4 parallel targets with harness, model, effort, provider and prompt.",
+          "description": "Up to 4 parallel targets with harness, model, effort, provider, prompt and task_name.",
           "items": {
             "properties": {
               "allowed_paths": {
@@ -207,6 +208,7 @@
                 },
                 "type": "array"
               },
+              "task_name": {"type": "string", "maxLength": 80},
               "handoff_include_patch": {
                 "type": "boolean"
               },

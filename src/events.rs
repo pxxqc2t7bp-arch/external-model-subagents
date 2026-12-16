@@ -144,7 +144,15 @@ impl AgentEvent {
             } => {
                 object!("type": "started", "group_id": turn_id.as_str(),"turn_id":turn_id.as_str(),"slot":*slot, "label": field(label), "task": field(task), "harness": field(harness), "model": model.as_deref().map(field), "mode": field(mode), "steering": steering.as_str(), "transport": field(transport))
             }
-            Self::Thinking { text } => object!("type": "thinking", "text": field(text)),
+            Self::Thinking { text } => {
+                let safe = crate::debug_cli::redact_str(text, secrets);
+                let body = truncate_chars(&safe, 4096);
+                let mut event = object!("type":"thinking","text":body);
+                if body.len() < safe.len() {
+                    event["truncated"] = true.into();
+                }
+                event
+            }
             Self::Transport {
                 steering,
                 transport,
@@ -337,6 +345,8 @@ pub fn follow_events(
 
 /// Single writer for a private append-only JSONL transcript.
 pub struct Journal {
+    monitor: crate::telemetry::Recorder,
+    since_snapshot: usize,
     secrets: Arc<[String]>,
     pub(crate) metrics: Option<Value>,
     call_id: String,
@@ -371,6 +381,8 @@ impl Journal {
             path,
             seq: 0,
             start: Instant::now(),
+            monitor: Default::default(),
+            since_snapshot: 0,
             last_event_ms: 0,
             duration_ms: None,
             error: None,
@@ -404,11 +416,15 @@ impl Journal {
                 .unwrap();
             let s = field.as_str().unwrap();
             *field = truncate_chars(s, s.len() / 2).into();
+            if matches!(ev, AgentEvent::Thinking { .. }) {
+                value["truncated"] = true.into();
+            }
             line = value.to_string();
         }
         line.push('\n');
         match self.file.write_all(line.as_bytes()) {
             Ok(()) => {
+                self.since_snapshot += line.len();
                 self.seq += 1;
                 self.last_event_ms = elapsed;
                 if STDERR_MIRROR.load(Ordering::Relaxed) {
@@ -428,6 +444,21 @@ impl Journal {
         self.seq
     }
 
+    fn snapshot(&mut self, elapsed: u64) {
+        if self.error.is_some() {
+            return;
+        }
+        let value = serde_json::json!({"type":"monitor","seq":self.seq+1,"t":elapsed,"monitor":self.monitor.snapshot()});
+        let line = format!("{value}\n");
+        match self.file.write_all(line.as_bytes()) {
+            Ok(()) => {
+                self.seq += 1;
+                self.last_event_ms = elapsed;
+                self.since_snapshot = 0
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
     /// Last sequence successfully appended.
     pub fn seq(&self) -> u64 {
         self.seq
@@ -461,7 +492,25 @@ impl EventSink {
 
     /// Record an event and return the journal cursor.
     pub fn emit(&self, ev: AgentEvent) -> u64 {
-        self.journal().append(&ev)
+        let mut journal = self.journal();
+        // Keep a recent complete snapshot even through long runs of tool output.
+        // Write it before the event so status remains the last line.
+        if journal.since_snapshot >= 32 * 1024 && journal.monitor.active() {
+            let elapsed = journal.start.elapsed().as_millis() as u64;
+            journal.snapshot(elapsed);
+        }
+        journal.append(&ev)
+    }
+
+    pub(crate) fn observe(
+        &self,
+        update: impl FnOnce(&mut crate::telemetry::Recorder, u64) -> bool,
+    ) {
+        let mut journal = self.journal();
+        let elapsed = journal.start.elapsed().as_millis() as u64;
+        if update(&mut journal.monitor, elapsed) {
+            journal.snapshot(elapsed);
+        }
     }
 }
 
@@ -509,6 +558,9 @@ pub fn read_events(
 }
 
 pub fn write_event(out: &mut impl Write, event: &Value) -> io::Result<()> {
+    if event["type"] == "monitor" {
+        return Ok(());
+    }
     let field = |key: &str| event[key].as_str().unwrap_or("");
     let kind = field("type");
     let mut detail = match kind {

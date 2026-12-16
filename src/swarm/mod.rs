@@ -22,6 +22,7 @@ pub fn agent_to_target(agent: &SwarmAgent) -> DispatchTarget {
         model: agent.model.clone(),
         effort: agent.effort.clone(),
         service_tier: None,
+        task_name: None,
         prompt_override: None,
         policy: None,
         validations: Vec::new(),

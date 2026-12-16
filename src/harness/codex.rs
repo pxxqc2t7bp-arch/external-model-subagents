@@ -172,6 +172,9 @@ impl HarnessAdapter for CodexAdapter {
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
             return;
         };
+        if let Some(sink) = &state.events {
+            sink.observe(|r, t| r.cli(&v, t));
+        }
         // TRAE also uses the exec wire format but emits nonfatal item notices.
         if v["type"] == "item.completed" && v["item"]["type"] == "error" {
             state.codex_diagnostic = true;
@@ -459,10 +462,31 @@ pub(super) fn emit_item(item: &Value, completed: bool, state: &mut ParseState) {
             AgentEvent::Message { text: text.into() }
         }
         (Some("reasoning"), true) => {
-            let Some(text) = item["text"].as_str() else {
-                return;
+            // Only Codex exec's public reasoning summary uses the text field.
+            // Never substitute raw reasoning content for a missing summary.
+            let text = if let Some(summary) = item.get("summary") {
+                match summary {
+                    Value::String(s) => s.clone(),
+                    Value::Array(parts) => parts
+                        .iter()
+                        .filter_map(|part| {
+                            part.as_str().or_else(|| {
+                                (part["type"] == "summary_text")
+                                    .then(|| part["text"].as_str())
+                                    .flatten()
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    _ => String::new(),
+                }
+            } else if item.get("content").is_none() {
+                item["text"].as_str().unwrap_or_default().to_owned()
+            } else {
+                String::new()
             };
-            AgentEvent::Thinking { text: text.into() }
+            // An empty public summary still has a timestamp in "All events".
+            AgentEvent::Thinking { text }
         }
         (Some("command_execution"), false) => call(
             ToolKind::Command,

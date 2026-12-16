@@ -1,4 +1,4 @@
-use crate::{control, events, stream};
+use crate::{control, events, stream, task_info, telemetry, ui_preferences};
 use serde_json::Value;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -164,6 +164,7 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
     let mut length = None;
     let mut host = None;
     let mut origin = None;
+    let mut monitor_header = false;
     let mut resume_header = false;
     for line in lines.take_while(|line| !line.is_empty()) {
         let (key, value) = line.split_once(':').ok_or_else(|| bad("invalid header"))?;
@@ -182,6 +183,7 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
         } else if key.eq_ignore_ascii_case("Origin") && origin.replace(value).is_some() {
             return Err((403, "duplicate Origin".into()));
         } else if key.eq_ignore_ascii_case("X-Ext-Models-Action") {
+            monitor_header = value == "monitor";
             resume_header = value == "resume";
         }
     }
@@ -210,6 +212,20 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
     {
         return Err((403, "missing resume action header".into()));
     }
+    if method == "POST"
+        && matches!(
+            target
+                .split('?')
+                .next()
+                .unwrap_or_default()
+                .rsplit('/')
+                .next(),
+            Some("rename" | "ui-preferences")
+        )
+        && (!monitor_header || host.is_none())
+    {
+        return Err((403, "missing monitor action header".into()));
+    }
     let length = length.unwrap_or(0);
     if length > BODY_BYTES {
         return Err((413, "body exceeds 64 KiB".into()));
@@ -217,6 +233,16 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
     let mut body = vec![0; length];
     reader.read_exact(&mut body).map_err(bad)?;
     route(method, target, &body)
+}
+
+fn monitor_error(err: io::Error) -> Failure {
+    let code = match err.kind() {
+        io::ErrorKind::InvalidInput => 400,
+        io::ErrorKind::NotFound => 404,
+        io::ErrorKind::InvalidData | io::ErrorKind::AlreadyExists => 409,
+        _ => 500,
+    };
+    (code, "monitor data unavailable".into())
 }
 
 fn route(method: &str, target: &str, body: &[u8]) -> Response {
@@ -229,6 +255,17 @@ fn route(method: &str, target: &str, body: &[u8]) -> Response {
                     .map_err(|err| (500, err.to_string())),
                 None => Ok(Body::Html(crate::ui_assets::sidecar())),
             }
+        }
+        ("GET", "/api/ui-preferences") => {
+            return ui_preferences::read()
+                .map(Body::Json)
+                .map_err(monitor_error)
+        }
+        ("POST", "/api/ui-preferences") => {
+            let patch = serde_json::from_slice(body).map_err(bad)?;
+            return ui_preferences::save(patch)
+                .map(Body::Json)
+                .map_err(monitor_error);
         }
         ("GET", "/api/runs") => {
             return list_runs()
@@ -246,6 +283,15 @@ fn route(method: &str, target: &str, body: &[u8]) -> Response {
         return Err(bad("invalid call_id"));
     }
     let value = match (method, action) {
+        ("GET", "description") => task_info::description(id).map_err(monitor_error)?,
+        ("POST", "rename") => {
+            let patch: Value = serde_json::from_slice(body).map_err(bad)?;
+            let key = patch["run_key"]
+                .as_str()
+                .ok_or_else(|| bad("missing run_key"))?;
+            let name = patch["name"].as_str().ok_or_else(|| bad("missing name"))?;
+            task_info::rename(id, key, name).map_err(monitor_error)?
+        }
         ("GET", "diff") => {
             let file_error = |err: io::Error| {
                 (
@@ -340,6 +386,10 @@ fn list_runs() -> io::Result<Value> {
             let status = disk_status(&id, run.status.as_deref());
             runs.insert(id,object!("call_id":run.call_id,"group_id":run.group_id,"label":run.label,"task":run.task,"harness":run.harness,"model":run.model,"mode":run.mode,"transport":run.transport,"steering":run.steering,"live_interrupt":false,"status":status,"controllable":false,"seq":run.seq,"updated_ms":run.updated_ms,"duration_ms":run.duration_ms));
         }
+    }
+    for (id, run) in &mut runs {
+        task_info::enrich(id, run);
+        telemetry::enrich(id, run);
     }
     let mut runs: Vec<_> = runs.into_values().collect();
     runs.sort_unstable_by_key(|run| {

@@ -1,0 +1,336 @@
+// Run from the repository root after cargo build, with playwright-core and CHROME_BIN.
+const { chromium } = require('playwright-core');
+const { spawn, execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const assert = require('node:assert/strict');
+const root = fs.mkdtempSync(os.tmpdir() + '/monitor-ui-');
+const dir = root + '/ext-models';
+fs.mkdirSync(dir, { mode: 0o700 });
+const id = 'c' + process.pid + '_1';
+const first = {
+  type: 'started',
+  label: 'Target #1',
+  harness: 'codex',
+  model: 'gpt-test',
+  mode: 'full',
+  transport: 'codex app-server',
+  steering: 'live',
+};
+function journal(id, events) {
+  fs.writeFileSync(
+    dir + '/' + id + '.events.jsonl',
+    events.map((e, i) => JSON.stringify({ ...e, seq: i + 1, t: i * 12000 })).join('\n') + '\n',
+    { mode: 0o600 },
+  );
+}
+journal(id, [
+  { ...first, task: '核验群成员可见范围与消息接收权限，检查事件订阅和应用配置' },
+  {
+    type: 'monitor',
+    monitor: {
+      confirmed: { effort: 'xhigh', service_tier: 'priority' },
+      context: { used: 25000, limit: 100000 },
+      current: { state: 'running', ttft_ms: 1234, t: 32000 },
+      previous: { ttft_ms: 450, tps: 40, tpot_ms: 25, t: 6000 },
+      task: { estimated: true, ttft_ms: 500, tps: 17, tpot_ms: 58.82 },
+    },
+  },
+  { type: 'thinking', text: '   ' },
+  { type: 'thinking', text: 'Checking group visibility\nReviewing message permissions' },
+  { type: 'turn', turn: 1, state: 'started' },
+  { type: 'tool_call', id: 'x', title: '读取配置', detail: 'read settings' },
+  { type: 'tool_result', id: 'x', ok: true, summary: 'ok' },
+  { type: 'thinking', text: '核对应用配置与可见范围。'.repeat(24) + '摘要结束', truncated: true },
+  { type: 'tool_call', id: 'y', title: '查询群成员', detail: 'list' },
+  { type: 'tool_result', id: 'y', ok: false, summary: '缺少读取权限' },
+  { type: 'steer', text: '先列出缺失的权限，不再重试。', delivery: 'delivered' },
+  { type: 'message', text: '已停止重试。管理员需要确认群成员读取权限和应用可见范围。' },
+]);
+journal('c999999_2', [
+  { ...first, task: '复核启动参数' },
+  {
+    type: 'monitor',
+    monitor: { requested: { service_tier: 'priority' }, confirmed: { effort: 'medium' } },
+  },
+  { type: 'status', state: 'completed', duration_ms: 11000 },
+]);
+let proc, browser;
+// Dispatch through a real CLI process. Its private /bin/sh peer only replays
+// the local protocol fixture. No network or user configuration is needed.
+function recordFinishedRun() {
+  fs.writeFileSync(
+    root + '/app-server',
+    `set -eu
+read -r init
+echo '{"id":1,"result":{"userAgent":"fixture"}}'
+read -r ready
+read -r thread
+echo '{"id":2,"result":{"thread":{"id":"a"},"model":"verified-model","reasoningEffort":"max","serviceTier":"default"}}'
+read -r turn
+echo '{"id":3,"result":{"turn":{"id":"one"}}}'
+echo '{"method":"modelRequest/started","params":{"threadId":"a","turnId":"one","requestId":"A"}}'
+echo '{"method":"modelRequest/completed","params":{"threadId":"a","turnId":"one","requestId":"A","metrics":{"ttftMs":1200,"tpotMs":20,"tps":50}}}'
+echo '{"method":"item/completed","params":{"threadId":"a","turnId":"one","item":{"type":"agentMessage","text":"Finished."}}}'
+echo '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"one","status":"completed"}}}'
+cat >/dev/null
+`,
+  );
+  execFileSync(
+    'target/debug/ext-models-mcp',
+    [
+      'run',
+      '--cwd',
+      root,
+      '-H',
+      'codex',
+      '--task-name',
+      '核对指标',
+      '--rules',
+      'off',
+      '--ephemeral',
+      'token=fixture_secret\n' + '任务说明。'.repeat(80) + '完整说明末句',
+    ],
+    {
+      env: {
+        HOME: root,
+        TMPDIR: root,
+        PATH: '/bin:/usr/bin',
+        CODEX_BIN: '/bin/sh',
+        DOUBAO_BIN: '/usr/bin/true',
+      },
+      timeout: 10000,
+      stdio: 'pipe',
+    },
+  );
+}
+async function start() {
+  proc = spawn('target/debug/ext-models-mcp', ['ui', '--port', '0'], {
+    env: {
+      HOME: root,
+      TMPDIR: root,
+      PATH: process.env.PATH,
+      ...(process.env.MONITOR_LIVE_HTML
+        ? { EXT_MODELS_UI_HTML: process.cwd() + '/ui/sidecar.html' }
+        : {}),
+    },
+  });
+  return new Promise((resolve, reject) => {
+    proc.once('error', reject);
+    require('node:readline')
+      .createInterface({ input: proc.stderr })
+      .once('line', (buf) => {
+        const url = String(buf).match(/http:\/\/127\.0\.0\.1:\d+/);
+        url ? resolve(url[0]) : reject(Error(String(buf)));
+      });
+  });
+}
+(async () => {
+  browser = await chromium.launch({
+    executablePath:
+      process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    headless: true,
+  });
+  const p = await browser.newPage({
+    locale: 'zh-CN',
+    viewport: { width: 952, height: 1000 },
+    colorScheme: 'light',
+  });
+  p.setDefaultTimeout(6000);
+  const errors = [];
+  p.on('pageerror', (e) => {
+    errors.push(e.message);
+    console.error(e);
+  });
+  p.on('console', (msg) => {
+    if (['warning', 'error'].includes(msg.type())) errors.push(msg.text() + ' ' + msg.location().url);
+  });
+  // Synthesize control permission and fixture clock. No real workers receive input.
+  const startTime = Date.now() - 140000;
+  let sent;
+  await p.route('**/steer', (route) => {
+    sent = route;
+  });
+  await p.route(/\/api\/runs(?:$|\/[^/]+\/events\?)/, async (route) => {
+    try {
+      const url = new URL(route.request().url());
+      if (Number(url.searchParams.get('after')) > 0) {
+        // Bound intercepted long polls so there is no pending fetch at teardown.
+        url.searchParams.set('wait_ms', '200');
+      }
+      const response = await route.fetch({ url: url.toString() }),
+        json = await response.json();
+      if (json.runs)
+        for (const run of json.runs) {
+          run.controllable = true;
+          if (run.call_id === id) run.started_ms = startTime;
+        }
+      else json.controllable = true;
+      await route.fulfill({ response, json });
+    } catch {
+      await route.abort().catch(() => {});
+    }
+  });
+  const click = (s) => p.locator(s).click(),
+    content = (s) => p.locator(s).innerText();
+  const snapshot = async (name) => {
+    if (process.env.SHOTS)
+      await p.screenshot({ path: process.env.SHOTS + '/' + name + '.png', animations: 'disabled' });
+  };
+  const checkSize = async () =>
+    assert.deepEqual(
+      await p.evaluate(() =>
+        [
+          'body',
+          '#workspace',
+          '#overview',
+          '#feedbar',
+          '#footer',
+          '.toolbar',
+          '.transcript:not([hidden])',
+        ].filter((s) => {
+          const e = document.querySelector(s);
+          return e && e.scrollWidth > e.clientWidth + 2;
+        }),
+      ),
+      [],
+    );
+  await p.goto(await start());
+  await p.getByText(/已停止重试/).waitFor();
+  await snapshot('desktop');
+  assert.equal(await p.locator('html').getAttribute('lang'), 'zh-CN');
+  assert.ok(await p.locator('#meta-model').isVisible());
+  assert.equal(await content('#meta-model'), 'gpt-test');
+  assert.match(await content('#context'), /25%/);
+  assert.match(await content('#requests'), /1\.234/);
+  assert.match(await content('#requests'), /40/);
+  assert.match(await content('#runtime'), /xhigh/);
+  assert.match(await content('.run-item[aria-selected=false]'), /未上报/);
+  assert.doesNotMatch(await content('#stage'), /无可用摘要/);
+  assert.match(await content('#stage'), /Reviewing message/);
+  assert.match(await content('#stage'), /缺少读取权限/);
+  assert.match(await content('#stage'), /2 步/);
+  await click('.thinking summary');
+  await click('#all-events');
+  assert.match(await content('#stage'), /无可用摘要/);
+  assert.match(await content('#stage'), /摘要结束/);
+  await click('#key-events');
+  await checkSize();
+  await click('#desc-label');
+  await p.getByText(/仅有摘要/).waitFor();
+  await click('#rename');
+  await p.fill('#new-name', '群权限核验');
+  await click('#save-name');
+  await p.waitForFunction(() => document.querySelector('#task-title').textContent === '群权限核验');
+  await p.fill('#draft', '草稿甲');
+  journal('c' + process.pid + '_3', [{ ...first, task: '检查新任务' }]);
+  await p.locator('#new-runs').waitFor();
+  assert.equal(await p.evaluate(() => document.activeElement.id), 'draft');
+  assert.equal(await content('#task-title'), '群权限核验');
+  await click('#new-runs');
+  assert.equal(await content('#task-title'), '检查新任务');
+  await p.fill('#draft', '草稿乙');
+  await click('#wide');
+  await snapshot('wide');
+  await click('[data-id="' + id + '"]');
+  await click('#split');
+  assert.equal(await p.inputValue('#draft'), '草稿甲');
+  const submitted = p.waitForRequest('**/steer');
+  await p.press('#draft', 'Enter');
+  const request = await submitted;
+  assert.ok(request.url().includes('/' + id + '/steer'));
+  assert.equal(request.postDataJSON().text, '草稿甲');
+  await p.fill('#draft', '甲的新草稿');
+  await click('[data-id="c' + process.pid + '_3"]');
+  assert.equal(await p.inputValue('#draft'), '草稿乙');
+  await sent.fulfill({ json: { ok: true } });
+  await p.waitForFunction((id) => !state.views.get(id).sending, id);
+  assert.equal(await p.inputValue('#draft'), '草稿乙');
+  await click('[data-id="' + id + '"]');
+  assert.equal(await p.inputValue('#draft'), '甲的新草稿');
+  await click('#cancel-btn');
+  await click('#confirm-no');
+  const handle = await p.locator('#resize').boundingBox();
+  await p.mouse.move(handle.x + 5, handle.y + 70);
+  await p.mouse.down();
+  await p.mouse.move(handle.x + 40, handle.y + 70);
+  await p.mouse.up();
+  assert.ok(await p.evaluate(() => prefs.sidebarPercent > 33));
+  await p.locator('#resize').press('ArrowRight');
+  await click('#larger');
+  await click('#larger');
+  await p.mouse.move(2, 2);
+  await click('#theme-btn');
+  await click('#language-btn');
+  await click('#all-events');
+  assert.match(await content('#stage'), /No summary available/);
+  await click('.thinking summary');
+  await p.setViewportSize({ width: 1300, height: 1000 });
+  await checkSize();
+  await p.evaluate(() => {
+    document.querySelector('.transcript:not([hidden])').scrollTop = 0;
+  });
+  await p.mouse.move(4, 4);
+  await snapshot('dark');
+  await click('#collapse');
+  await p.evaluate(() => writes);
+  await click('#wide');
+  recordFinishedRun();
+  await p.goto('about:blank');
+  proc.kill();
+  await p.goto(await start());
+  await p.waitForFunction(
+    () =>
+      document.documentElement.lang === 'en' &&
+      document.querySelector('#natural').textContent === '120%',
+  );
+  assert.equal(await p.locator('html').getAttribute('data-theme'), 'dark');
+  assert.equal(await p.locator('#split').getAttribute('aria-pressed'), 'true');
+  assert.ok(await p.locator('#sidebar').isHidden());
+  await click('#collapse');
+  assert.ok(await p.evaluate(() => prefs.sidebarPercent > 31));
+  await click('[data-id="' + id + '"]');
+  assert.equal(await content('#task-title'), '群权限核验');
+  await p.setViewportSize({ width: 375, height: 760 });
+  await p.waitForFunction(() => document.querySelector('#sidebar').getBoundingClientRect().right <= 0);
+  await snapshot('mobile');
+  await click('#drawer-btn');
+  await p.locator('.drawer-open').waitFor();
+  await p.keyboard.press('Escape');
+  await checkSize();
+  await click('#wide');
+  await snapshot('narrow');
+  await click('[data-id="c999999_2"]');
+  await click('#config');
+  assert.match(await content('#config-body'), /On\s+Unreported/);
+  await click('#back-list');
+  await p.locator('.run-item').filter({ hasText: '核对指标' }).click();
+  assert.match(await content('#runtime'), /max.*Off/s);
+  assert.ok(await p.locator('#meta-model').isVisible());
+  assert.match(await content('#meta-model'), /verified-model/);
+  assert.match(await content('#requests'), /1\.2\s+20\s+50/);
+  await click('#desc-label');
+  await p.locator('#desc-body').filter({ hasText: '完整说明末句' }).waitFor();
+  assert.doesNotMatch(await content('#desc-body'), /fixture_secret/);
+  await click('#rename');
+  await p.fill('#new-name', '已验收');
+  await p.press('#new-name', 'Enter');
+  await p.waitForFunction(() => document.querySelector('#task-title').textContent === '已验收');
+  await p.reload();
+  await click('#wide');
+  await p.locator('.run-item').filter({ hasText: '已验收' }).click();
+  await click('#desc-label');
+  await p.locator('#desc-body').filter({ hasText: '完整说明末句' }).waitFor();
+  assert.deepEqual(errors, []);
+  await p.close();
+  console.log('monitor browser smoke passed');
+})()
+  .catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    if (browser) await browser.close();
+    if (proc) proc.kill();
+    fs.rmSync(root, { recursive: true, force: true });
+  });

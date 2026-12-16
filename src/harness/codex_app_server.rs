@@ -86,6 +86,8 @@ struct Client<'a> {
     phase: Phase,
     first_tick: Option<Instant>,
     turn_id: String,
+    // Some peers stream public summary parts but omit them at item completion.
+    summary: Option<(String, u64, String)>,
     next_id: u64,
     // Only one steer RPC in flight. Keep ownership until the server acknowledges it.
     pending: Vec<SteerMsg>,
@@ -149,6 +151,9 @@ impl Client<'_> {
         self.state.session_id.clone_from(&self.req.session_id);
         self.state.used_model = None;
         self.state.codex_thread_settings = None;
+        if let Some(sink) = &self.state.events {
+            sink.observe(|rec, _| rec.fallback());
+        }
         self.state.emit(AgentEvent::Log {
             text: format!("Codex app-server unavailable ({reason}), using codex exec"),
         });
@@ -157,6 +162,9 @@ impl Client<'_> {
     }
 
     fn check_thread_settings(&mut self, result: &Value) -> Result<(), String> {
+        if let Some(sink) = &self.state.events {
+            sink.observe(|rec, _| rec.thread(result));
+        }
         let mut fields = Vec::new();
         for (key, label, requested) in [
             ("reasoningEffort", "effort", self.settings.effort.as_deref()),
@@ -380,6 +388,9 @@ impl Client<'_> {
     fn start_turn(&mut self, id: &str) {
         if self.turn_id.is_empty() {
             self.turn_id = id.into();
+            if let Some(sink) = &self.state.events {
+                sink.observe(|rec, _| rec.start_turn());
+            }
             self.state.turn_no += 1;
             self.state.emit(AgentEvent::Turn {
                 turn: self.state.turn_no,
@@ -402,7 +413,32 @@ impl Client<'_> {
         {
             return;
         }
+        if !self.completed && !self.turn_id.is_empty() {
+            if let Some(sink) = &self.state.events {
+                sink.observe(|rec, t| rec.notification(method, params, t));
+            }
+        }
         match method {
+            "item/reasoning/summaryTextDelta" if !self.completed => {
+                if let (Some(id), Some(delta)) =
+                    (params["itemId"].as_str(), params["delta"].as_str())
+                {
+                    let index = params["summaryIndex"].as_u64().unwrap_or(0);
+                    if self.summary.as_ref().is_none_or(|(key, _, _)| key != id) {
+                        self.summary = Some((id.into(), index, String::new()));
+                    }
+                    if let Some((_, last, text)) = &mut self.summary {
+                        // Preserve just enough overflow for Journal to flag truncation.
+                        if text.len() <= 4096 {
+                            if index != *last {
+                                text.push('\n');
+                                *last = index;
+                            }
+                            text.push_str(crate::stream::truncate_chars(delta, 4101 - text.len()));
+                        }
+                    }
+                }
+            }
             "turn/started" => {
                 if let Some(id) = turn_id {
                     self.start_turn(id);
@@ -410,6 +446,22 @@ impl Client<'_> {
             }
             "item/started" | "item/completed" => {
                 let mut item = params["item"].clone();
+                if method == "item/completed" && item["type"] == "reasoning" {
+                    if let Some((id, _, text)) = self.summary.take() {
+                        let public = &item["summary"];
+                        if item["id"] == id
+                            && (public.is_null()
+                                || public.as_str().is_some_and(|s| s.trim().is_empty())
+                                || public.as_array().is_some_and(|parts| {
+                                    parts
+                                        .iter()
+                                        .all(|p| p.as_str().is_some_and(|s| s.trim().is_empty()))
+                                }))
+                        {
+                            item["summary"] = text.into();
+                        }
+                    }
+                }
                 normalize_item(&mut item);
                 super::codex::parse_exec_event(
                     &json!({"type":if method=="item/completed"{"item.completed"}else{"item.started"},"item":item}),
@@ -512,17 +564,8 @@ fn normalize_item(item: &mut Value) {
         Some("mcpToolCall") => "mcp_tool_call",
         Some("webSearch") => "web_search",
         Some("reasoning") => {
-            let lines = item["summary"]
-                .as_array()
-                .filter(|s| !s.is_empty())
-                .or(item["content"].as_array());
-            let text = lines
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join("\n");
-            item["text"] = text.into();
+            // app-server exposes public summaries separately from private content.
+            *item = json!({"type":"reasoning", "summary":item["summary"].take()});
             "reasoning"
         }
         _ => return,
@@ -553,6 +596,7 @@ pub(super) fn run(
         phase: Phase::Initialize,
         first_tick: None,
         turn_id: String::new(),
+        summary: None,
         next_id: TURN + 1,
         pending: vec![],
         live: true,

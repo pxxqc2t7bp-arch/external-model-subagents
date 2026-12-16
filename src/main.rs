@@ -275,6 +275,7 @@ fn cmd_run(args: &[String]) -> i32 {
                 continue;
             }
             "--service-tier" => "service_tier",
+            "--task-name" => "task_name",
             "--effort" => "effort",
             "--cwd" | "-C" => "cwd",
             "--mode" => "mode",
@@ -427,6 +428,7 @@ fn print_help() {
            --timeout-ms <ms>         Total timeout (0 = unlimited, default)\n  \
            --idle-timeout-ms <ms>    Idle timeout (default 600000, 0 = off)\n  \
            --max-chars <n>           Inline output character budget\n  \
+           --task-name <name>                   Monitor display name\n  \
            --effort <low|medium|high|xhigh|max>  Reasoning effort\n  \
            --service-tier <fast|default>         Codex service tier\n  \
            -q, --quiet                          Disable stderr progress\n  \

@@ -54,3 +54,5 @@ For CLI control, pass the inner action object to `"$HOME/.gemini/config/plugins/
 - Chain workers at **0 Master token copy cost** via `handoff_from: "c..."`.
 - Inspect token counts, TTFT, TPOT, TPS, and call timing with `ext-models-mcp stats` or `status(include_metrics: true)`.
 - Inspect or replay runs from CLI via `ext-models-mcp debug <call_id>` and `ext-models-mcp replay <call_id>`.
+
+- Give each task a short, distinctive display name in the user's language. Use `task_name` on `dispatch`, a separate `task_name` on each parallel target, or `--task-name` with `run`. Keep names on one line within 80 characters. Omit credentials and sensitive identifiers. Put the full brief in the prompt.

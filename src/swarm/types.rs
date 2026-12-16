@@ -405,6 +405,7 @@ fn parse_dag(raw: &Value) -> Result<Vec<DagNode>, RichError> {
                 },
                 mode,
                 worktree,
+                task_name: None,
                 prompt_override: None,
                 policy: None,
             },
