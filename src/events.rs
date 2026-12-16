@@ -185,7 +185,13 @@ impl AgentEvent {
             } => {
                 json!({"type": "started", "group_id": field(group_id), "label": field(label), "task": field(task), "harness": field(harness), "model": model.as_deref().map(field), "mode": field(mode), "steering": steering.as_str(), "transport": field(transport)})
             }
-            Self::Thinking { text } => json!({"type": "thinking", "text": field(text)}),
+            Self::Thinking { text } => {
+                let mut event = json!({"type": "thinking", "text": field(text)});
+                if field(text).len() < text.len() {
+                    event["truncated"] = true.into();
+                }
+                event
+            }
             Self::Transport {
                 steering,
                 transport,
@@ -378,6 +384,8 @@ pub struct Journal {
     pub(crate) last_event_ms: u64,
     pub(crate) duration_ms: Option<u64>,
     error: Option<io::Error>,
+    monitor: crate::telemetry::Recorder,
+    since_snapshot: usize,
 }
 
 impl Journal {
@@ -399,6 +407,8 @@ impl Journal {
             last_event_ms: 0,
             duration_ms: None,
             error: None,
+            monitor: Default::default(),
+            since_snapshot: 0,
         })
     }
 
@@ -408,7 +418,12 @@ impl Journal {
             return self.seq;
         }
         let elapsed = self.start.elapsed().as_millis() as u64;
-        let mut value = ev.to_json(self.seq + 1, elapsed);
+        let value = ev.to_json(self.seq + 1, elapsed);
+        self.write_event(value, elapsed, Some(ev));
+        self.seq
+    }
+
+    fn write_event(&mut self, mut value: Value, elapsed: u64, ev: Option<&AgentEvent>) {
         let mut line = value.to_string();
         // JSON escaping can expand a text byte sixfold. Shorten the longest string
         // field until even a control-character-heavy event fits the reader's limit.
@@ -421,6 +436,9 @@ impl Journal {
                 .unwrap();
             let s = field.as_str().unwrap();
             *field = truncate_chars(s, s.len() / 2).into();
+            if matches!(ev, Some(AgentEvent::Thinking { .. })) {
+                value["truncated"] = true.into();
+            }
             line = value.to_string();
         }
         line.push('\n');
@@ -428,6 +446,11 @@ impl Journal {
             Ok(()) => {
                 self.seq += 1;
                 self.last_event_ms = elapsed;
+                self.since_snapshot = self.since_snapshot.saturating_add(line.len());
+                let Some(ev) = ev else {
+                    self.since_snapshot = 0;
+                    return;
+                };
                 if STDERR_MIRROR.load(Ordering::Relaxed) {
                     let mut err = io::stderr().lock();
                     let _ = writeln!(err, "{}", format_progress_line(&self.call_id, ev, elapsed));
@@ -439,7 +462,14 @@ impl Journal {
             }
             Err(err) => self.error = Some(err),
         }
-        self.seq
+    }
+
+    fn snapshot(&mut self, elapsed: u64) {
+        if self.error.is_none() {
+            let event = json!({"type":"monitor","seq":self.seq+1,"t":elapsed,
+                               "monitor":self.monitor.snapshot()});
+            self.write_event(event, elapsed, None);
+        }
     }
 
     /// Last sequence successfully appended.
@@ -475,7 +505,25 @@ impl EventSink {
 
     /// Record an event and return the journal cursor.
     pub fn emit(&self, ev: AgentEvent) -> u64 {
-        self.journal().append(&ev)
+        let mut journal = self.journal();
+        // Keep a recent complete snapshot even through long runs of tool output.
+        // Write it before the event so status remains the last line.
+        if journal.since_snapshot >= 32 * 1024 && journal.monitor.active() {
+            let elapsed = journal.start.elapsed().as_millis() as u64;
+            journal.snapshot(elapsed);
+        }
+        journal.append(&ev)
+    }
+
+    pub(crate) fn observe(
+        &self,
+        update: impl FnOnce(&mut crate::telemetry::Recorder, u64) -> bool,
+    ) {
+        let mut journal = self.journal();
+        let elapsed = journal.start.elapsed().as_millis() as u64;
+        if update(&mut journal.monitor, elapsed) {
+            journal.snapshot(elapsed);
+        }
     }
 }
 

@@ -136,6 +136,38 @@ fn sidecar_ui_routes_events_and_cross_process_controls() {
         .expect("disk run listed");
     assert_eq!(disk_entry["status"], "completed");
     assert_eq!(disk_entry["controllable"], false);
+    assert_eq!(disk_entry["monitor"]["requested"]["model"], "gpt-test");
+    assert!(disk_entry["monitor"]["confirmed"].get("model").is_none());
+    let key = disk_entry["run_key"].as_str().unwrap();
+    assert!(!key.is_empty());
+    let description = || {
+        let (status, _, body) = http_req(
+            addr,
+            &format!("GET /api/runs/{disk_id}/description HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+        );
+        assert_eq!(status, 200);
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let original = description();
+    assert_eq!(original["complete"], false);
+    assert_eq!(original["text"], "historical task");
+    let rename = |key: &str, header: &str| {
+        let body = serde_json::json!({"name":"历史任务", "run_key":key}).to_string();
+        http_req(addr, &format!(
+            "POST /api/runs/{disk_id}/rename HTTP/1.1\r\nHost: {addr}\r\n{header}Content-Length: {}\r\n\r\n{body}", body.len()
+        ))
+    };
+    let header = "X-Ext-Models-Action: monitor\r\n";
+    assert_eq!(rename(key, "").0, 403);
+    assert_eq!(rename("stale", header).0, 409);
+    let (code, _, body) = rename(key, header);
+    assert_eq!(code, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["task_name"],
+        "历史任务"
+    );
+    assert_eq!(description(), original);
+    std::fs::remove_file(disk_path.with_file_name(format!("{disk_id}.task-info"))).unwrap();
 
     // 4. Long-poll wakes up promptly when a new event arrives
     let emitter = sink.clone();

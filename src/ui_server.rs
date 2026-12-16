@@ -1,4 +1,4 @@
-use crate::{control, events, stream};
+use crate::{control, events, stream, task_info, telemetry, ui_preferences};
 use serde_json::{json, Value};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -165,7 +165,7 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
     let mut length = None;
     let mut host = None;
     let mut origin = None;
-    let mut resume_header = false;
+    let mut action_header = None;
     for line in lines.take_while(|line| !line.is_empty()) {
         let (key, value) = line.split_once(':').ok_or_else(|| bad("invalid header"))?;
         let value = value.trim();
@@ -181,7 +181,7 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
         } else if key.eq_ignore_ascii_case("Origin") {
             origin = Some(value);
         } else if key.eq_ignore_ascii_case("X-Ext-Models-Action") {
-            resume_header = value == "resume";
+            action_header = Some(value);
         }
     }
     let local_host =
@@ -197,14 +197,16 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
     }
     // A browser form cannot set this header. Never allow a cross-origin
     // simple POST to start a new worker.
-    if method == "POST"
-        && target
-            .split('?')
-            .next()
-            .is_some_and(|p| p.ends_with("/resume"))
-        && (!resume_header || host.is_none())
-    {
-        return Err((403, "missing resume action header".into()));
+    if method == "POST" {
+        let path = target.split('?').next().unwrap_or_default();
+        let required = match path.rsplit('/').next() {
+            Some("resume") => Some("resume"),
+            Some("rename" | "ui-preferences") => Some("monitor"),
+            _ => None,
+        };
+        if required.is_some() && (action_header != required || host.is_none()) {
+            return Err((403, "missing action header".into()));
+        }
     }
     let length = length.unwrap_or(0);
     if length > BODY_BYTES {
@@ -213,6 +215,16 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
     let mut body = vec![0; length];
     reader.read_exact(&mut body).map_err(bad)?;
     route(method, target, &body)
+}
+
+fn monitor_error(err: io::Error) -> Failure {
+    let code = match err.kind() {
+        io::ErrorKind::InvalidInput => 400,
+        io::ErrorKind::NotFound => 404,
+        io::ErrorKind::InvalidData | io::ErrorKind::AlreadyExists => 409,
+        _ => 500,
+    };
+    (code, "monitor data unavailable".into())
 }
 
 fn route(method: &str, target: &str, body: &[u8]) -> Response {
@@ -225,6 +237,17 @@ fn route(method: &str, target: &str, body: &[u8]) -> Response {
                     .map_err(|err| (500, err.to_string())),
                 None => Ok(Body::Html(include_str!("../ui/sidecar.html"))),
             }
+        }
+        ("GET", "/api/ui-preferences") => {
+            return ui_preferences::read()
+                .map(Body::Json)
+                .map_err(monitor_error)
+        }
+        ("POST", "/api/ui-preferences") => {
+            let patch = serde_json::from_slice(body).map_err(bad)?;
+            return ui_preferences::save(patch)
+                .map(Body::Json)
+                .map_err(monitor_error);
         }
         ("GET", "/api/runs") => {
             return list_runs()
@@ -242,6 +265,15 @@ fn route(method: &str, target: &str, body: &[u8]) -> Response {
         return Err(bad("invalid call_id"));
     }
     let value = match (method, action) {
+        ("GET", "description") => task_info::description(id).map_err(monitor_error)?,
+        ("POST", "rename") => {
+            let patch: Value = serde_json::from_slice(body).map_err(bad)?;
+            let key = patch["run_key"]
+                .as_str()
+                .ok_or_else(|| bad("missing run_key"))?;
+            let name = patch["name"].as_str().ok_or_else(|| bad("missing name"))?;
+            task_info::rename(id, key, name).map_err(monitor_error)?
+        }
         ("GET", "events") => poll(id, query)?,
         ("POST", "resume") => crate::harness::recovery::launch(id).map_err(|e| (409, e))?,
         ("GET", "artifact") => {
@@ -313,6 +345,12 @@ fn list_runs() -> io::Result<Value> {
         if let Some(run) = events::read_disk_summary(&path) {
             let status = disk_status(&id, run.status.as_deref());
             runs.insert(id,json!({"call_id":run.call_id,"group_id":run.group_id,"label":run.label,"task":run.task,"harness":run.harness,"model":run.model,"mode":run.mode,"transport":run.transport,"steering":run.steering,"live_interrupt":false,"status":status,"controllable":false,"seq":run.seq,"updated_ms":run.updated_ms,"duration_ms":run.duration_ms}));
+        }
+    }
+    for (id, run) in &mut runs {
+        if !id.is_empty() && stream::safe_call_id(id) == *id {
+            task_info::enrich(id, run);
+            telemetry::enrich(id, run);
         }
     }
     let mut runs: Vec<_> = runs.into_values().collect();

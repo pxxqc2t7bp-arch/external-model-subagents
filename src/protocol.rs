@@ -98,6 +98,7 @@ pub fn tools_schema() -> Value {
                 "type": "object",
                 "properties": {
                     "prompt": { "type": "string", "description": "Goal, file paths, constraints, and verification commands." },
+                    "task_name": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Optional single-line display name in Subagent Monitor. Do not include secrets." },
                     "background": { "type": "boolean", "default": false, "description": "Return target call IDs immediately for supervision via manage_run. Keep this MCP server connected." },
                     "cwd": { "type": "string", "description": "Workspace directory path." },
                     "harness": { "type": "string", "description": "Target CLI ('codex'|'claude'|'trae'|'zcode'|'auto')." },
@@ -117,8 +118,10 @@ pub fn tools_schema() -> Value {
                     "keep_session": { "type": "boolean", "default": true, "description": "Save native history by default. Set false only for new Codex or Claude tasks. Hub transcripts are separate." },
                     "targets": {
                         "type": "array",
-                        "description": "Up to 4 parallel targets: [{harness, provider, model, effort, service_tier, prompt}]. Target effort and service_tier override top-level values.",
-                        "items": { "type": "object" }
+                        "description": "Up to 4 parallel targets: [{harness, provider, model, effort, service_tier, prompt, task_name}]. Target effort, service_tier and task_name override top-level values.",
+                        "items": { "type": "object", "properties": {
+                            "task_name": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Display name for this target only." }
+                        } }
                     },
                     "timeout_ms": { "type": "integer", "description": "Optional hard total timeout ms (0 or omitted = unlimited; guarded by idle_timeout_ms)." },
                     "idle_timeout_ms": { "type": "integer", "description": "Inactivity timeout ms (default 600000; 0 = disabled)." },

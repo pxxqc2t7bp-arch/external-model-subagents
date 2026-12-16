@@ -8,4 +8,7 @@ pub mod protocol;
 pub mod runs;
 pub mod sandbox;
 pub mod stream;
+mod task_info;
+mod telemetry;
+mod ui_preferences;
 pub mod ui_server;

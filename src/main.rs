@@ -135,6 +135,8 @@ fn write_event(out: &mut impl Write, event: &Value) -> io::Result<()> {
     let field = |key: &str| event[key].as_str().unwrap_or("");
     let kind = field("type");
     let mut detail = match kind {
+        "monitor" => return Ok(()),
+        "thinking" if field("text").trim().is_empty() => return Ok(()),
         "started" | "transport" => ["harness", "model", "mode", "transport", "steering"]
             .into_iter()
             .filter_map(|key| event[key].as_str().map(|value| format!("{key}={value}")))
@@ -212,7 +214,9 @@ fn cmd_run(args: &[String]) -> i32 {
                 i += 1;
             }
             "--quiet" | "-q" => quiet = true,
-            "--service-tier" | "--effort" if next.is_none_or(|s| s.starts_with('-')) => {
+            "--service-tier" | "--effort" | "--task-name"
+                if next.is_none_or(|s| s.starts_with('-')) =>
+            {
                 eprintln!("{flag} requires a value.");
                 return 2;
             }
@@ -222,6 +226,10 @@ fn cmd_run(args: &[String]) -> i32 {
             }
             "--effort" if next.is_some() => {
                 obj.insert("effort".into(), json!(next.unwrap()));
+                i += 1;
+            }
+            "--task-name" => {
+                obj.insert("task_name".into(), json!(next.unwrap()));
                 i += 1;
             }
             "--cwd" | "-C" if next.is_some() => {
@@ -335,6 +343,7 @@ fn print_help() {
            -H, --harness <codex|claude|trae|zcode|auto>\n  \
            -P, --provider <id>       Provider override (e.g. 'openai' vs 'litellm')\n  \
            -m, --model <id>          Model ID or shorthand\n  \
+           --task-name <name>        Monitor display name (1–80 characters)\n  \
            -q, --quiet               Suppress live progress on stderr\n  \
            --effort <level>          Model-specific reasoning level (e.g. xhigh, max, ultra, persistent)\n  \
            --service-tier <fast|priority|default>  Codex Fast maps to priority\n  \

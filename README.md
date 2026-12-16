@@ -94,6 +94,16 @@ After a completed or interrupted persistent run with a confirmed session ID, use
 
 For a fresh temporary Codex or Claude task, set `"keep_session": false` at the top level or use `ext-models run -H codex --ephemeral "Review the current diff."`. The hub still writes its event journal and output artifacts. A resume request cannot be temporary. Other targets reject temporary mode before launching their CLI.
 
+### Subagent Monitor
+
+Run `ext-models-mcp ui --port 0` and open the loopback URL printed by the server. Split view opens on the most recent active task. New arrivals show a notification. The optional follow control pauses while you edit, send guidance or read earlier events. Overview compares the same runs across the full window.
+
+Give each dispatch a short `task_name` or use `--task-name` with `run`. Each parallel target can override the name. Renames change the monitor only. Names are limited to 80 characters on one line. The hub saves a redacted copy of the target prompt, up to 512 KiB, alongside its event journal in a private `<call_id>.task-info` file. It excludes appended context, handoffs and system instructions. Redaction is best effort. Keep secrets out of task names and prompts. Remove the companion file with the journal when clearing local history. Older runs may have only a summary.
+
+The language icon switches between Chinese and English. Language and theme initially follow the system. The monitor saves those choices, the sidebar width and collapsed state, and the body text size in `~/.config/ext-models-mcp/ui-preferences.json`. Drafts stay in memory for the open window.
+
+Configuration compares requested settings with Codex thread reports. Only a reported tier confirms Fast. Context uses the latest reported window usage. Cumulative token counts are labeled separately. E2E includes setup, tool waits and finalization. Request TTFT is time to first output, TPOT is milliseconds per subsequent token and TPS is tokens per second. The two request rows require explicit request telemetry. Task estimates combine public output times with reported counts and can include tool waits. Missing measurements remain unavailable. Highlights shows public summaries and groups routine steps. All events retains timestamps for empty summaries.
+
 ### Continuing interrupted Codex work
 
 The hub has no default total time limit. The inactivity limit is 10 minutes. Set `timeout_ms` / `--timeout-ms` for a hard deadline covering every turn and retry. Set `idle_timeout_ms` / `--idle-timeout-ms` to change the inactivity limit. Zero disables the corresponding limit. An MCP host can impose a separate deadline. Use a background CLI run for long jobs.

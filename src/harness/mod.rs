@@ -12,7 +12,7 @@ pub mod trae;
 pub mod zcode;
 
 use crate::alloc_cap::heap_stats_kb;
-use crate::events::{AgentEvent, EventSink, Journal, Steering};
+use crate::events::{AgentEvent, EventSink, Steering};
 use crate::harness::catalog::{
     canonical_harness_id, resolve_route, scan_inventories, HarnessInventory, ResolvedRoute,
 };
@@ -96,6 +96,7 @@ impl CapabilityMode {
 
 #[derive(Clone, Debug)]
 pub struct DispatchTarget {
+    pub task_name: Option<String>,
     pub service_tier: Option<String>,
     pub harness: Option<String>,
     pub provider: Option<String>,
@@ -133,7 +134,8 @@ impl RunRequest {
             return None;
         }
         // Only use the task itself, never appended files, handoffs or system instructions.
-        let first = self.prompt.lines().map(str::trim).find(|s| !s.is_empty());
+        let safe = crate::task_info::redact(&self.prompt);
+        let first = safe.lines().map(str::trim).find(|s| !s.is_empty());
         let title: String = first
             .unwrap_or(&self.call_id)
             .chars()
@@ -673,25 +675,12 @@ impl Registration<'_> {
         } else {
             adapter.steering()
         };
-        let journal =
-            Journal::create(&call_id).map_err(|e| format!("Failed to create transcript: {e}"))?;
+        let journal = crate::task_info::create_journal(&call_id)
+            .map_err(|e| format!("Failed to create transcript: {e}"))?;
         let events = EventSink::new(journal);
-        let prompt = target
-            .prompt_override
-            .as_deref()
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or(self.prompt);
-        let mut task = String::new();
-        for word in prompt.split_whitespace() {
-            if !task.is_empty() {
-                task.push(' ');
-            }
-            let part = crate::stream::truncate_chars(word, 200 - task.len());
-            task.push_str(part);
-            if part.len() < word.len() || task.len() == 200 {
-                break;
-            }
-        }
+        let prompt = target.prompt_override.as_deref().unwrap_or(self.prompt);
+        let description = crate::task_info::redact(prompt);
+        let task = crate::task_info::summary(&description);
         let mode = match self.mode {
             WorkMode::Plan => "plan",
             WorkMode::Write => "write",
@@ -702,6 +691,7 @@ impl Registration<'_> {
         } else {
             "cli"
         };
+        let start = Instant::now();
         let handle = Arc::new(RunHandle {
             call_id,
             group_id: self.group_id.to_owned(),
@@ -740,12 +730,24 @@ impl Registration<'_> {
             steering,
             transport: transport.into(),
         });
+        if crate::task_info::save(
+            &handle.call_id,
+            handle.started_epoch_ms,
+            target.task_name.as_deref().unwrap_or_default(),
+            description,
+        )
+        .is_err()
+        {
+            state.emit(AgentEvent::Log {
+                text: "Could not save task metadata. Only the summary is available.".into(),
+            });
+        }
         Ok((
             route,
             RunRecording {
                 handle,
                 state,
-                start: Instant::now(),
+                start,
                 finished: false,
             },
         ))
@@ -801,12 +803,14 @@ impl RunRecording {
         }
     }
 
-    fn finish(&mut self, status: RunStatus, name: &str, duration_ms: u64) {
+    fn finish(&mut self, status: RunStatus, name: &str) {
         self.handle.update_status(
             status,
             Some(AgentEvent::Status {
                 state: name.into(),
-                duration_ms,
+                // The monitor measures registration through finalization, including
+                // preparation and report writing, independently of the CLI timer.
+                duration_ms: self.start.elapsed().as_millis() as u64,
             }),
         );
         self.finished = true;
@@ -815,11 +819,7 @@ impl RunRecording {
 impl Drop for RunRecording {
     fn drop(&mut self) {
         if !self.finished {
-            self.finish(
-                RunStatus::Failed,
-                "failed",
-                self.start.elapsed().as_millis() as u64,
-            );
+            self.finish(RunStatus::Failed, "failed");
         }
     }
 }
@@ -1035,6 +1035,18 @@ fn run_turns(
     loop {
         let turns_before = prep.recording.state.turn_no;
         let remaining = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+        if prep.adapter.id() == "codex" {
+            if let Some(sink) = &prep.recording.state.events {
+                let settings = codex::CodexSettings::from_request(&prep.req);
+                sink.observe(|rec, _| {
+                    rec.begin(
+                        settings.effort.as_deref(),
+                        settings.service_tier.as_deref(),
+                        prep.req.session_id.is_some(),
+                    )
+                });
+            }
+        }
         let app_outcome =
             if prep.adapter.id() == "codex" && handle.steering_mode() == Steering::Live {
                 codex_app_server::run(
@@ -1468,7 +1480,7 @@ fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, S
         RunStatus::Completed
     };
     recording.save_report(&out);
-    recording.finish(status, status.status_str(), outcome.duration_ms);
+    recording.finish(status, status.status_str());
     if let Some(error) = recording.state.events.as_ref().unwrap().journal().error() {
         out.push_str(&format!("\n[transcript write failed: {error}]"));
     }
@@ -1476,6 +1488,15 @@ fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, S
 }
 
 fn parse_targets(args: &Value) -> Result<Vec<DispatchTarget>, String> {
+    let name = |value: &Value| {
+        value
+            .as_str()
+            .and_then(|s| crate::task_info::validate_name(s).ok())
+            .ok_or_else(|| {
+                "Invalid `task_name`: expected 1–80 visible characters on one line.".to_owned()
+            })
+    };
+    let default_name = args.get("task_name").map(name).transpose()?;
     let parse = |target: &Value, multi: bool| {
         let setting = |key: &str| -> Result<Option<String>, String> {
             let Some(value) = target.get(key).or_else(|| args.get(key)) else {
@@ -1495,6 +1516,15 @@ fn parse_targets(args: &Value) -> Result<Vec<DispatchTarget>, String> {
             Ok(Some(id.to_owned()))
         };
         Ok(DispatchTarget {
+            task_name: if multi {
+                target
+                    .get("task_name")
+                    .map(name)
+                    .transpose()?
+                    .or_else(|| default_name.clone())
+            } else {
+                default_name.clone()
+            },
             harness: target
                 .get("harness")
                 .and_then(Value::as_str)
@@ -1513,6 +1543,7 @@ fn parse_targets(args: &Value) -> Result<Vec<DispatchTarget>, String> {
                 target
                     .get("prompt")
                     .and_then(Value::as_str)
+                    .filter(|text| !text.trim().is_empty())
                     .map(String::from)
             } else {
                 None
@@ -1523,6 +1554,60 @@ fn parse_targets(args: &Value) -> Result<Vec<DispatchTarget>, String> {
         Some(items) if !items.is_empty() => items.iter().map(|t| parse(t, true)).collect(),
         _ => Ok(vec![parse(args, false)?]),
     }
+}
+
+#[test]
+fn task_names_are_independent_of_prompts() {
+    let args = json!({"task_name":" 总任务 ", "prompt":"base", "targets":[
+        {"task_name":"子任务", "prompt":"override"}, {"prompt":"  "}
+    ]});
+    let targets = parse_targets(&args).unwrap();
+    assert_eq!(targets[0].task_name.as_deref(), Some("子任务"));
+    assert_eq!(targets[0].prompt_override.as_deref(), Some("override"));
+    assert_eq!(targets[1].task_name.as_deref(), Some("总任务"));
+    assert_eq!(targets[1].prompt_override, None);
+    assert!(parse_targets(&json!({"targets":[{"task_name":123}]})).is_err());
+    assert!(parse_targets(&json!({"task_name":" \n "})).is_err());
+    assert!(parse_targets(&json!({})).unwrap()[0].task_name.is_none());
+}
+
+#[test]
+fn task_info_registration_only_saves_the_selected_prompt() {
+    let prompt = format!("API_KEY=fake-secret\n{}\n尾行", "目标".repeat(120));
+    let args = json!({"task_name":"默认", "prompt":"other", "handoff_from":"unused",
+        "targets":[{"harness":"codex", "task_name":"独立名称", "prompt":prompt}]});
+    let target = parse_targets(&args).unwrap().remove(0);
+    let id = format!("test_{}", next_call_id());
+    let deps = Deps {
+        adapters: vec![Box::new(codex::CodexAdapter)],
+        inventories: BTreeMap::new(),
+        dispatch_cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let registration = Registration {
+        args: &args,
+        prompt: "other",
+        group_id: &id,
+        mode: WorkMode::Plan,
+        review: false,
+        deps: &deps,
+        available: &BTreeSet::from(["codex".to_owned()]),
+    };
+    let (_, recording) = registration.target(0, &target).unwrap();
+    let mut row = crate::control::summary(&recording.handle);
+    crate::task_info::enrich(&id, &mut row);
+    assert_eq!(row["task_name"], "独立名称");
+    assert_eq!(row["started_ms"], recording.handle.started_epoch_ms);
+    assert_eq!(target.prompt_override.as_deref(), Some(prompt.as_str()));
+    let log = recording.transcript();
+    drop(recording);
+    let desc = crate::task_info::description(&id).unwrap();
+    assert_eq!(desc["text"], prompt.replace("fake-secret", "[REDACTED]"));
+    assert_eq!(desc["run_key"], row["run_key"]);
+    assert_eq!(desc["complete"], true);
+    let events = fs::read_to_string(&log).unwrap();
+    assert!(!events.contains("fake-secret") && !events.contains("尾行"));
+    fs::remove_file(log.with_file_name(format!("{id}.task-info"))).unwrap();
+    fs::remove_file(log).unwrap();
 }
 
 #[test]

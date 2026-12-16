@@ -37,6 +37,7 @@ Users often run official subscriptions alongside custom Model Gateways (LiteLLM,
    - Default `"plan"` is read-only. Use `worktree: true` for parallel edits or dirty-workspace safety.
 
 ## 4. Zero-Copy Inter-Agent Relay & Async Background Runs
+- Give each task a short, distinctive display name in the user's language. Use `task_name` on `dispatch`, a separate `task_name` on each parallel target, or `--task-name` with `run`. Keep names on one line within 80 characters. Omit credentials and sensitive identifiers. Put the full brief in the prompt.
 - **Briefing rule**: Send **goal + relative file paths + constraints + verification command**—never paste hundreds of lines of source code that the worker can read itself.
 - **Zero-copy handoff**: A synchronous report returns `id=c...`. A background receipt returns `runs[].call_id`. When chaining Agent A -> Agent B (e.g., implementer -> reviewer), pass `handoff_from: "c..."` plus a 1-sentence instruction so the Rust hub pipes the full artifact locally at **0 Master token copy cost**.
 - **Supervised jobs**. Set `background: true` in MCP `dispatch` when the user wants active guidance, parallel coordination, or the opportunity to change direction while work runs. Keep the MCP connection alive, record each `runs[].call_id`, and check `rejected`. The receipt confirms registration only. Follow through to the final results.
