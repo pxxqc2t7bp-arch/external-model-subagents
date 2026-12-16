@@ -2,7 +2,7 @@
 
 [English](./README.md) | 简体中文
 
-超轻量级原生**纯 `std` Rust MCP Server 与 CLI 调度中枢**（`< 1 MB` Release 二进制、`~2 MB` 空闲 RSS、`0.0%` 空闲 CPU），用于在 Antigravity 中统一编排外部 AI 编程 CLI（**OpenAI Codex**、**Claude Code**、**Trae**、**ZCode**、**DeepSeek**、**Kimi** 及自定义 CLI）与零密钥暴露的 **HTTP SSE 模型通道**（**Pi**、**OpenRouter**、自定义网关）。
+超轻量级原生**纯 `std` Rust MCP Server 与 CLI 调度中枢**（`≤ 5 MiB` Release 二进制、`~2 MB` 空闲 RSS、`0.0%` 空闲 CPU），用于在 Antigravity 中统一编排外部 AI 编程 CLI（**OpenAI Codex**、**Claude Code**、**Trae**、**ZCode**、**DeepSeek**、**Kimi** 及自定义 CLI）与零密钥暴露的 **HTTP SSE 模型通道**（**Pi**、**OpenRouter**、自定义网关）。
 
 ## v3.1 核心能力
 
@@ -48,7 +48,7 @@ flowchart TD
 ### 三大核心工程不变量
 - **边界解析一次，内部信任类型**：所有非授信 JSON 参数、CLI 选项和配置文件均在入口边界一次性完成校验与裁剪；内部模块（`swarm/*`、各适配器辅助函数）直接操作强类型 Rust 结构，杜绝层层重复判空与过度防御性代码。
 - **零凭据泄露**：目录扫描器仅读取 provider/模型名称元数据；HTTP 适配器通过 `curl -K -` 标准输入传入鉴权头并从子进程环境剔除密钥变量；Claude MCP 配置采用 `0o600` 临时私有文件代替命令行内联参数；标准输出与 `debug`/`replay` 元数据自动脱敏环境密钥。
-- **严格受控的资源开销**：`256 KiB` 工作线程栈、`64 KiB` 有界行读取器、保留前序诊断上下文的 `TailBuffer` 环形尾缓冲，以及 `< 1 MB` 的 LTO Strip Release 二进制体积。
+- **严格受控的资源开销**：`256 KiB` 工作线程栈、`64 KiB` 有界行读取器、保留前序诊断上下文的 `TailBuffer` 环形尾缓冲，以及 `≤ 5 MiB` 的 LTO Strip Release 二进制体积。
 
 ## 快速安装
 
@@ -68,7 +68,7 @@ flowchart TD
 ./scripts/install.sh
 ```
 
-安装脚本通过 rustup 按需安装 `nightly-2026-11-25` 和 `rust-src`，仅用于构建精简发布包。为满足 1 MiB 限制，Linux 和 Windows 的 x64 精简版在发生 Rust panic 时会退出整个 MCP 进程。
+安装脚本通过 rustup 按需安装 `nightly-2026-11-25` 和 `rust-src`，仅用于构建精简发布包。打包时，二进制文件超过 1 MiB 会触发警告，超过 5 MiB 则打包失败。Linux 和 Windows 的 x64 精简版在发生 Rust panic 时会退出整个 MCP 进程。
 
 ## 原生 Subagents 对话面板
 

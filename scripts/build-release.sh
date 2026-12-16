@@ -14,7 +14,7 @@ fi
 host=$(rustup run "$toolchain" rustc -vV | awk '/^host:/ {print $2}')
 std=( -Zbuild-std=std,panic_unwind -Zbuild-std-features=optimize_for_size,panic-unwind )
 if [[ "$host" == x86_64-unknown-linux-gnu ]]; then
-  # ELF unwinding tables exceed the 1 MiB budget on this target.
+  # Omit ELF unwinding tables to keep the Linux binary compact.
   export CARGO_PROFILE_RELEASE_PANIC=abort
   std=( -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size )
 fi

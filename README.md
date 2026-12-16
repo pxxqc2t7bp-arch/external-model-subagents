@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-Ultra-lightweight native **pure-`std` Rust MCP Server & CLI Hub** (`< 1 MB` binary, `~2 MB` idle RSS, `0.0%` idle CPU) for orchestrating external AI coding CLIs (**OpenAI Codex**, **Claude Code**, **Trae**, **ZCode**, **DeepSeek**, **Kimi**, plus custom CLIs) and zero-exposure **HTTP SSE harnesses** (**Pi**, **OpenRouter**, custom gateways) from Antigravity.
+Ultra-lightweight native **pure-`std` Rust MCP Server & CLI Hub** (`≤ 5 MiB` binary, `~2 MB` idle RSS, `0.0%` idle CPU) for orchestrating external AI coding CLIs (**OpenAI Codex**, **Claude Code**, **Trae**, **ZCode**, **DeepSeek**, **Kimi**, plus custom CLIs) and zero-exposure **HTTP SSE harnesses** (**Pi**, **OpenRouter**, custom gateways) from Antigravity.
 
 ## Key Capabilities in v3.1
 
@@ -48,7 +48,7 @@ flowchart TD
 ### Core Engineering Invariants
 - **Parse Once at Boundaries, Trust Internally**: Untrusted JSON arguments, CLI flags, and config files are validated and clamped once at ingress; internal `swarm/*` and adapter helpers operate on typed Rust structs without speculative re-checks.
 - **Zero Credential Leakage**: Scanners inspect only provider/model metadata; HTTP SSE adapters pass auth headers via `curl -K -` stdin while stripping `api_key_env` from child environments; Claude MCP configs use ephemeral `0o600` files instead of `argv`; outputs and `debug`/`replay` metadata automatically redact live secrets.
-- **Bounded Resource Footprint**: `256 KiB` worker thread stacks, `64 KiB` bounded line readers, `TailBuffer` ring diagnostics, and `< 1 MB` stripped LTO release binary.
+- **Bounded Resource Footprint**: `256 KiB` worker thread stacks, `64 KiB` bounded line readers, `TailBuffer` ring diagnostics, and `≤ 5 MiB` stripped LTO release binary.
 
 ## Quick Install
 
@@ -68,7 +68,7 @@ The installer copies the plugin to `~/.gemini/config/plugins/external-model-suba
 ./scripts/install.sh
 ```
 
-The installer uses rustup to add `nightly-2026-11-25` with `rust-src` if needed. Only the compact release build uses this toolchain. To fit the 1 MiB limit, the compact Linux and Windows x64 builds exit the entire MCP process on a Rust panic.
+The installer uses rustup to add `nightly-2026-11-25` with `rust-src` if needed. Only the compact release build uses this toolchain. Packaging warns above 1 MiB and fails above 5 MiB. The compact Linux and Windows x64 builds exit the entire MCP process on a Rust panic.
 
 ## Live Subagents panel
 

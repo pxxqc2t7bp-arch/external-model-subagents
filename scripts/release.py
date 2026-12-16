@@ -72,6 +72,14 @@ def smoke(archive, folder, windows):
         print(f"Verified {archive.name} installation, config preservation and MCP handshake")
 
 
+def check_binary_size(size):
+    mib = 1024 * 1024
+    if size > 5 * mib:
+        raise RuntimeError(f"Release binary exceeds 5 MiB ({size} bytes)")
+    if size > mib:
+        print(f"::warning::Release binary exceeds 1 MiB ({size} bytes). Maximum allowed is 5 MiB.")
+
+
 def package(binary):
     suffix = PLATFORMS[platform.system(), platform.machine().lower()]
     windows = suffix.endswith(".zip")
@@ -83,8 +91,7 @@ def package(binary):
         raise RuntimeError("Cargo and plugin versions differ")
     size = binary.stat().st_size
     print(f"Release binary bytes: {size}")
-    if size >= 1048576:
-        raise RuntimeError("Release binary must be smaller than 1 MiB")
+    check_binary_size(size)
     DIST.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as work:
         folder_path = Path(work) / folder

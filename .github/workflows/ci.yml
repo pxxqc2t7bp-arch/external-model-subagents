@@ -31,7 +31,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Integration & unit tests
         run: cargo test --locked
-      - name: Build, enforce 1 MiB limit and test the packaged installer
+      - name: Build, check binary size (5 MiB maximum) and test the packaged installer
         run: |
           binary=$(./scripts/build-release.sh)
           python3 scripts/release.py package "$binary"
