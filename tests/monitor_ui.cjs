@@ -31,6 +31,7 @@ journal(id, [
     monitor: {
       confirmed: { effort: 'xhigh', service_tier: 'priority' },
       context: { used: 25000, limit: 100000 },
+      usage: { input_tokens: 12450, output_tokens: 380 },
       current: { state: 'running', ttft_ms: 1234, t: 32000 },
       previous: { ttft_ms: 450, tps: 40, tpot_ms: 25, t: 6000 },
       task: { estimated: true, ttft_ms: 500, tps: 17, tpot_ms: 58.82 },
@@ -44,7 +45,12 @@ journal(id, [
   { type: 'thinking', text: '核对应用配置与可见范围。'.repeat(24) + '摘要结束', truncated: true },
   { type: 'tool_call', id: 'y', title: '查询群成员', detail: 'list' },
   { type: 'tool_result', id: 'y', ok: false, summary: '缺少读取权限' },
-  { type: 'steer', text: '先列出缺失的权限，不再重试。', delivery: 'delivered' },
+  { type: 'steer', text: '先列出缺失的权限，不再重试。', delivery: 'queued' },
+  { type: 'steer', text: '先列出缺失的权限，不再重试。', delivery: 'live', queued_seq: 11 },
+  { type: 'steer', text: '复核', delivery: 'queued' },
+  { type: 'steer', text: '复核', delivery: 'queued' },
+  { type: 'steer', text: '复核', delivery: 'undelivered', queued_seq: 14 },
+  { type: 'steer', text: '复核', delivery: 'live' },
   { type: 'message', text: '已停止重试。管理员需要确认群成员读取权限和应用可见范围。' },
 ]);
 journal('c999999_2', [
@@ -71,6 +77,7 @@ read -r turn
 echo '{"id":3,"result":{"turn":{"id":"one"}}}'
 echo '{"method":"modelRequest/started","params":{"threadId":"a","turnId":"one","requestId":"A"}}'
 echo '{"method":"modelRequest/completed","params":{"threadId":"a","turnId":"one","requestId":"A","metrics":{"ttftMs":1200,"tpotMs":20,"tps":50}}}'
+echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"a","turnId":"one","tokenUsage":{"last":{"inputTokens":80,"outputTokens":4},"total":{"inputTokens":400,"outputTokens":17}}}}'
 echo '{"method":"item/completed","params":{"threadId":"a","turnId":"one","item":{"type":"agentMessage","text":"Finished."}}}'
 echo '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"one","status":"completed"}}}'
 cat >/dev/null
@@ -147,8 +154,9 @@ async function start() {
   });
   // Synthesize control permission and fixture clock. No real workers receive input.
   const startTime = Date.now() - 140000;
-  let sent;
+  let sent, sendCount = 0;
   await p.route('**/steer', (route) => {
+    sendCount++;
     sent = route;
   });
   await p.route(/\/api\/runs(?:$|\/[^/]+\/events\?)/, async (route) => {
@@ -202,8 +210,11 @@ async function start() {
   assert.ok(await p.locator('#meta-model').isVisible());
   assert.equal(await content('#meta-model'), 'gpt-test');
   assert.match(await content('#context'), /25%/);
+  assert.match(await content('#tokens'), /输入 12,450.*输出 380.*合计 12,830/s);
   assert.match(await content('#requests'), /1\.234/);
   assert.match(await content('#requests'), /40/);
+  assert.deepEqual(await p.locator('#stage .steer .caption').allTextContents(),
+    ['用户引导 · 已注入', '用户引导 · 已注入', '用户引导 · 未送达']);
   assert.match(await content('#runtime'), /xhigh/);
   assert.match(await content('.run-item[aria-selected=false]'), /未上报/);
   assert.doesNotMatch(await content('#stage'), /无可用摘要/);
@@ -214,6 +225,7 @@ async function start() {
   await click('#all-events');
   assert.match(await content('#stage'), /无可用摘要/);
   assert.match(await content('#stage'), /摘要结束/);
+  assert.equal(await p.locator('#stage .steer').count(), 3);
   await click('#key-events');
   await checkSize();
   await click('#desc-label');
@@ -223,14 +235,25 @@ async function start() {
   await click('#save-name');
   await p.waitForFunction(() => document.querySelector('#task-title').textContent === '群权限核验');
   await p.fill('#draft', '草稿甲');
-  journal('c' + process.pid + '_3', [{ ...first, task: '检查新任务' }]);
+  journal('c' + process.pid + '_3', [
+    { ...first, task: '检查新任务' },
+    { type: 'monitor', monitor: {
+      streamed: 10,
+      local_current: { state: 'running', estimated: true, ttft_ms: 420, tps: 20, tpot_ms: 50 },
+      local_previous: { estimated: true, ttft_ms: 380 },
+    } },
+  ]);
   await p.locator('#new-runs').waitFor();
   assert.equal(await p.evaluate(() => document.activeElement.id), 'draft');
   assert.equal(await content('#task-title'), '群权限核验');
   await click('#new-runs');
   assert.equal(await content('#task-title'), '检查新任务');
+  assert.match(await content('#context'), /≈ 18 tokens.*可见内容估算/);
+  assert.match(await content('#tokens'), /输入 ≈ 8.*输出 ≈ 10.*合计 ≈ 18/s);
+  assert.match(await content('#requests'), /本地轮次.*估算.*0\.42.*50.*20.*0\.38/s);
   await p.fill('#draft', '草稿乙');
   await click('#wide');
+  assert.match(await content('[data-id="' + id + '"] .token-usage'), /12,830/);
   await snapshot('wide');
   await click('[data-id="' + id + '"]');
   await click('#split');
@@ -238,6 +261,7 @@ async function start() {
   const submitted = p.waitForRequest('**/steer');
   await p.press('#draft', 'Enter');
   const request = await submitted;
+  await p.press('#draft', 'Enter');
   assert.ok(request.url().includes('/' + id + '/steer'));
   assert.equal(request.postDataJSON().text, '草稿甲');
   await p.fill('#draft', '甲的新草稿');
@@ -248,6 +272,7 @@ async function start() {
   assert.equal(await p.inputValue('#draft'), '草稿乙');
   await click('[data-id="' + id + '"]');
   assert.equal(await p.inputValue('#draft'), '甲的新草稿');
+  assert.equal(sendCount, 1);
   await click('#cancel-btn');
   await click('#confirm-no');
   const handle = await p.locator('#resize').boundingBox();
@@ -293,6 +318,7 @@ async function start() {
   assert.equal(await content('#task-title'), '群权限核验');
   await p.setViewportSize({ width: 375, height: 760 });
   await p.waitForFunction(() => document.querySelector('#sidebar').getBoundingClientRect().right <= 0);
+  assert.match(await content('#tokens'), /Input 12,450.*Output 380.*Total 12,830/s);
   await snapshot('mobile');
   await click('#drawer-btn');
   await p.locator('.drawer-open').waitFor();
@@ -309,6 +335,8 @@ async function start() {
   assert.ok(await p.locator('#meta-model').isVisible());
   assert.match(await content('#meta-model'), /verified-model/);
   assert.match(await content('#requests'), /1\.2\s+20\s+50/);
+  assert.match(await content('#tokens'), /Input 400.*Output 17.*Total 417/s);
+  assert.match(await content('#context'), /84 tokens/);
   await click('#desc-label');
   await p.locator('#desc-body').filter({ hasText: '完整说明末句' }).waitFor();
   assert.doesNotMatch(await content('#desc-body'), /fixture_secret/);

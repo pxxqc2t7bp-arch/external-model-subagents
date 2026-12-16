@@ -39,7 +39,7 @@ fn settings_keep_null_omission_mismatch_and_fallback_distinct() {
 #[test]
 fn only_public_deltas_and_real_counts_drive_task_estimates() {
     let mut r = recorder();
-    r.start_turn();
+    r.start_turn(0);
     r.notification("item/reasoning/textDelta", &json!({"delta":"private"}), 1);
     r.notification("item/agentMessage/delta", &json!({"delta":""}), 5);
     assert_eq!(r.view["task"], json!({}));
@@ -65,7 +65,7 @@ fn only_public_deltas_and_real_counts_drive_task_estimates() {
     assert_eq!(r.view["previous"], json!({}));
     r.begin(None, None, true);
     r.thread(&json!({"tokenUsage":{"total":{"outputTokens":111}}}));
-    r.start_turn();
+    r.start_turn(0);
     r.notification("item/agentMessage/delta", &json!({"delta":"next"}), 450);
     r.notification("thread/tokenUsage/updated", &usage(121), 1000);
     assert_eq!(r.view["task"]["tps"], 50.);
@@ -283,17 +283,152 @@ fn cli_explicit_deltas_with_real_usage_do_not_create_request_boundaries() {
 #[test]
 fn unmeasured_resume_does_not_display_old_throughput() {
     let mut r = recorder();
-    r.start_turn();
+    r.start_turn(0);
     for t in [10, 20] {
         r.notification("item/agentMessage/delta", &json!({"delta":"x"}), t);
     }
     r.notification("thread/tokenUsage/updated", &usage(5), 23);
     assert!(r.view["task"]["tps"].is_number());
     r.begin(None, None, true);
-    r.start_turn();
+    r.start_turn(0);
     r.notification("item/agentMessage/delta", &json!({"delta":"y"}), 28);
     r.notification("thread/tokenUsage/updated", &usage(1000), 36);
     assert_eq!(r.view["task"]["ttft_ms"], 10);
     assert!(r.view["task"].get("tps").is_none());
     assert!(r.view["task"].get("tpot_ms").is_none());
+}
+
+#[test]
+fn local_turn_estimates_use_public_deltas_and_keep_request_rows_separate() {
+    let mut r = recorder();
+    r.start_turn(100);
+    r.notification("item/reasoning/textDelta", &json!({"delta":"hidden"}), 120);
+    r.notification(
+        "item/agentMessage/delta",
+        &json!({"delta":"first chunk"}),
+        150,
+    );
+    assert_eq!(r.view["local_current"]["ttft_ms"], 50);
+    assert!(r.view["local_current"]["tps"].is_null());
+    for t in [175, 200, 225, 250] {
+        r.notification("item/agentMessage/delta", &json!({"delta":"a"}), t);
+    }
+    r.notification("turn/completed", &json!({}), 300);
+    r.start_turn(400);
+    let view = project(&r.view);
+    assert_eq!(view["local_previous"]["tps"], 10.);
+    assert_eq!(view["local_previous"]["tpot_ms"], 100.);
+    assert_eq!(view["local_previous"]["estimated"], true);
+    assert!(view["local_current"]["ttft_ms"].is_null());
+    assert_eq!(view["current"], json!({}));
+    assert!(!view.to_string().contains("chunk"));
+}
+
+#[test]
+fn matching_deltas_estimate_rates_until_provider_metrics_arrive() {
+    let mut r = recorder();
+    r.notification("modelRequest/started", &json!({"requestId":"r"}), 0);
+    for (id, t) in [("r", 10), ("other", 20), ("r", 110)] {
+        r.notification(
+            "item/agentMessage/delta",
+            &json!({"requestId":id,"delta":"abcd"}),
+            t,
+        );
+    }
+    assert_eq!(r.view["current"]["tps"], 10.);
+    r.notification(
+        "modelRequest/completed",
+        &json!({"requestId":"r","ttftMs":5,"tps":77}),
+        120,
+    );
+    assert_eq!(r.view["current"]["tps"], 77);
+    assert!(r.view["current"]["tpot_ms"].is_null());
+    assert!(r.view["current"]["estimated"].is_null());
+}
+
+#[test]
+fn visible_estimate_survives_checkpoints_and_counts_delivered_guidance_once() {
+    let mut r = recorder();
+    r.seed_prompt("abcd");
+    r.record_content(&json!({"type":"steer","delivery":"queued","text":"1234"}));
+    r.record_content(&json!({"type":"steer","delivery":"live","text":"1234"}));
+    r.record_content(&json!({"type":"steer","delivery":"undelivered","text":"abc"}));
+    assert_eq!(project(r.snapshot())["visible_input"], 2);
+    let id = crate::stream::next_call_id();
+    let path = crate::events::journal_path(&id).unwrap();
+    let mut file = File::create_new(&path).unwrap();
+    writeln!(file, "{}", json!({"type":"monitor","monitor":r.snapshot()})).unwrap();
+    writeln!(file, "{}", json!({"type":"message","text":"一二"})).unwrap();
+    assert_eq!(read(&id)["context"], json!({"estimated_tokens":5}));
+    r.notification("thread/tokenUsage/updated", &usage(5), 500);
+    writeln!(file, "{}", json!({"type":"monitor","monitor":r.snapshot()})).unwrap();
+    assert_eq!(read(&id)["context"], json!({"used":302,"limit":4096}));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn token_counters_are_task_scoped_and_repeated_usage_is_idempotent() {
+    let mut r = recorder();
+    r.start_turn(0);
+    let usage = json!({"tokenUsage":{"total":{"inputTokens":100,"outputTokens":25,"cachedInputTokens":50}}});
+    for t in [10, 20] {
+        r.notification("thread/tokenUsage/updated", &usage, t);
+    }
+    assert_eq!(
+        project(&r.view)["usage"],
+        json!({"input_tokens":100,"output_tokens":25})
+    );
+    r.begin(None, None, true);
+    r.thread(&json!({"tokenUsage":{"total":{"inputTokens":1100,"outputTokens":500}}}));
+    r.start_turn(100);
+    r.notification(
+        "thread/tokenUsage/updated",
+        &json!({"tokenUsage":{"total":{"inputTokens":1120,"outputTokens":503}}}),
+        200,
+    );
+    assert_eq!(
+        project(&r.view)["usage"],
+        json!({"input_tokens":120,"output_tokens":28})
+    );
+    let mut resumed = recorder();
+    resumed.begin(None, None, true);
+    resumed.start_turn(0);
+    resumed.notification("thread/tokenUsage/updated", &usage, 10);
+    assert!(resumed.view["usage"].is_null());
+}
+
+#[test]
+fn terminal_usage_keeps_native_and_estimated_fields_distinct() {
+    let id = crate::stream::next_call_id();
+    let path = crate::events::journal_path(&id).unwrap();
+    let mut file = File::create_new(&path).unwrap();
+    writeln!(file, "{}", json!({"type":"started","task":"abcd"})).unwrap();
+    writeln!(file, "{}", json!({"type":"message","text":"回答"})).unwrap();
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"status","metrics":{"usage":{"input_tokens":250,"estimated":false}}})
+    )
+    .unwrap();
+    assert_eq!(
+        read(&id)["usage"],
+        json!({"input_tokens":250,"output_tokens":3,"output_estimated":true})
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn cli_turns_accumulate_without_treating_zero_output_as_missing() {
+    let mut r = recorder();
+    for t in [10, 20] {
+        r.cli(&json!({"type":"turn.started"}), t);
+        r.cli(
+            &json!({"type":"turn.completed","usage":{"input_tokens":103,"output_tokens":0}}),
+            t + 2,
+        );
+    }
+    assert_eq!(
+        project(r.snapshot())["usage"],
+        json!({"input_tokens":206,"output_tokens":0})
+    );
 }

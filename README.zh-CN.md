@@ -18,6 +18,8 @@
   2. **`project_rules`（`smart` | `on` | `off`）**：独立控制 `AGENTS.md` / `CLAUDE.md` 项目规则，绝不误伤 MCP 与本地 Skills。
   3. **`capabilities`（`code` | `full`）与 `mcps: [...]`**：默认零外部 MCP 秒级启动，支持按名称精准切片挂载 MCP 或开启全量插件能力。
 - **可观测性、指标与时间旅行调试**：
+  - 监控的分栏详情和总览分别显示任务输入、输出和合计 Token。优先采用任务实际用量，续跑时扣除已知的历史基线。缺失的项按本地可见文本估算并标注 `≈`，缺少任一项时合计显示 `—`。上下文占用单独显示，只有实测用量和窗口上限齐全时才展示百分比。
+  - 缺少模型请求数据时，监控以“本地轮次”标注从本轮开始到首段公开输出的延迟以及后续文本的估算速率，可能包含工具等待。缺少流式时间点时不推算速率。同一条引导在原位置更新送达状态。
   - `dispatch` / `run` 的内联响应头和 `debug <call_id>` 展示 token 数、TTFT、TPOT、TPS 及调用耗时。
   - `ext-models-mcp status --metrics`（或 MCP `status` 传入 `include_metrics: true`）实时输出无锁 `AtomicU64` 派单/Swarm 计数、5 档延迟直方图以及 `#[global_allocator]` 堆内存水位，并通过 `usage_history` 汇总历史用量与耗时。
   - `ext-models-mcp stats [-H H] [-m M] [--since 24h|7d|all] [-n N] [--json]` 按执行器和模型汇总调用记录。

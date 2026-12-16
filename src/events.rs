@@ -101,6 +101,7 @@ pub enum AgentEvent {
         change: String,
     },
     Steer {
+        queued_seq: Option<u64>,
         text: String,
         delivery: String,
     },
@@ -174,8 +175,17 @@ impl AgentEvent {
             Self::FileChange { path, change } => {
                 object!("type": "file_change", "path": field(path), "change": field(change))
             }
-            Self::Steer { text, delivery } => {
-                object!("type": "steer", "text": field(text), "delivery": field(delivery))
+            Self::Steer {
+                text,
+                delivery,
+                queued_seq,
+            } => {
+                let mut event =
+                    object!("type": "steer", "text": field(text), "delivery": field(delivery));
+                if let Some(id) = queued_seq {
+                    event["queued_seq"] = (*id).into();
+                }
+                event
             }
             Self::Turn { turn, state } => {
                 object!("type": "turn", "turn": *turn, "state": field(state))
@@ -424,6 +434,7 @@ impl Journal {
         line.push('\n');
         match self.file.write_all(line.as_bytes()) {
             Ok(()) => {
+                self.monitor.record_content(&value);
                 self.since_snapshot += line.len();
                 self.seq += 1;
                 self.last_event_ms = elapsed;

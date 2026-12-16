@@ -99,16 +99,33 @@ pub fn set_openai_or_generic_usage(raw: &mut RawUsage, v: &Value) {
     }
 }
 
-pub fn estimate_tokens(text: &str) -> u64 {
-    let (mut ascii, mut other) = (0u64, 0u64);
-    for c in text.chars() {
-        if c.is_ascii() {
-            ascii += 1;
-        } else {
-            other += 1;
+/// Running estimate without retaining text or rounding each streamed chunk.
+#[derive(Default)]
+pub(crate) struct TokenEstimate {
+    ascii: u64,
+    other: u64,
+}
+
+impl TokenEstimate {
+    pub(crate) fn add(&mut self, text: &str) {
+        for c in text.chars() {
+            if c.is_ascii() {
+                self.ascii += 1;
+            } else {
+                self.other += 1;
+            }
         }
     }
-    ascii.div_ceil(4) + (other * 3).div_ceil(2)
+
+    pub(crate) fn tokens(&self) -> u64 {
+        self.ascii.div_ceil(4) + (self.other * 3).div_ceil(2)
+    }
+}
+
+pub fn estimate_tokens(text: &str) -> u64 {
+    let mut count = TokenEstimate::default();
+    count.add(text);
+    count.tokens()
 }
 
 #[derive(Default, Debug)]

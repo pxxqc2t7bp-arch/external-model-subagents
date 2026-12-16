@@ -100,6 +100,9 @@ echo '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"one","st
     assert_eq!(m["task"]["estimated"], true);
     assert!(m["task"]["tps"].as_f64().unwrap() > 0.);
     assert_eq!(m["current"], json!({}));
+    assert!(m["local_current"]["tps"].as_f64().unwrap() > 0.);
+    assert_eq!(m["local_current"]["estimated"], true);
+    assert_eq!(m["local_current"]["state"], "ended");
 }
 
 #[test]

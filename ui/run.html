@@ -572,7 +572,18 @@ const renderers = {
   },
   steer(run, e) {
     const delivery = {live: '已注入', queued: '已排队', next_turn: '已交给下一轮', interrupt: '已中断并发送', undelivered: '未发送', unconfirmed: '未确认送达'}[e.delivery] || e.delivery;
-    entry(run, e, '用户引导 · ' + delivery, 'route', 'steer').append(el('div', 'guide', e.text));
+    const pending = run.guidance ??= [];
+    const label = '用户引导 · ' + delivery;
+    if (e.delivery !== 'queued') {
+      const index = pending.findIndex(item => e.queued_seq != null ? item.seq === e.queued_seq : item.text === e.text);
+      if (index >= 0) {
+        pending.splice(index, 1)[0].caption.textContent = label;
+        return;
+      }
+    }
+    const body = entry(run, e, label, 'route', 'steer');
+    body.append(el('div', 'guide', e.text));
+    if (e.delivery === 'queued') pending.push({seq: e.seq, text: e.text, caption: body.firstChild});
   },
   turn(run, e) {
     entry(run, e, '第 ' + e.turn + ' 轮' + (e.state === 'started' ? '开始' : '结束'), 'turn', 'turn');

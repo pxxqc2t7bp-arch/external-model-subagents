@@ -270,6 +270,7 @@ impl Client<'_> {
                     for msg in self.pending.drain(..) {
                         self.state.emit(AgentEvent::Steer {
                             text: msg.text,
+                            queued_seq: msg.queued_seq,
                             delivery: "undelivered".into(),
                         });
                     }
@@ -375,6 +376,7 @@ impl Client<'_> {
                 for msg in self.pending.drain(..) {
                     self.state.emit(AgentEvent::Steer {
                         text: msg.text,
+                        queued_seq: msg.queued_seq,
                         delivery: "live".into(),
                     });
                 }
@@ -389,7 +391,7 @@ impl Client<'_> {
         if self.turn_id.is_empty() {
             self.turn_id = id.into();
             if let Some(sink) = &self.state.events {
-                sink.observe(|rec, _| rec.start_turn());
+                sink.observe(|rec, t| rec.start_turn(t));
             }
             self.state.turn_no += 1;
             self.state.emit(AgentEvent::Turn {
@@ -616,6 +618,7 @@ pub(super) fn run(
     for msg in client.pending.drain(..) {
         client.state.emit(AgentEvent::Steer {
             text: msg.text,
+            queued_seq: msg.queued_seq,
             delivery: "unconfirmed".into(),
         });
     }

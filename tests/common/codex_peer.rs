@@ -157,6 +157,7 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
         );
         let runs = registry().matching_group(&args).expect("registered target");
         runs[0].push_steer(SteerMsg {
+            queued_seq: None,
             text: "Adjust the answer.".into(),
             interrupt: false,
         });

@@ -138,6 +138,7 @@ pub(crate) fn steer(args: &Value) -> Result<Value, String> {
     let sink = run.events.as_ref().ok_or("Run has no transcript")?;
     let mut journal = sink.journal();
     let seq = journal.append(&AgentEvent::Steer {
+        queued_seq: None,
         text: text.into(),
         delivery: "queued".into(),
     });
@@ -145,6 +146,7 @@ pub(crate) fn steer(args: &Value) -> Result<Value, String> {
         return Err(format!("Failed to record steer: {err}"));
     }
     queue.pending.push_back(SteerMsg {
+        queued_seq: Some(seq),
         text: text.into(),
         interrupt,
     });

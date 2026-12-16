@@ -1981,7 +1981,9 @@ fn run_turns(
                         settings.effort.as_deref(),
                         settings.service_tier.as_deref(),
                         prep.req.session_id.is_some(),
-                    )
+                    );
+                    rec.seed_prompt(&prep.req.prompt);
+                    true
                 });
             }
         }
@@ -2013,6 +2015,7 @@ fn run_turns(
                 for msg in pending_followup.drain(..) {
                     prep.state.emit(AgentEvent::Steer {
                         text: msg.text,
+                        queued_seq: msg.queued_seq,
                         delivery: delivery.into(),
                     });
                 }
@@ -2042,6 +2045,7 @@ fn run_turns(
                 "",
                 "",
                 &[SteerMsg {
+                    queued_seq: None,
                     text: recovery::CONTINUE.into(),
                     interrupt: false,
                 }],
@@ -2167,6 +2171,7 @@ fn deliver_steer(
             stdin.when_written(move |written| {
                 events.emit(AgentEvent::Steer {
                     text: msg.text,
+                    queued_seq: msg.queued_seq,
                     delivery: if written { "live" } else { "undelivered" }.into(),
                 });
             });

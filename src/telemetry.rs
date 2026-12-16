@@ -1,5 +1,6 @@
 //! Per-journal measurements. Only allowlisted settings, numbers and states leave
 //! the recorder. An agent turn, item or tokenUsage update is NOT a request boundary.
+use crate::usage::{estimate_tokens, TokenEstimate};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -51,6 +52,10 @@ fn field<'a>(v: &'a Value, camel: &str, snake: &str) -> &'a Value {
     v.get(camel).unwrap_or(&v[snake])
 }
 
+fn input(v: &Value) -> Option<u64> {
+    field(v, "inputTokens", "input_tokens").as_u64()
+}
+
 fn output(v: &Value) -> Option<u64> {
     field(v, "outputTokens", "output_tokens").as_u64()
 }
@@ -65,28 +70,97 @@ fn rates(metrics: &mut Value, first: u64, last: u64, count: u64) {
     }
 }
 
+// Visible output within one turn can span many requests and tool waits.
+// Ignore the first chunk's tokens: they arrived before the measured interval.
+#[derive(Default)]
+struct Stream {
+    start: Option<u64>,
+    first: Option<u64>,
+    following: TokenEstimate,
+    last: u64,
+}
+
+impl Stream {
+    fn delta(&mut self, text: &str, t: u64, sample: &mut Value) -> bool {
+        let Some(start) = self.start else {
+            return false;
+        };
+        self.last = t;
+        if let Some(first) = self.first {
+            self.following.add(text);
+            if t <= first {
+                return false;
+            }
+            rates(sample, first, t, self.following.tokens() + 1);
+        } else {
+            self.first = Some(t);
+            sample["ttft_ms"] = t.saturating_sub(start).into();
+            sample["estimated"] = true.into();
+        }
+        sample["t"] = t.into();
+        true
+    }
+}
+
 #[derive(Default)]
 struct Request {
     id: String,
-    start: Option<u64>,
-    first: Option<u64>,
-    last: u64,
+    stream: Stream,
+}
+
+// Thread totals can repeat, and on resume include earlier tasks. Only subtract
+// a baseline read before output. Input and output may be reported independently.
+#[derive(Default)]
+struct Counter {
+    baseline: Option<u64>,
+    prior: Option<u64>,
+    total: Option<u64>,
+}
+
+impl Counter {
+    fn begin(&mut self, first: bool, started: bool, resume: bool) {
+        if first {
+            self.prior = Some(0);
+        } else if started {
+            self.prior = self.total;
+        }
+        self.total = None;
+        self.baseline = (!resume).then_some(0);
+    }
+
+    fn update(&mut self, value: Option<u64>, cumulative: bool) -> bool {
+        let Some(n) = value else { return false };
+        let base = if cumulative { self.baseline } else { Some(0) };
+        let total = self
+            .prior
+            .and_then(|p| p.checked_add(n.checked_sub(base?)?));
+        if self.total == total {
+            return false;
+        }
+        if self.total > total {
+            self.prior = None;
+            self.total = None;
+        } else {
+            self.total = total;
+        }
+        true
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct Recorder {
     view: Value,
     request: Request,
+    local: Stream,
+    last_publish: Option<u64>,
     // Ignore late repeats across several requests without retaining an
     // unbounded list of provider identifiers.
     recent_ids: VecDeque<String>,
     first: Option<u64>,
     last: u64,
-    // A cumulative thread counter includes earlier tasks on resume. Only
-    // subtract a baseline observed BEFORE output, never the first output sample.
-    baseline: Option<u64>,
-    prior_output: Option<u64>,
-    turn_output: Option<u64>,
+    input: Counter,
+    output: Counter,
+    streamed: TokenEstimate,
     turn_started: bool,
     missed_first: bool,
     pending_delta: bool,
@@ -101,39 +175,67 @@ impl Recorder {
     }
 
     pub(crate) fn begin(&mut self, effort: Option<&str>, tier: Option<&str>, resume: bool) -> bool {
-        if !self.active() {
+        let first = !self.active();
+        self.input.begin(first, self.turn_started, resume);
+        self.output.begin(first, self.turn_started, resume);
+        if first {
             self.view = empty();
-            self.prior_output = Some(0);
-        } else if self.turn_started {
-            self.prior_output = self.turn_output;
         }
         self.turn_started = false;
-        self.turn_output = None;
         self.pending_delta = false;
-        self.baseline = (!resume).then_some(0);
         self.view["requested"] = requested(effort, tier);
         self.fallback();
         true
     }
 
+    pub(crate) fn seed_prompt(&mut self, prompt: &str) {
+        if self.view["visible_input"].is_null() {
+            self.view["visible_input"] = estimate_tokens(prompt).into();
+        }
+    }
+
+    pub(crate) fn record_content(&mut self, event: &Value) {
+        if self.active() {
+            count_visible(&mut self.view, event);
+        }
+    }
+
     pub(crate) fn fallback(&mut self) -> bool {
+        self.finish_turn();
         self.view["confirmed"] = json!({});
         self.view["context"] = json!({});
-        self.end_request();
         true
     }
 
     fn end_request(&mut self) -> bool {
-        if self.request.start.take().is_some() {
+        if self.request.stream.start.take().is_some() {
             self.view["current"]["state"] = "interrupted".into();
             return true;
         }
         false
     }
 
-    pub(crate) fn start_turn(&mut self) -> bool {
+    pub(crate) fn start_turn(&mut self, t: u64) -> bool {
         self.turn_started = true;
-        false
+        self.local = Stream {
+            start: Some(t),
+            ..Default::default()
+        };
+        self.last_publish = None;
+        if self.view["local_current"].is_object() {
+            self.view["local_previous"] = self.view["local_current"].take();
+        }
+        self.view["local_current"] = json!({"state":"running","estimated":true});
+        true
+    }
+
+    fn finish_turn(&mut self) -> bool {
+        let changed = self.end_request();
+        if self.local.start.take().is_some() {
+            self.view["local_current"]["state"] = "ended".into();
+            return true;
+        }
+        changed
     }
 
     pub(crate) fn thread(&mut self, result: &Value) -> bool {
@@ -153,7 +255,8 @@ impl Recorder {
         }
         self.view["confirmed"] = confirmed;
         if let Some(usage) = result.get("tokenUsage") {
-            self.baseline = output(&usage["total"]);
+            self.input.baseline = input(&usage["total"]);
+            self.output.baseline = output(&usage["total"]);
             self.context(usage);
         }
         true
@@ -191,8 +294,7 @@ impl Recorder {
             return false;
         }
         self.context(usage);
-        let count = output(&usage["total"]).and_then(|n| n.checked_sub(self.baseline?));
-        self.count(count);
+        self.count(&usage["total"], true);
         // Only explicit per-request timings qualify. A normal "last" usage
         // sample can be repeated and does not identify a model request.
         let source = if params["metrics"].is_object() {
@@ -206,18 +308,15 @@ impl Recorder {
         true
     }
 
-    fn count(&mut self, count: Option<u64>) {
-        let total = self.prior_output.and_then(|n| n.checked_add(count?));
-        if matches!((self.turn_output, total), (Some(old), Some(new)) if new < old) {
-            // A counter reset invalidates the baseline for this task.
-            self.prior_output = None;
-            self.turn_output = None;
+    fn count(&mut self, usage: &Value, cumulative: bool) {
+        if self.input.update(input(usage), cumulative) {
+            self.view["usage"]["input_tokens"] = self.input.total.into();
+        }
+        if !self.output.update(output(usage), cumulative) {
             return;
         }
-        if total == self.turn_output {
-            return;
-        }
-        self.turn_output = total;
+        let total = self.output.total;
+        self.view["usage"]["output_tokens"] = total.into();
         if let (true, Some(first), Some(n)) = (self.pending_delta, self.first, total) {
             self.pending_delta = false;
             let task = &mut self.view["task"];
@@ -227,10 +326,12 @@ impl Recorder {
     }
 
     fn delta(&mut self, params: &Value, t: u64) -> bool {
-        if params["delta"].as_str().is_none_or(str::is_empty) {
+        let Some(text) = params["delta"].as_str().filter(|s| !s.is_empty()) else {
             return false;
-        }
+        };
         self.last = t;
+        self.streamed.add(text);
+        self.view["streamed"] = self.streamed.tokens().into();
         let mut changed = false;
         // Once more output arrives the previous count no longer covers the
         // measured interval. Wait for a fresh count, including after resume.
@@ -244,19 +345,24 @@ impl Recorder {
             self.view["task"] = json!({"ttft_ms":t, "estimated":true, "t":t});
             changed = true;
         }
-        if let Some(start) = self
-            .request
-            .start
-            .filter(|_| request_id(params) == Some(&self.request.id))
+        let first_rate = self.view["local_current"]["tps"].is_null();
+        let mut updated = self.local.delta(text, t, &mut self.view["local_current"]);
+        changed |= first_rate && self.view["local_current"]["tps"].is_number();
+        if request_id(params) == Some(&self.request.id) {
+            changed |= self.request.stream.first.is_none() && self.request.stream.start.is_some();
+            updated |= self
+                .request
+                .stream
+                .delta(text, t, &mut self.view["current"]);
+        }
+        // Keep the in-memory estimate fresh, but avoid one journal line per token.
+        if updated
+            && self
+                .last_publish
+                .is_none_or(|last| t.saturating_sub(last) >= 500)
         {
-            self.request.last = t;
-            if self.request.first.is_none() {
-                self.request.first = Some(t);
-                self.view["current"]["ttft_ms"] = (t - start).into();
-                self.view["current"]["estimated"] = true.into();
-                self.view["current"]["t"] = t.into();
-                changed = true;
-            }
+            self.last_publish = Some(t);
+            changed = true;
         }
         changed
     }
@@ -281,10 +387,10 @@ impl Recorder {
             return false;
         }
         if id != self.request.id {
-            if !start && (direct == json!({}) || self.request.start.is_some()) {
+            if !start && (direct == json!({}) || self.request.stream.start.is_some()) {
                 return false;
             }
-            if self.request.start.is_some() {
+            if self.request.stream.start.is_some() {
                 self.view["current"]["state"] = "interrupted".into();
             }
             self.view["previous"] = self.view["current"].take();
@@ -297,32 +403,35 @@ impl Recorder {
             }
             self.request = Request {
                 id: id.into(),
-                start: Some(t),
-                ..Default::default()
+                stream: Stream {
+                    start: Some(t),
+                    ..Default::default()
+                },
             };
             self.view["current"] = json!({"state":"running","t":t});
             if start {
                 return true;
             }
         }
-        if start || self.request.start.take().is_none() {
+        if start || self.request.stream.start.take().is_none() {
             return false;
         }
         let metrics = &mut self.view["current"];
-        if direct["ttft_ms"].is_number() {
-            *metrics = json!({});
+        // Replace local rates as a pair so two different intervals cannot mix.
+        let count = output(&p["usage"]).or_else(|| output(p));
+        let reported_rate = direct["tpot_ms"].is_number() || direct["tps"].is_number();
+        if reported_rate || count.is_some() {
+            let fields = metrics.as_object_mut().unwrap();
+            fields.remove("tps");
+            fields.remove("tpot_ms");
         }
-        // Do not mix a provider rate with a different estimated interval.
-        if direct["tpot_ms"].is_null() && direct["tps"].is_null() {
-            if let (Some(first), Some(n)) = (
-                self.request.first,
-                output(&p["usage"]).or_else(|| output(p)),
-            ) {
-                rates(metrics, first, self.request.last, n);
-                if metrics["tps"].is_number() {
-                    metrics["estimated"] = true.into();
-                }
+        if !reported_rate {
+            if let (Some(first), Some(n)) = (self.request.stream.first, count) {
+                rates(metrics, first, self.request.stream.last, n);
             }
+        }
+        if direct["ttft_ms"].is_number() && metrics["tps"].is_null() {
+            metrics.as_object_mut().unwrap().remove("estimated");
         }
         metrics
             .as_object_mut()
@@ -344,7 +453,7 @@ impl Recorder {
             }
             "modelRequest/started" => self.model_request(p, true, t),
             "modelRequest/completed" => self.model_request(p, false, t),
-            "turn/completed" => self.end_request(),
+            "turn/completed" => self.finish_turn(),
             _ => false,
         }
     }
@@ -369,7 +478,15 @@ impl Recorder {
                 }
                 self.thread(&settings)
             }
-            "turn.started" => self.start_turn(),
+            "turn.started" => {
+                // A single CLI process may complete several turns. Its usage is
+                // per turn, unlike app-server thread totals.
+                if self.turn_started && self.local.start.is_none() {
+                    self.input.begin(false, true, false);
+                    self.output.begin(false, true, false);
+                }
+                self.start_turn(t)
+            }
             "item.completed" if v["item"]["type"] == "agent_message" => {
                 self.missed_first |= self.first.is_none()
                     && v["item"]["text"].as_str().is_some_and(|s| !s.is_empty());
@@ -379,13 +496,14 @@ impl Recorder {
             "model_request.started" => self.model_request(v, true, t),
             "model_request.completed" => self.model_request(v, false, t),
             "thread.token_usage.updated" => self.usage(v, t),
-            "turn.failed" => self.end_request(),
+            "turn.failed" => self.finish_turn(),
             "turn.completed" => {
                 let usage = &v["usage"];
-                self.count(output(usage));
+                self.count(usage, false);
                 // Turn-level input is cumulative over tool calls, not context.
                 self.context(usage);
-                self.end_request()
+                self.finish_turn()
+                    || self.view["usage"].is_object()
                     || self.first.is_some()
                     || self.view["context"].is_object() && self.view["context"] != json!({})
             }
@@ -421,7 +539,23 @@ fn project(v: &Value) -> Value {
             view["context"][key] = n.into();
         }
     }
-    for name in ["current", "previous", "task"] {
+    for key in ["visible_input", "visible_output", "streamed"] {
+        if let Some(n) = v[key].as_u64() {
+            view[key] = n.into();
+        }
+    }
+    for key in ["input_tokens", "output_tokens"] {
+        if let Some(n) = v["usage"][key].as_u64() {
+            view["usage"][key] = n.into();
+        }
+    }
+    for name in [
+        "current",
+        "previous",
+        "task",
+        "local_current",
+        "local_previous",
+    ] {
         for key in ["ttft_ms", "tpot_ms", "tps", "t"] {
             let n = &v[name][key];
             if n.as_f64().is_some_and(|n| n >= 0.) {
@@ -516,6 +650,30 @@ const WINDOW: u64 = 64 * 1024;
 const CACHE_SIZE: usize = 64;
 static CACHE: Mutex<VecDeque<History>> = Mutex::new(VecDeque::new());
 
+// Only count public transcript content. Queued and failed instructions never
+// enter this estimate. Journal checkpoints carry the running count across gaps.
+fn count_visible(view: &mut Value, event: &Value) {
+    let tokens = |key: &str| event[key].as_str().map_or(0, estimate_tokens);
+    let (key, added) = match event["type"].as_str() {
+        Some("started") => ("visible_input", tokens("task")),
+        Some("message" | "thinking") => ("visible_output", tokens("text")),
+        Some("tool_call") => ("visible_output", tokens("title") + tokens("detail")),
+        Some("tool_result") => ("visible_input", tokens("summary")),
+        Some("steer")
+            if matches!(
+                event["delivery"].as_str(),
+                Some("live" | "delivered" | "next_turn" | "interrupt")
+            ) =>
+        {
+            ("visible_input", tokens("text"))
+        }
+        _ => return,
+    };
+    if added > 0 {
+        view[key] = view[key].as_u64().unwrap_or(0).saturating_add(added).into();
+    }
+}
+
 struct History {
     id: String,
     file_id: (u64, u64),
@@ -527,12 +685,34 @@ struct History {
 
 impl History {
     fn apply(&mut self, event: &Value) {
+        count_visible(&mut self.view, event);
         match event["type"].as_str() {
             Some("monitor") if event["monitor"].is_object() => {
-                self.view = project(&event["monitor"]);
+                let mut next = project(&event["monitor"]);
+                for key in ["visible_input", "visible_output"] {
+                    if next[key].is_null() && self.view[key].is_number() {
+                        next[key] = self.view[key].take();
+                    }
+                }
+                self.view = next;
                 self.native = true;
             }
-            Some("status") if event["metrics"]["timing"].is_object() => {
+            Some("status") if event["metrics"].is_object() => {
+                let usage = &event["metrics"]["usage"];
+                // Prefer task-scoped counter differences. The final ledger also
+                // covers older journals and adapters without streaming usage.
+                for (key, visible) in [
+                    ("input_tokens", "visible_input"),
+                    ("output_tokens", "visible_output"),
+                ] {
+                    if let Some(n) = usage[key].as_u64().filter(|n| *n > 0) {
+                        if usage["estimated"] == false && self.view["usage"][key].is_null() {
+                            self.view["usage"][key] = n.into();
+                        } else if usage["estimated"] == true && self.view[visible].is_null() {
+                            self.view[visible] = n.into();
+                        }
+                    }
+                }
                 let timing = &event["metrics"]["timing"];
                 let task = &mut self.view["task"];
                 // The main branch also reports total-duration throughput for single
@@ -543,7 +723,7 @@ impl History {
                 }
                 if task["tps"].is_null()
                     && timing["tpot_ms"].is_number()
-                    && event["metrics"]["usage"]["estimated"] == false
+                    && timing["tps"].is_number()
                 {
                     task["tpot_ms"] = timing["tpot_ms"].clone();
                     task["tps"] = timing["tps"].clone();
@@ -668,10 +848,38 @@ fn load(id: &str) -> Option<Value> {
 
 pub(crate) fn enrich(id: &str, run: &mut Value) {
     let mut data = load(id).unwrap_or_else(empty);
+    let input = data["visible_input"]
+        .as_u64()
+        .unwrap_or_else(|| run["task"].as_str().map_or(0, estimate_tokens));
+    // Completed text repeats the deltas. Never add both representations.
+    let output = data["visible_output"]
+        .as_u64()
+        .unwrap_or(0)
+        .max(data["streamed"].as_u64().unwrap_or(0));
+    let mut usage = data["usage"].take();
     if run["harness"] != "codex" {
         let task = data["task"].take();
         data = empty();
         data["task"] = task;
+    }
+    for key in ["visible_input", "visible_output", "streamed", "usage"] {
+        data.as_object_mut().unwrap().remove(key);
+    }
+    let estimate = input.saturating_add(output);
+    if data["context"]["used"].is_null() && estimate > 0 {
+        data["context"]["estimated_tokens"] = estimate.into();
+    }
+    for (key, flag, n) in [
+        ("input_tokens", "input_estimated", input),
+        ("output_tokens", "output_estimated", output),
+    ] {
+        if usage[key].is_null() && n > 0 {
+            usage[key] = n.into();
+            usage[flag] = true.into();
+        }
+    }
+    if usage.is_object() {
+        data["usage"] = usage;
     }
     run["monitor"] = data;
     if let Some(model) = run.get("model").filter(|v| v.is_string()).cloned() {

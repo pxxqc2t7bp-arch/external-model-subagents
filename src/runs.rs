@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 /// A queued instruction for a run.
 #[derive(Clone)]
 pub struct SteerMsg {
+    /// Journal cursor of the queued instruction, if it came from the user.
+    pub queued_seq: Option<u64>,
     /// User-supplied instruction.
     pub text: String,
     /// Whether delivery should interrupt the current turn.
@@ -165,6 +167,7 @@ impl RunHandle {
                 if let Some(events) = &self.events {
                     events.emit(AgentEvent::Steer {
                         text: pending.text,
+                        queued_seq: pending.queued_seq,
                         delivery: "undelivered".into(),
                     });
                 }

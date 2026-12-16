@@ -469,6 +469,14 @@ echo '{"result":"ZCode finished"}'"#,
         .unwrap()
         .contains("ZCode finished"));
     assert_eq!(events[0]["steering"], "live");
+    for receipt in events.iter().filter(|e| e["delivery"] == "live") {
+        let original = events
+            .iter()
+            .find(|e| e["seq"] == receipt["queued_seq"])
+            .unwrap();
+        assert_eq!(original["delivery"], "queued");
+        assert_eq!(original["text"], receipt["text"]);
+    }
     assert_eq!(
         events
             .iter()
