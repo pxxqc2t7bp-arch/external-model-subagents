@@ -253,3 +253,26 @@ fn explicit_opt_out_never_resumes_on_idle() {
         .unwrap()
         .contains("status=idle_timeout"));
 }
+
+#[test]
+fn monitor_links_explicit_resumes_without_exposing_temporary_sessions() {
+    let fixture = || {
+        Fixture::new(
+            r#"
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
+echo '{"type":"turn.completed"}'"#,
+        )
+    };
+    let first = fixture();
+    assert!(first.run(&[]).status.success());
+    let events = first.events();
+    assert!(events[0]["resume_key"].is_null());
+    let key = &events.last().unwrap()["session_key"];
+    assert_eq!(key.as_str().unwrap().len(), 16);
+    let next = fixture();
+    assert!(next.run(&["--session", "saved-thread"]).status.success());
+    assert_eq!(&next.events()[0]["resume_key"], key);
+    let temporary = fixture();
+    assert!(temporary.run(&["--ephemeral"]).status.success());
+    assert!(temporary.events().last().unwrap()["session_key"].is_null());
+}

@@ -1283,8 +1283,29 @@ impl DispatchEnv {
             } else {
                 Steering::NextTurn
             };
+            let resolved_sid = session_req.and_then(|s| {
+                if s.eq_ignore_ascii_case("last") {
+                    session_table()
+                        .read()
+                        .ok()
+                        .and_then(|m| m.get(&(route.harness.clone(), self.cwd.clone())).cloned())
+                        .or_else(|| Some("last".into()))
+                } else {
+                    Some(s)
+                }
+            });
+
             let events = match crate::task_info::create_journal(&call_id, self.secrets.clone()) {
-                Ok(journal) => EventSink::new(journal),
+                Ok(mut journal) => {
+                    if let Some(sid) = resolved_sid.as_deref() {
+                        journal.session_key = Some(if sid == "last" {
+                            "last".into()
+                        } else {
+                            crate::events::session_key(sid)
+                        });
+                    }
+                    EventSink::new(journal)
+                }
                 Err(err) => {
                     let msg = format!("failed to create journal: {err}");
                     return TargetRunResult::error(call_id, msg);
@@ -1434,18 +1455,6 @@ impl DispatchEnv {
                     };
                 }
             };
-
-            let resolved_sid = session_req.and_then(|s| {
-                if s.eq_ignore_ascii_case("last") {
-                    session_table()
-                        .read()
-                        .ok()
-                        .and_then(|m| m.get(&(route.harness.clone(), self.cwd.clone())).cloned())
-                        .or_else(|| Some("last".into()))
-                } else {
-                    Some(s)
-                }
-            });
 
             let mut req = RunRequest {
                 call_id: call_id.clone(),
@@ -1920,7 +1929,17 @@ impl DispatchEnv {
                 }
             }
             let (timing, usage) = result.metrics.to_meta_json();
-            sink.journal().metrics = Some(object!("timing":timing,"usage":usage));
+            {
+                // Cancellation deliberately skips recovery::publish. Keep the
+                // display link without giving a cancelled run a resume action.
+                let mut journal = sink.journal();
+                journal.metrics = Some(object!("timing":timing,"usage":usage));
+                journal.session_key = state
+                    .session_id
+                    .as_deref()
+                    .filter(|sid| keep_session && native_session(&handle.harness, sid).is_some())
+                    .map(crate::events::session_key);
+            }
             handle.update_status(
                 status,
                 Some(AgentEvent::Status {

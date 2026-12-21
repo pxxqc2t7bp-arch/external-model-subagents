@@ -1,4 +1,4 @@
-# External Model Subagents v3.1 — Architecture Guide
+# External Model Subagents v3.2 — Architecture Guide
 
 ## Design Philosophy
 `ext-models-mcp` is a single pure-`std` Rust binary (`≤ 5 MiB` stripped release, `~2 MB` idle RSS, `0.0%` idle CPU) acting as a Master–Worker MCP Hub for external AI coding CLIs and declarative HTTP model endpoints.

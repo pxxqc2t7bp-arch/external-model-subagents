@@ -379,12 +379,20 @@ fn list_runs() -> io::Result<Value> {
         }
     }
     for (_, id, path) in recent {
-        if runs.contains_key(&id) {
-            continue;
-        }
         if let Some(run) = events::read_disk_summary(&path) {
-            let status = disk_status(&id, run.status.as_deref());
-            runs.insert(id,object!("call_id":run.call_id,"group_id":run.group_id,"label":run.label,"task":run.task,"harness":run.harness,"model":run.model,"mode":run.mode,"transport":run.transport,"steering":run.steering,"live_interrupt":false,"status":status,"controllable":false,"seq":run.seq,"updated_ms":run.updated_ms,"duration_ms":run.duration_ms));
+            let row = runs.entry(id.clone()).or_insert_with(|| {
+                let status = disk_status(&id, run.status.as_deref());
+                object!("call_id":run.call_id,"group_id":run.group_id,"label":run.label,"task":run.task,"harness":run.harness,"model":run.model,"mode":run.mode,"transport":run.transport,"steering":run.steering,"live_interrupt":false,"status":status,"controllable":false,"seq":run.seq,"updated_ms":run.updated_ms,"duration_ms":run.duration_ms)
+            });
+            if let Some(key) = run.resume_key {
+                row["resume_key"] = key.into();
+            }
+            if let Some(key) = run
+                .session_key
+                .or_else(|| run.session_id.as_deref().map(events::session_key))
+            {
+                row["session_key"] = key.into();
+            }
         }
     }
     for (id, run) in &mut runs {

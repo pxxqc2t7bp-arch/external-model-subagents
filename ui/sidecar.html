@@ -945,6 +945,11 @@
   .patch-preview .add { color: var(--ok); }
   .patch-preview .delete { color: var(--err); }
   .patch-preview .hunk { color: var(--accent); }
+  #history summary {color:var(--accent);overflow-wrap:anywhere;font-size:12px}
+  #history-list button {display:grid;grid-template-columns:auto 1fr auto;gap:8px;width:100%;text-align:left;padding:6px;font-size:12px;border-radius:5px;overflow-wrap:anywhere}
+  #history-list button:hover {background:var(--bg-hover)}
+  #history-list [aria-current=true] {background:var(--accent-bg);color:var(--accent)}
+  #history-list time {font-variant-numeric:tabular-nums}
 </style>
 </head>
 <body>
@@ -1009,7 +1014,7 @@
         </div>
         <div class="overview-right">
           <span class="status-badge" id="status-badge"><span class="dot" id="status-dot"></span><span id="status-text"></span></span>
-          <span class="elapsed">E2E <span id="elapsed">--:--</span></span>
+          <span class="elapsed"><span id="elapsed-label">E2E</span> <span id="elapsed">--:--</span></span>
           <button class="btn-danger-outline" id="cancel-btn" title="取消当前子代理" hidden><span data-icon="stop"></span>取消</button>
         </div>
       </div>
@@ -1017,6 +1022,7 @@
         <div class="overview-meta"><span id="meta-harness"></span><span id="meta-mode"></span></div>
         <table><thead id="config-head"></thead><tbody id="config-body"></tbody></table>
       </div>
+      <details id="history" hidden><summary id="history-title"></summary><div id="history-list"></div></details>
       <details id="description"><summary id="desc-label"></summary><div id="desc-body"></div></details>
       <div id="context"></div>
       <div id="tokens" class="token-usage"></div>
@@ -1133,7 +1139,7 @@ const tr = (zh, en) => document.documentElement.lang === 'en' ? en : zh;
 const STATUS_LABEL = {}, STEER_LABEL = {};
 const MAX_CACHED_VIEWS = 12;
 const state = {
-  summaries: [], views: new Map(), selectedId: null, filter:'all',
+  summaries: [], cards: [], chains:new Map(), views: new Map(), selectedId: null, filter:'all',
   autoFollow:false, pollCtrl:null, listTimer:null, initialized:false,
   arrivals:new Set(), drafts:new Map(), wide:false, detail:false, revision:0
 };
@@ -1769,7 +1775,10 @@ function renderEvent(view, ev) {
     }
     case 'started': {
       const info = [ev.harness, ev.model, ev.mode, ev.transport].filter(Boolean).join(' · ');
-      addEntry(view, ev, () => tr('启动', 'Started'), 'start', 'compact').append(el('code', '', info));
+      const prior=earlierRuns(view.summary).at(-1);
+      const label=()=>!prior?tr('启动','Started'):modelOf(prior)===modelOf(view.summary)?
+        tr('继续原会话','Resume session'):tr('切换模型','Switch model')+' · '+modelOf(prior)+' → '+modelOf(view.summary);
+      addEntry(view, ev, label, 'start', 'compact').append(el('code', '', info));
       break;
     }
     case 'transport': {
@@ -1980,7 +1989,7 @@ function context(run) {
   return result;
 }
 function tokenUsage(run) {
-  const {input_tokens:input,output_tokens:output,input_estimated:estIn,output_estimated:estOut}=run.monitor?.usage||{};
+  const {input_tokens:input,output_tokens:output,input_estimated:estIn,output_estimated:estOut}=taskUsage(run);
   const total=Number.isFinite(input)&&Number.isFinite(output)?input+output:null;
   const field=(label,value,approx)=>{
     const part=el('span','',label+' ');
@@ -1989,7 +1998,7 @@ function tokenUsage(run) {
     if(approx) part.title=tr('含本地可见内容估算','Includes a local estimate from visible content');
     return part;
   };
-  return [el('span','',tr('任务 Token','Task tokens')),
+  return [el('span','',earlierRuns(run).length?tr('累计 Token','Total tokens'):tr('任务 Token','Task tokens')),
     field(tr('输入','Input'),input,estIn),field(tr('输出','Output'),output,estOut),
     field(tr('合计','Total'),total,estIn||estOut)];
 }
@@ -2042,14 +2051,14 @@ function metrics(run,whole=false) {
 }
 function showMetrics(run) {
   const m=run.monitor||{};
-  const key=JSON.stringify([document.documentElement.lang,run.status,m]);
+  const key=JSON.stringify([document.documentElement.lang,run.status,m,taskUsage(run),earlierRuns(run).length]);
   if(state.metricsKey===key)return;
   state.metricsKey=key;
   $('runtime').replaceChildren(...runtime(run));
   $('context').replaceChildren(...context(run));
   $('tokens').replaceChildren(...tokenUsage(run));
   $('requests').replaceChildren(metrics(run));
-  $('stats-label').textContent=tr('任务级统计','Task metrics')+(m.task?.estimated?' · '+estimated():'');
+  $('stats-label').textContent=(earlierRuns(run).length?tr('本次执行统计','Current run metrics'):tr('任务级统计','Task metrics'))+(m.task?.estimated?' · '+estimated():'');
   $('task-metrics').replaceChildren(metrics(run,true),el('small','',tr('任务耗时包含工具等待。','Task timing includes tool waits.')));
   const head=el('tr');
   for(const title of [tr('配置项','Setting'),tr('派发请求','Requested'),tr('线程回报','Thread report')])head.append(el('th','',title));
@@ -2131,30 +2140,105 @@ $('rename-form').onsubmit=async event=>{
     renderHeaderAndFooter();
   }
 };
+// Keep journals, event cursors and controls keyed by call_id. Only an explicit
+// resume can extend a card, and a live sibling must never disappear.
+const modelOf = r => r.monitor?.confirmed?.model || r.model || r.harness;
+function sessionCards(list) {
+  const tails=new Map(), chains=new Map();
+  for(const r of [...list].sort((a,b)=>a.started_ms-b.started_ms)){
+    const key=r.session_key || r.resume_key;
+    const scope=JSON.stringify([r.harness,key]);
+    const previous=tails.get(scope);
+    const linked=previous && r.resume_key &&
+      (r.resume_key===key || r.resume_key==='last') &&
+      previous.status!=='running' &&
+      previous.started_ms+(previous.duration_ms||0)<=r.started_ms;
+    const chain=linked?chains.get(previous.call_id):[];
+    chain.push(r);
+    chains.set(r.call_id,chain);
+    if(key && key!=='last')tails.set(scope,r);
+  }
+  state.chains=chains;
+  return list.filter(r=>chains.get(r.call_id).at(-1)===r);
+}
+function historyFor(run) {
+  return state.chains.get(run.call_id)||[run];
+}
+function earlierRuns(run) {
+  const chain=historyFor(run);
+  return chain.at(-1)===run?chain.slice(0,-1):[];
+}
+function taskUsage(run) {
+  const prior=earlierRuns(run);
+  if(!prior.length)return run.monitor?.usage||{};
+  const totals={};
+  for(const side of ['input','output']){
+    const key=side+'_tokens', flag=side+'_estimated';
+    for(const part of [...prior,run]){
+      const usage=part.monitor?.usage;
+      if(!Number.isFinite(usage?.[key])){delete totals[key];break}
+      totals[key]=(totals[key]||0)+usage[key];
+      if(usage[flag])totals[flag]=true;
+    }
+  }
+  return totals;
+}
+function totalTime(run,ms) {
+  for(const part of earlierRuns(run)){
+    if(ms==null||!Number.isFinite(part.duration_ms))return null;
+    ms+=part.duration_ms;
+  }
+  return ms;
+}
+function showHistory(run) {
+  const chain=historyFor(run), box=$('history');
+  box.hidden=chain.length<2;
+  const combined=chain.length>1 && chain.at(-1)===run;
+  $('elapsed-label').textContent=combined?tr('累计执行','Total'):'E2E';
+  if(box.hidden)return;
+  const key=JSON.stringify([document.documentElement.lang,run.call_id,
+    chain.map(r=>[r.call_id,r.started_ms,modelOf(r),r.status,r.duration_ms])]);
+  if(key===state.historyKey)return;
+  state.historyKey=key;
+  $('history-title').textContent=tr('执行历史','Run history')+' · '+chain.length+' · '+
+    modelOf(chain.at(-2))+' → '+modelOf(chain.at(-1));
+  $('history-list').replaceChildren(...chain.map((r,i)=>{
+    const button=el('button');
+    const time=new Date(r.started_ms).toLocaleTimeString(document.documentElement.lang,{hour12:false});
+    const label=!i?tr('开始','Start'):modelOf(chain[i-1])===modelOf(r)?
+      tr('继续','Resume'):tr('切换模型','Switch model');
+    button.append(el('time','',time),el('span','',label+' · '+modelOf(r)),
+      el('span','',(STATUS_LABEL[r.status]||r.status)+(r.duration_ms!=null?' '+fmtClock(r.duration_ms):'')));
+    button.setAttribute('aria-current',String(r===run));
+    button.title=taskName(r)+' · '+r.call_id;
+    button.onclick=()=>selectRun(r.call_id);
+    return button;
+  }));
+}
 function elapsed(run) {
   if(Number.isFinite(run.duration_ms)) return run.duration_ms;
   if(run.status==='running'&&run.started_ms>0)return Math.max(0,Date.now()-run.started_ms);
   return null;
 }
 function displayElapsed(run) {
-  const ms=elapsed(run);
+  const ms=totalTime(run,elapsed(run));
   return ms==null?'—':fmtClock(ms);
 }
 
 function renderRunList() {
   const listEl=$('run-list');
-  const active=state.summaries.filter(r=>r.status==='running').length;
+  const active=state.cards.filter(r=>r.status==='running').length;
   $('running-badge').textContent=active+tr(' 活跃',' active');
   $('running-badge').classList.toggle('live',active>0);
-  $('filter-all').textContent=tr('全部 ','All ')+state.summaries.length;
+  $('filter-all').textContent=tr('全部 ','All ')+state.cards.length;
   $('filter-running').textContent=tr('运行中 ','Running ')+active;
   $('new-runs').hidden=!state.arrivals.size;
   $('new-runs').textContent=state.arrivals.size+tr(' 个新任务 · 查看',' new · View');
-  const visible=state.summaries.filter(r=>state.filter==='all'||r.status==='running');
+  const visible=state.cards.filter(r=>state.filter==='all'||r.status==='running');
   const wide=state.wide&&!state.detail;
   // Preserve focus and click targets when a poll only advances the clock.
   const key=JSON.stringify([document.documentElement.lang,wide,state.filter,state.selectedId,
-    visible.map(r=>[r.call_id,r.group_id,taskName(r),r.status,r.model,r.harness,r.duration_ms,
+    visible.map(r=>[r.call_id,r.group_id,taskName(r),r.status,r.model,r.harness,r.duration_ms,historyFor(r).map(p=>[p.call_id,p.duration_ms]),
       wide?r.monitor:r.monitor?.confirmed])]);
   if(state.listKey===key)return;
   state.listKey=key;
@@ -2177,7 +2261,7 @@ function renderRunList() {
       const btn=el('button','run-item');
       btn.dataset.id=run.call_id;
       btn.setAttribute('role','option');
-      btn.setAttribute('aria-selected',String(run.call_id===state.selectedId));
+      btn.setAttribute('aria-selected',String(historyFor(run).some(r=>r.call_id===state.selectedId)));
       const main=el('span','run-main'),top=el('span','run-item-top'),dot=el('span','dot');
       dot.dataset.s=run.status;
       const status=el('span','',STATUS_LABEL[run.status]||run.status);
@@ -2220,7 +2304,7 @@ function renderGroupTabs(summary) {
   const tabsEl = $('group-tabs');
   if (!summary) { tabsEl.hidden = true; return; }
   const gid = summary.group_id || summary.call_id;
-  const peers = state.summaries.filter(r => (r.group_id || r.call_id) === gid);
+  const peers = state.cards.filter(r => (r.group_id || r.call_id) === gid);
   if (peers.length <= 1) { tabsEl.hidden = true; return; }
   tabsEl.hidden = false;
   tabsEl.replaceChildren();
@@ -2261,6 +2345,7 @@ function renderHeaderAndFooter() {
   $('rename').disabled=!s.run_key||!!view.renaming;
   $('save-name').disabled=!!view.renaming;
   showDescription(view);
+  showHistory(s);
   showMetrics(s);
   if ($('task-title').textContent !== title) $('task-title').textContent = title;
   $('task-title').title = title;
@@ -2279,8 +2364,8 @@ function renderHeaderAndFooter() {
   $('status-badge').dataset.s = s.status;
   $('status-dot').dataset.s = s.status;
   $('status-text').textContent = view.cancelRequested && running ? tr('正在终止','Stopping') : (STATUS_LABEL[s.status] || s.status);
-  $('elapsed').textContent = running ? fmtClock(runElapsed(view)) :
-    view.durationMs!=null ? fmtClock(view.durationMs) : displayElapsed(s);
+  const duration=totalTime(s,running?runElapsed(view):view.durationMs??elapsed(s));
+  $('elapsed').textContent = duration==null?'—':fmtClock(duration);
 
   const canControl = running && !!s.controllable;
   $('cancel-btn').hidden = !canControl;
@@ -2314,7 +2399,7 @@ function renderHeaderAndFooter() {
     $('composer').hidden = true;
     $('terminal-bar').hidden = false;
     showSession(view.session);
-    $('continue-session').hidden = !view.session?.canContinue || !['timeout', 'failed'].includes(s.status);
+    $('continue-session').hidden = historyFor(s).at(-1)!==s || !view.session?.canContinue || !['timeout', 'failed'].includes(s.status);
     $('continue-session').disabled = !!view.resuming;
     $('copy-reply-btn').disabled = !view.lastMessage;
     $('terminal-note').textContent = s.status === 'interrupted' ? tr('所属进程已退出','Process exited') : (STATUS_LABEL[s.status] || s.status);
@@ -2328,6 +2413,7 @@ function selectRun(callId) {
   editName(false);
   $('confirm-bar').hidden=true;
   $('interrupt-chk').checked=false;
+  if(!state.chains.get(callId)?.some(r=>r.call_id===state.selectedId))$('history').open=false;
   $('description').open=false;
   $('config-detail').hidden=true;
   $('config').setAttribute('aria-expanded','false');
@@ -2391,6 +2477,8 @@ async function fetchRuns() {
     const data=await res.json();
     if(revision!==state.revision||!Array.isArray(data.runs))return;
     const list=data.runs;
+    const wasLatest=state.cards.some(r=>r.call_id===state.selectedId);
+    state.cards=sessionCards(list);
     const old=new Map(state.summaries.map(r=>[r.call_id,r]));
     const ids=new Map(list.map(r=>[r.call_id,r]));
     for(const [id,v] of state.views) {
@@ -2413,7 +2501,7 @@ async function fetchRuns() {
     let newest=null;
     for (const run of list) {
       const id=run.call_id, previous=old.get(id);
-      if(state.initialized&&run.status==='running'&&(!previous||(previous.run_key&&run.run_key&&previous.run_key!==run.run_key))) {
+      if(state.initialized&&!run.resume_key&&run.status==='running'&&(!previous||(previous.run_key&&run.run_key&&previous.run_key!==run.run_key))) {
         newest??=id;
         state.arrivals.add(id);
       }
@@ -2430,8 +2518,16 @@ async function fetchRuns() {
     const busy=current&&(current.draft||current.sending||!current.follow||current.renaming)||
       [$('draft'),$('new-name')].includes(document.activeElement)||!$('rename-form').hidden||
       !$('confirm-bar').hidden||!$('modal-backdrop').hidden;
-    if(newest&&state.autoFollow&&!busy) selectRun(newest);
-    else if(initial&&list.length) selectRun(list[0].call_id);
+    const next=wasLatest&&state.chains.get(state.selectedId)?.at(-1);
+    if(next&&next.call_id!==state.selectedId) {
+      if(current?.draft&&!current.sending&&!state.views.has(next.call_id)&&!state.drafts.has(next.call_id)){
+        state.drafts.set(next.call_id,{key:next.run_key,text:current.draft});
+        current.draft='';
+      }
+      selectRun(next.call_id);
+    }
+    else if(newest&&state.autoFollow&&!busy) selectRun(newest);
+    else if(initial&&state.cards.length) selectRun(state.cards[0].call_id);
     else {
       renderRunList();
       renderHeaderAndFooter();
@@ -2468,7 +2564,8 @@ setInterval(() => {
     }
   }
   if (view && view.summary?.status === 'running' && !view.done) {
-    $('elapsed').textContent = fmtClock(runElapsed(view));
+    const ms=totalTime(view.summary,runElapsed(view));
+    $('elapsed').textContent = ms==null?'—':fmtClock(ms);
   }
 }, 1000);
 

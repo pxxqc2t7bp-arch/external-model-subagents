@@ -235,7 +235,17 @@ pub(crate) fn journal_path(id: &str) -> io::Result<PathBuf> {
     Ok(artifact_dir()?.join(format!("{id}.events.jsonl")))
 }
 
+// Stable presentation key only. Never use it to resume or control a worker.
+pub(crate) fn session_key(id: &str) -> String {
+    let key = id.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    });
+    format!("{key:016x}")
+}
+
 pub struct DiskRunSummary {
+    pub(crate) resume_key: Option<String>,
+    pub(crate) session_key: Option<String>,
     pub call_id: String,
     pub group_id: String,
     pub label: String,
@@ -270,6 +280,8 @@ pub fn read_disk_summary(path: &Path) -> Option<DiskRunSummary> {
     }
     let field = |key: &str| first[key].as_str().unwrap_or_default().to_owned();
     let mut summary = DiskRunSummary {
+        resume_key: first["resume_key"].as_str().map(str::to_owned),
+        session_key: None,
         call_id: call_id.into(),
         group_id: first["group_id"].as_str().unwrap_or(call_id).into(),
         label: field("label"),
@@ -304,6 +316,7 @@ pub fn read_disk_summary(path: &Path) -> Option<DiskRunSummary> {
                 summary.continuation = event.get("continuation").cloned();
             }
             "status" => {
+                summary.session_key = event["session_key"].as_str().map(str::to_owned);
                 summary.status = event["state"].as_str().map(str::to_owned);
                 summary.duration_ms = event["duration_ms"].as_u64();
             }
@@ -359,6 +372,7 @@ pub struct Journal {
     since_snapshot: usize,
     secrets: Arc<[String]>,
     pub(crate) metrics: Option<Value>,
+    pub(crate) session_key: Option<String>,
     call_id: String,
     file: File,
     path: PathBuf,
@@ -386,6 +400,7 @@ impl Journal {
         Ok(Self {
             secrets,
             metrics: None,
+            session_key: None,
             call_id: call_id.into(),
             file,
             path,
@@ -408,8 +423,14 @@ impl Journal {
         let mut value = ev.to_json(self.seq + 1, elapsed, &self.secrets);
         if matches!(ev, AgentEvent::Started { .. }) {
             value["call_id"] = self.call_id.as_str().into();
+            if let Some(key) = &self.session_key {
+                value["resume_key"] = key.as_str().into();
+            }
         }
         if matches!(ev, AgentEvent::Status { .. }) {
+            if let Some(key) = &self.session_key {
+                value["session_key"] = key.as_str().into();
+            }
             if let Some(metrics) = self.metrics.take() {
                 value["metrics"] = metrics;
             }

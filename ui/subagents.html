@@ -501,7 +501,7 @@ details.trace[open] > summary .chev { transform: rotate(90deg); }
 
   function initHost() {
     setError(null);
-    rpc('ui/initialize', { appInfo: { name: 'Subagents', version: '3.1.0' }, appCapabilities: {}, protocolVersion: '2026-01-26' })
+    rpc('ui/initialize', { appInfo: { name: 'Subagents', version: '3.2.0' }, appCapabilities: {}, protocolVersion: '2026-01-26' })
       .then((res) => {
         if (!res || typeof res !== 'object') throw new Error('Invalid ui/initialize response');
         applyHostContext(res.hostContext);

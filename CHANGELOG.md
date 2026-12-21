@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.2.0] - 2026-12-21
+
+### 更新内容
+
+- Subagent Monitor 将原会话的多次执行合并到一张卡片。切换模型后可查看历次执行、累计执行时间和 Token 用量。取消和引导只作用于当前执行。
+- 区分上下文占用、任务 Token 和本地估算值，合并同一条引导指令的投递回执。
+
+### Highlights
+
+- Follow a resumed session on one monitor card across model changes. Inspect past runs, cumulative execution time and token usage. Cancellation and guidance target the active run.
+- Separate task tokens from context occupancy, label local estimates and consolidate guidance receipts.
+
 ## [3.1.0] - 2026-12-14
 
 ### 更新内容

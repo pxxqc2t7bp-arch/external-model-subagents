@@ -4,6 +4,7 @@ const { spawn, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const assert = require('node:assert/strict');
+const binary = process.env.MONITOR_BIN || 'target/debug/ext-models-mcp';
 const root = fs.mkdtempSync(os.tmpdir() + '/monitor-ui-');
 const dir = root + '/ext-models';
 fs.mkdirSync(dir, { mode: 0o700 });
@@ -84,7 +85,7 @@ cat >/dev/null
 `,
   );
   execFileSync(
-    'target/debug/ext-models-mcp',
+    binary,
     [
       'run',
       '--cwd',
@@ -112,7 +113,7 @@ cat >/dev/null
   );
 }
 async function start() {
-  proc = spawn('target/debug/ext-models-mcp', ['ui', '--port', '0'], {
+  proc = spawn(binary, ['ui', '--port', '0'], {
     env: {
       HOME: root,
       TMPDIR: root,
@@ -172,6 +173,8 @@ async function start() {
         for (const run of json.runs) {
           run.controllable = true;
           if (run.call_id === id) run.started_ms = startTime;
+          if (run.call_id === 'c999999_8') run.started_ms = startTime;
+          if (run.call_id === 'c'+process.pid+'_9') run.started_ms = startTime+120000;
         }
       else json.controllable = true;
       await route.fulfill({ response, json });
@@ -349,6 +352,70 @@ async function start() {
   await p.locator('.run-item').filter({ hasText: '已验收' }).click();
   await click('#desc-label');
   await p.locator('#desc-body').filter({ hasText: '完整说明末句' }).waitFor();
+  // Keep the old transcript accessible while controls and totals follow a resume.
+  await p.setViewportSize({ width: 1100, height: 990 });
+  await click('#split');
+  const before='c999999_8', after='c'+process.pid+'_9';
+  journal(before, [
+    {...first,task:'Switch fixture',model:'old-model'},
+    {type:'monitor',monitor:{usage:{input_tokens:100,output_tokens:20}}},
+    {type:'message',text:'Old transcript'},
+    {type:'status',state:'cancelled',duration_ms:50000,session_key:'abc123'},
+  ]);
+  await p.evaluate(()=>fetchRuns());
+  await p.evaluate(id=>selectRun(id),before);
+  const count=await p.locator('.run-item').count();
+  const pending=await p.evaluate(()=>state.arrivals.size);
+  journal(after, [
+    {...first,task:'Switch fixture',model:'new-model',resume_key:'abc123'},
+    {type:'monitor',monitor:{usage:{input_tokens:50,output_tokens:7}}},
+    {type:'message',text:'Current transcript'},
+  ]);
+  await p.evaluate(()=>fetchRuns());
+  await p.waitForFunction(id=>state.selectedId===id,after);
+  assert.equal(await p.locator('.run-item').count(),count);
+  assert.equal(await p.evaluate(()=>state.arrivals.size),pending);
+  assert.match(await content('#tokens'),/Input 150.*Output 27.*Total 177/s);
+  assert.match(await content('#elapsed'),/^01:/);
+  assert.match(await content('#history-title'),/old-model → new-model/);
+  await p.locator('#stage').filter({hasText:'Current transcript'}).waitFor();
+  assert.match(await content('#stage'),/Switch model/);
+  await click('#history-title');
+  await p.locator('#history-list button').first().click();
+  await p.waitForFunction(()=>document.querySelector('.transcript:not([hidden])').textContent.includes('Old transcript'));
+  assert.ok(await p.locator('#cancel-btn').isHidden());
+  await p.locator('#history-list button').last().click();
+  await p.fill('#draft', 'Guide the current execution');
+  const resumedSteer = p.waitForRequest('**/steer');
+  await p.press('#draft', 'Enter');
+  assert.ok((await resumedSteer).url().endsWith('/'+after+'/steer'));
+  await sent.fulfill({json:{ok:true}});
+  await p.waitForFunction(id=>!state.views.get(id).sending,after);
+  let cancelled;
+  await p.route('**/cancel',route=>{
+    cancelled=route.request().url();
+    return route.fulfill({json:{ok:true}});
+  });
+  await click('#cancel-btn');
+  await Promise.all([p.waitForResponse(r=>r.url().endsWith('/cancel')),click('#confirm-yes')]);
+  assert.ok(cancelled.endsWith('/'+after+'/cancel'));
+  await p.reload();
+  await p.waitForFunction(id=>state.cards.some(r=>r.call_id===id),after);
+  assert.equal(await p.locator('.run-item').count(),count);
+  assert.deepEqual(await p.evaluate(()=>{
+    const rows=[
+      {call_id:'one',harness:'codex',session_key:'s',started_ms:10,status:'cancelled'},
+      {call_id:'two',harness:'claude',resume_key:'s',started_ms:20},
+      {call_id:'three',harness:'codex',resume_key:'s',started_ms:20,status:'running'},
+      {call_id:'four',harness:'codex',resume_key:'s',started_ms:30,status:'running'},
+      {call_id:'five',harness:'codex',session_key:'s',started_ms:40},
+    ];
+    return sessionCards(rows).map(r=>r.call_id);
+  }),['two','three','four','five']);
+  assert.deepEqual(await p.evaluate(()=>sessionCards([
+    {call_id:'legacy',harness:'codex',started_ms:10,status:'cancelled'},
+    {call_id:'resume',harness:'codex',resume_key:'s',session_key:'s',started_ms:20},
+  ]).map(r=>r.call_id)),['legacy','resume']);
   assert.deepEqual(errors, []);
   await p.close();
   console.log('monitor browser smoke passed');

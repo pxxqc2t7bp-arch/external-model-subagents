@@ -1,10 +1,10 @@
-# External Model Subagents (v3.1 — Heap-Bounded Rust Swarm & Harness Hub)
+# External Model Subagents (v3.2 — Heap-Bounded Rust Swarm & Harness Hub)
 
 English | [简体中文](./README.zh-CN.md)
 
 Ultra-lightweight native **pure-`std` Rust MCP Server & CLI Hub** (`≤ 5 MiB` binary, `~2 MB` idle RSS, `0.0%` idle CPU) for orchestrating external AI coding CLIs (**OpenAI Codex**, **Claude Code**, **Trae**, **ZCode**, **DeepSeek**, **Kimi**, plus custom CLIs) and zero-exposure **HTTP SSE harnesses** (**Pi**, **OpenRouter**, custom gateways) from Antigravity.
 
-## Key Capabilities in v3.1
+## Key Capabilities in v3.2
 
 - **Structured Multi-Model Swarm Modes (`swarm`)**:
   - **`panel`**: Parallel multi-model review/analysis with confidence-weighted `SWARM_VOTE` consensus and partial-failure tolerance.
@@ -168,3 +168,5 @@ The language icon switches between Chinese and English. Language and theme initi
 Configuration compares requested settings with Codex thread reports. Only a reported tier confirms Fast. Context uses the latest reported window usage. Cumulative token counts are labeled separately. E2E includes setup, tool waits and finalization. Request TTFT is time to first output, TPOT is milliseconds per subsequent token and TPS is tokens per second. When request telemetry is absent, Local turn shows the time from turn start to first visible output and estimates throughput from subsequent streamed text. This interval can include tool waits. Task estimates combine public output times with reported counts and can include tool waits. Missing measurements remain unavailable. Highlights shows public summaries and groups routine steps. All events retains timestamps for empty summaries. Delivery receipts update the original guidance row.
 
 Split view and Overview show task input, output and total tokens separately from context occupancy. Resumed threads use a known starting counter to exclude earlier usage. Missing counts use visible text estimates marked `≈`. A missing input or output leaves the sum blank (`—`). Window percentages require both reported usage and a known limit.
+
+Subagent Monitor groups explicit resumes with the original session while both runs are in recent history. Expand the model history to inspect individual runs. The card sums execution times (excluding gaps) and task tokens. Older cancelled runs without a session identifier stay separate.

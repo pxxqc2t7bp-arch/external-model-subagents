@@ -1,10 +1,10 @@
-# External Model Subagents（v3.1 — 受控堆内存的 Rust 多模型子代理与 Swarm 调度中心）
+# External Model Subagents（v3.2 — 受控堆内存的 Rust 多模型子代理与 Swarm 调度中心）
 
 [English](./README.md) | 简体中文
 
 超轻量级原生**纯 `std` Rust MCP Server 与 CLI 调度中枢**（`≤ 5 MiB` Release 二进制、`~2 MB` 空闲 RSS、`0.0%` 空闲 CPU），用于在 Antigravity 中统一编排外部 AI 编程 CLI（**OpenAI Codex**、**Claude Code**、**Trae**、**ZCode**、**DeepSeek**、**Kimi** 及自定义 CLI）与零密钥暴露的 **HTTP SSE 模型通道**（**Pi**、**OpenRouter**、自定义网关）。
 
-## v3.1 核心能力
+## v3.2 核心能力
 
 - **结构化多模型 Swarm 协作模式（`swarm`）**：
   - **`panel`（评审团）**：多模型并行审查/分析，基于置信度加权的 `SWARM_VOTE` 共识裁决，容忍单节点局部失败。
@@ -158,3 +158,5 @@ ext-models-mcp replay c12345_1
 ## 开源协议
 
 MIT
+
+Subagent Monitor 将近期记录中能关联到原会话的续接执行合为一张卡片。展开模型历史可查看各次执行。卡片累计各次执行时间和任务 Token，扣除两次执行之间的空档。缺少会话标识的旧版取消记录仍单独显示。
