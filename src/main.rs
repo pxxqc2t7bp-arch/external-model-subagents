@@ -353,7 +353,7 @@ fn print_help() {
            --timeout-ms <ms>         Total timeout in milliseconds\n  \
            --idle-timeout-ms <ms>    Idle watchdog timeout without output\n  \
            --max-chars <n>           Inline output character budget\n  \
-           --effort <low|medium|high|xhigh|max>  Reasoning effort\n  \
+           --effort <low|medium|high|xhigh|max|ultra>  Reasoning effort\n  \
            --service-tier <fast|default>         Codex service tier\n  \
            -q, --quiet                          Disable stderr progress\n  \
            -C, --cwd <dir>           Target project directory\n  \

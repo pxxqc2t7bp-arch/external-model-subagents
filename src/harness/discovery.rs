@@ -68,10 +68,9 @@ pub fn find_binary_in(
 }
 
 fn scan_all() -> DiscoveredBins {
-    let codex_raw = find_binary("codex", Some("CODEX_BIN"));
-    let codex = codex_raw.map(|p| unwrap_native_codex(&p).unwrap_or(p));
-    let claude = find_binary("claude", Some("CLAUDE_BIN"));
     let dirs = candidate_bin_dirs();
+    let codex = discover_codex_bin(&dirs);
+    let claude = find_binary("claude", Some("CLAUDE_BIN"));
     let trae_override = env::var_os("TRAE_BIN").map(PathBuf::from);
     let trae = find_binary_in("traecli", trae_override.as_deref(), &dirs).or_else(|| {
         ["traex", "trae-cli", "trae", "trae-agent"]
@@ -155,6 +154,11 @@ pub(super) fn probe_output(bin: &Path, args: &[&str], cap: usize) -> Option<Stri
 /// directly (`@openai/codex-*/vendor/*/bin/codex`) to save ~40 MB RAM and Node startup latency.
 fn unwrap_native_codex(wrapper: &Path) -> Option<PathBuf> {
     let real = fs::canonicalize(wrapper).ok()?;
+    let real_name = real.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    // Ignore multi-call version-manager shims (e.g. mise, volta-shim) whose canonical target is not codex.
+    if !real_name.to_ascii_lowercase().starts_with("codex") {
+        return None;
+    }
     // If already a large native Mach-O / ELF binary (> 1 MiB), use it directly.
     if fs::metadata(&real).ok()?.len() > 1024 * 1024 {
         return Some(real);
@@ -241,4 +245,160 @@ pub fn is_executable(path: &Path) -> bool {
 #[cfg(not(unix))]
 pub fn is_executable(path: &Path) -> bool {
     fs::metadata(path).map(|m| m.is_file()).unwrap_or(false)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum PrePart {
+    Num(u64),
+    Alpha(String),
+}
+
+/// Semver key where stable releases (`pre.is_empty()`) sort above prereleases of the same core version.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct SemverKey {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    is_stable: bool,
+    pre: Vec<PrePart>,
+}
+
+impl Ord for SemverKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.major, self.minor, self.patch, self.is_stable)
+            .cmp(&(other.major, other.minor, other.patch, other.is_stable))
+            .then_with(|| self.pre.cmp(&other.pre))
+    }
+}
+
+impl PartialOrd for SemverKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_codex_semver(version_text: &str) -> Option<SemverKey> {
+    if !version_text.to_ascii_lowercase().contains("codex") {
+        return None;
+    }
+    parse_semver(version_text)
+}
+
+fn parse_semver(version_text: &str) -> Option<SemverKey> {
+    for raw in version_text.split_whitespace() {
+        let token = raw.trim_start_matches('v').trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+        let (core, pre_str) = match token.split_once('-') {
+            Some((c, p)) => (c, Some(p)),
+            None => (token, None),
+        };
+        let mut nums = core.split('.');
+        let major = nums.next()?.parse::<u64>().ok();
+        let minor = nums.next().and_then(|s| s.parse::<u64>().ok());
+        let patch = nums.next().and_then(|s| s.parse::<u64>().ok());
+        if let (Some(major), Some(minor), Some(patch)) = (major, minor, patch) {
+            if nums.next().is_none() {
+                let pre = pre_str
+                    .map(|p| {
+                        p.split('.')
+                            .map(|part| match part.parse::<u64>() {
+                                Ok(n) => PrePart::Num(n),
+                                Err(_) => PrePart::Alpha(part.to_ascii_lowercase()),
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                return Some(SemverKey {
+                    major,
+                    minor,
+                    patch,
+                    is_stable: pre.is_empty(),
+                    pre,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn bundled_codex_candidates() -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let home = home_dir();
+        let rels = [
+            "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+            "Codex.app/Contents/Resources/codex",
+        ];
+        let mut out = Vec::with_capacity(rels.len() * 2);
+        for rel in rels {
+            out.push(PathBuf::from("/Applications").join(rel));
+            out.push(home.join("Applications").join(rel));
+        }
+        out
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
+fn discover_codex_bin(dirs: &[PathBuf]) -> Option<PathBuf> {
+    if let Some(override_bin) = env::var_os("CODEX_BIN").map(PathBuf::from).filter(|p| is_executable(p)) {
+        let abs = std::path::absolute(&override_bin).unwrap_or(override_bin);
+        return Some(unwrap_native_codex(&abs).unwrap_or(abs));
+    }
+
+    let mut candidates = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push_candidate = |path: PathBuf| {
+        if !is_executable(&path) {
+            return;
+        }
+        let abs = std::path::absolute(&path).unwrap_or(path);
+        let unwrapped = unwrap_native_codex(&abs).unwrap_or(abs);
+        let dedup_key = fs::canonicalize(&unwrapped).unwrap_or_else(|_| unwrapped.clone());
+        if seen.insert(dedup_key) {
+            candidates.push(unwrapped);
+        }
+    };
+
+    for dir in dirs {
+        push_candidate(dir.join("codex"));
+    }
+    for path in bundled_codex_candidates() {
+        push_candidate(path);
+    }
+
+    if candidates.len() <= 1 {
+        return candidates.into_iter().next();
+    }
+
+    let mut best: Option<(Option<SemverKey>, PathBuf)> = None;
+    for bin in candidates {
+        let ver = probe_output(&bin, &["--version"], 256).and_then(|out| parse_codex_semver(&out));
+        let replace = match &best {
+            None => true,
+            Some((best_ver, _)) => ver > *best_ver,
+        };
+        if replace {
+            best = Some((ver, bin));
+        }
+    }
+    best.map(|(_, bin)| bin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_ranks_newer_codex_and_prerelease_numerically() {
+        let old = parse_codex_semver("codex-cli 0.149.1\n").unwrap();
+        let alpha2 = parse_codex_semver("codex-cli 0.176.0-alpha.2").unwrap();
+        let alpha10 = parse_codex_semver("codex-cli 0.176.0-alpha.10").unwrap();
+        let stable = parse_codex_semver("codex-cli 0.176.0").unwrap();
+        assert!(alpha2 > old);
+        assert!(alpha10 > alpha2);
+        assert!(stable > alpha10);
+        assert_eq!(parse_codex_semver("2026.8.5 macos-arm64"), None);
+    }
 }
