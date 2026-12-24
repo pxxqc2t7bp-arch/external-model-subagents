@@ -42,7 +42,7 @@ impl Drop for Fixture {
 }
 impl Fixture {
     fn new(name: &str, script: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("ext-freehand-{name}-{}", std::process::id()));
+        let root = PathBuf::from("/tmp").join(format!("ext-freehand-{name}-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let f = Self(root.canonicalize().unwrap());
         fs::create_dir(f.0.join("project")).unwrap();

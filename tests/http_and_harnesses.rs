@@ -950,7 +950,7 @@ fn kimi_cli_uses_prompt_mode_and_preserves_assistant_reply_and_session() {
         );
         assert_eq!(
             &argv[2..6],
-            ["--output-format", "stream-json", "-m", "kimi-k2-5"]
+            ["--output-format", "stream-json", "-m", "kimi-k2.5"]
         );
         if sid == "last" {
             assert_eq!(&argv[6..], ["-c"]);

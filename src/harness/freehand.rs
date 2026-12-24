@@ -43,7 +43,7 @@ fn config(dir: &Path) -> Result<Value, String> {
     serde_json::from_reader(file.take(1024 * 1024))
         .map_err(|_| "Invalid or oversized FreeHand config.json".into())
 }
-fn inventory() -> HarnessInventory {
+pub(super) fn inventory() -> HarnessInventory {
     let cfg = config(&home()).unwrap_or_default();
     let provider = cfg["provider"].as_str().unwrap_or(PROVIDERS[0]);
     let mut inv = HarnessInventory {
@@ -275,6 +275,7 @@ impl HarnessAdapter for FreehandAdapter {
         restrict(&mut spec, req.mode)?;
         Ok(spec)
     }
+    fn expects_final_envelope(&self) -> bool { true }
     fn on_stdout_line(&self, line: &str, s: &mut ParseState) {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             return;

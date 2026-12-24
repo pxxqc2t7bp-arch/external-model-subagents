@@ -1,6 +1,6 @@
 ---
 name: external-model-subagents
-description: Orchestrate external CLI & HTTP harnesses (Codex, Claude Code, Trae, ZCode, DeepSeek, Kimi, Pi, custom) for debugging, Panel/Pipeline/Debate swarms, isolated worktree refactors, and multi-model verification.
+description: Orchestrate external CLI & HTTP harnesses (Codex, Claude Code, FreeHand, Trae, ZCode, DeepSeek, Kimi, Pi, custom) for debugging, Panel/Pipeline/Debate swarms, isolated worktree refactors, and multi-model verification.
 ---
 
 # External Model Harnesses — Master Orchestrator Playbook (v3.2)

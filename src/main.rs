@@ -421,7 +421,7 @@ fn print_help() {
            ext-models-mcp manage <JSON|->                        List, inspect, steer, cancel, resume or read results\n  \
            ext-models-mcp debug|trace|replay <call_id>           Inspect or replay a previous dispatch\n\n\
          RUN OPTIONS:\n  \
-           -H, --harness <id|auto>   Built-in or configured harness ID\n  \
+           -H, --harness <id|auto>   Built-in (e.g. freehand) or configured harness ID\n  \
            -P, --provider <id>       Provider override (e.g. 'openai' vs 'litellm')\n  \
            -m, --model <id>          Model ID or shorthand\n  \
            --file <path>             Attach a context file (repeatable)\n  \

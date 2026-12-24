@@ -113,6 +113,7 @@ pub(super) fn scan_registered_inventories(
 ) -> BTreeMap<String, HarnessInventory> {
     let mut map = BTreeMap::new();
     map.insert("codex".into(), scan_codex());
+    map.insert("freehand".into(), super::freehand::inventory());
     map.insert("claude".into(), scan_claude(cwd));
     map.insert("trae".into(), scan_trae(probe_trae));
     map.insert("zcode".into(), scan_zcode());
@@ -245,7 +246,9 @@ pub fn resolve_route_rich(
         let h = if let Some(h) = norm_harness {
             h
         } else {
-            let order = ["codex", "claude", "trae", "zcode", "deepseek", "kimi", "pi"];
+            let order = [
+                "codex", "claude", "trae", "zcode", "deepseek", "kimi", "pi", "freehand",
+            ];
             let selected = order
                 .into_iter()
                 .chain(available_harnesses.iter().map(String::as_str))
@@ -298,7 +301,7 @@ pub fn resolve_route_rich(
         if let Some((matched_prov, matched_model)) =
             match_in_inventory(inv, prov_opt.as_deref(), &query_model, &mut |_| true)
         {
-            let model = if prov_opt.is_some() {
+            let model = if prov_opt.is_some() || h == "freehand" {
                 query_model
             } else {
                 matched_model

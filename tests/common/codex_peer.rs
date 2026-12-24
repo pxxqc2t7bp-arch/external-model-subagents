@@ -130,6 +130,7 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
     }
     if scenario == Scenario::Live {
         args["mcps"] = json!(["docs"]);
+        args["project_rules"] = "off".into();
     }
     if scenario == Scenario::ResumeRejected {
         args["session_id"] = "missing-thread".into();
@@ -182,6 +183,7 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
         .map(|f| serde_json::from_str(f).unwrap())
         .collect();
     assert_eq!(frames[0]["method"], "initialize");
+    assert_eq!(frames[0]["params"]["capabilities"]["experimentalApi"], true);
     let cli = fs::read_to_string(cwd.join("app-args")).unwrap();
     assert!(cli.contains("service_tier=\"priority\""));
     assert_eq!(cli.contains("--disable\napps"), scenario != Scenario::Live);
@@ -203,6 +205,11 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
             json!(cwd.canonicalize().unwrap())
         );
         assert_eq!(frames[2]["params"]["sandbox"], "read-only");
+        let policy = &frames[2]["params"]["approvalPolicy"]["granular"];
+        assert_eq!(policy["sandbox_approval"], false);
+        assert_eq!(policy["rules"], false);
+        assert_eq!(policy["request_permissions"], false);
+        assert_eq!(policy["mcp_elicitations"], true);
         assert_eq!(frames[2]["params"]["serviceTier"], "priority");
     }
     if !matches!(
@@ -214,10 +221,12 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
     ) {
         assert_eq!(frames[3]["method"], "turn/start");
         assert_eq!(frames[3]["params"]["serviceTier"], "priority");
-        assert!(frames[3]["params"]["input"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Initial task."));
+        let task = frames[3]["params"]["input"][0]["text"].as_str().unwrap();
+        assert!(task.contains("Initial task."));
+        assert!(task.contains("Codex sandbox: read-only"));
+        assert!(task.contains("do not request elevation"));
+        assert!(task.contains("propagate errors"));
+        assert!(task.contains("before retrying"));
     }
     if matches!(scenario, Scenario::Live | Scenario::BetweenTurns) {
         let rename: Value =
@@ -334,6 +343,7 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"type"
                     .contains("resume\nthread-a"));
             } else {
                 assert!(exec_input.contains("Initial task."));
+                assert!(exec_input.contains("Codex sandbox: read-only"));
             }
         }
     }

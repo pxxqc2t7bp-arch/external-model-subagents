@@ -16,6 +16,14 @@ use std::{fs::File, io::Read};
 
 pub struct ClaudeAdapter;
 
+pub(super) fn permission_mode(mode: WorkMode) -> &'static str {
+    match mode {
+        WorkMode::Plan => "plan",
+        WorkMode::Write => "acceptEdits",
+        WorkMode::Full => "bypassPermissions",
+    }
+}
+
 pub(super) struct UserFrame {
     pub uuid: String,
     pub line: String,
@@ -79,11 +87,7 @@ impl HarnessAdapter for ClaudeAdapter {
             .clone()
             .ok_or_else(|| "claude CLI not found".to_string())?;
 
-        let perm = match req.mode {
-            WorkMode::Plan => "plan",
-            WorkMode::Write => "acceptEdits",
-            WorkMode::Full => "bypassPermissions",
-        };
+        let perm = permission_mode(req.mode);
 
         let mut args = vec![
             "-p".to_string(),

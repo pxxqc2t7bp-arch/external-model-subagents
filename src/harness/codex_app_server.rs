@@ -1,6 +1,6 @@
 //! Stdio client for the Codex app-server v2 protocol (one JSON-RPC message per line).
 
-use super::{CapabilityMode, ParseState, RunRequest, WorkMode};
+use super::{CapabilityMode, ParseState, RunRequest};
 use crate::events::{AgentEvent, Steering};
 use crate::runs::{RunHandle, SteerMsg};
 use crate::sandbox::{run_supervised_live, CommandSpec, ExecOutcome, StdinHandle};
@@ -52,7 +52,7 @@ fn server_spec(exec: &CommandSpec) -> CommandSpec {
         "initialize",
         json!({
             "clientInfo": {"name": "ext-models", "version": env!("CARGO_PKG_VERSION")},
-            "capabilities": null
+            "capabilities": {"experimentalApi": true} // required for granular approvals
         }),
     );
     CommandSpec {
@@ -292,13 +292,14 @@ impl Client<'_> {
                 }
                 stdin.send(&frame(json!({"method":"initialized"})))?;
                 let req = self.req;
-                let sandbox = match req.mode {
-                    WorkMode::Plan => "read-only",
-                    WorkMode::Write => "workspace-write",
-                    WorkMode::Full => "danger-full-access",
-                };
-                let mut params = json!({"cwd": req.cwd, "sandbox": sandbox,
-                    "approvalPolicy": "on-request", "model": req.model, "modelProvider": req.provider,
+                // Headless command and permission requests are always declined. Keep MCP
+                // elicitations on the existing per-server approval path.
+                let mut params = json!({"cwd": req.cwd, "sandbox": super::codex::sandbox_mode(req.mode),
+                    "approvalPolicy": {"granular": {
+                        "sandbox_approval": false, "rules": false, "request_permissions": false,
+                        "mcp_elicitations": true
+                    }},
+                    "model": req.model, "modelProvider": req.provider,
                     "developerInstructions": req.worker_system_patch});
                 if let Some(effort) = &self.settings.effort {
                     params["config"] = json!({"model_reasoning_effort": effort});

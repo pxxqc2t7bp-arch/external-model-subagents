@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug)]
 pub struct DiscoveredBins {
     pub codex: Option<PathBuf>,
-    pub claude: Option<PathBuf>,
     pub freehand: Option<PathBuf>,
+    pub claude: Option<PathBuf>,
     pub trae: Option<PathBuf>,
     pub trae_is_legacy: bool,
     pub zcode_script: Option<PathBuf>,
@@ -96,8 +96,8 @@ fn scan_all() -> DiscoveredBins {
 
     DiscoveredBins {
         codex,
-        claude,
         freehand: find_binary("freehand", Some("FREEHAND_BIN")),
+        claude,
         trae,
         trae_is_legacy,
         zcode_script,

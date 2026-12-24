@@ -12,6 +12,14 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 pub struct CodexAdapter;
+
+pub(super) fn sandbox_mode(mode: WorkMode) -> &'static str {
+    match mode {
+        WorkMode::Plan => "read-only",
+        WorkMode::Write => "workspace-write",
+        WorkMode::Full => "danger-full-access",
+    }
+}
 /// Fast is a display name. Reasoning levels are distinct, even above xhigh.
 pub(super) struct CodexSettings {
     pub effort: Option<String>,
@@ -333,11 +341,7 @@ pub(super) fn build_exec(
 
     // Map unified mode to Codex sandbox flag (`review` subcommand runs read-only natively).
     if req.review_base.is_none() {
-        let sb = match req.mode {
-            WorkMode::Plan => "read-only",
-            WorkMode::Write => "workspace-write",
-            WorkMode::Full => "danger-full-access",
-        };
+        let sb = sandbox_mode(req.mode);
         args.extend(["-s".into(), sb.into()]);
     }
 

@@ -125,7 +125,7 @@ assert sys.stdin.readline() == ""
     let config = dir.join("harnesses.json");
     fs::write(
         &config,
-        json!([{"id":"doubao","binary":script,"args":["exec","--json"]}]).to_string(),
+        json!([{"id":"doubao","binary":script,"args":["exec","--json","{?model:--model}","{?effort:--effort}"]}]).to_string(),
     )
     .unwrap();
     let adapter = custom::load_from_path(&config).pop().unwrap();
