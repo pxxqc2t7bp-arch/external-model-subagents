@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use ext_models_mcp::harness::{
     catalog::resolve_route, freehand::FreehandAdapter, HarnessAdapter, ParseState,
 };
