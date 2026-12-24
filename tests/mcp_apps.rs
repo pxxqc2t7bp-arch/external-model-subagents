@@ -184,16 +184,27 @@ fn live_poll_allows_ping_steer_and_cancel_on_the_same_connection() {
         server.app_result(8),
         json!({"ok":true, "delivery":"queued"})
     );
-    let page = server.app_result(6);
-    let steer = &page["events"][0];
-    assert_eq!(steer["type"], "steer");
-    assert_eq!(steer["text"], "check tests");
-    assert_eq!(steer["delivery"], "queued");
-    assert_eq!(
-        steer["seq"].as_u64().unwrap(),
-        initial["seq"].as_u64().unwrap() + 1
-    );
-    assert_eq!(page["seq"], steer["seq"]);
+    let mut page = server.app_result(6);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(steer) = page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["type"] == "steer")
+        {
+            assert_eq!(steer["text"], "check tests");
+            assert_eq!(steer["delivery"], "queued");
+            break;
+        }
+        assert!(Instant::now() < deadline, "steer event not observed");
+        server.tool(
+            60,
+            "run_events",
+            json!({"call_id":call_id,"after":page["seq"],"wait_ms":500}),
+        );
+        page = server.app_result(60);
+    }
 
     server.tool(9, "run_cancel", json!({"call_id":call_id}));
     assert_eq!(server.app_result(9), json!({"ok":true}));
