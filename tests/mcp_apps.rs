@@ -244,7 +244,7 @@ fn host_eof_waits_for_dispatch_to_clean_up_its_process_group() {
     let cli = fixture_cli(
         &dir,
         "trae",
-        "(trap '' TERM; exec 1>&-; touch ready; sleep 5; touch survived) & wait",
+        "case \"$*\" in --help) echo exec; exit;; 'exec --help') echo '--json --sandbox'; exit;; esac\n(trap '' TERM; exec 1>&-; touch ready; sleep 5; touch survived) & wait",
     );
     let mut server = Server::start(
         server_command()
@@ -358,11 +358,12 @@ touch eof
 while [ ! -f release ]; do sleep .03; done
 "#,
     );
-    let trae = fixture_cli(&dir, "trae", "touch trae-ready\nexec sleep 10");
+    let trae = fixture_cli(&dir, "trae", "case \"$*\" in --help) echo exec; exit;; 'exec --help') echo '--json --sandbox'; exit;; esac\ntouch trae-ready\nexec sleep 10");
     let zcode = fixture_cli(
         &dir,
         "zcode",
         r#"
+case "$*" in *--help) echo --json; exit;; esac
 for arg in "$@"; do
     case "$arg" in --browser-use|--no-browser-state) exit 2;; esac
 done

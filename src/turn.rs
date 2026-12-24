@@ -423,7 +423,11 @@ fn detail(dir: &Path, id: &str) -> Result<(Value, u64), RichError> {
         rev = rev.wrapping_add(slot.rev);
         let pos = slots
             .partition_point(|other: &Value| other["slot"].as_u64() < slot.data["slot"].as_u64());
-        slots.insert(pos, slot.data);
+        let mut data = slot.data;
+        if let Some(call) = data["call_id"].as_str().map(str::to_owned) {
+            crate::telemetry::enrich(&call, &mut data);
+        }
+        slots.insert(pos, data);
     })?;
     if root["state"] == "running"
         && slots.iter().any(|s| s["state"] == "interrupted")

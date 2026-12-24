@@ -26,6 +26,10 @@ cat response
 
 const TRAE: &str = r#"
 case "$1" in
+    --help)
+        if grep -qi coco version; then echo '-p --permission-mode --output-format -c'; else echo exec; fi
+        exit ;;
+    exec) if [ "${2:-}" = --help ]; then echo '--json --sandbox -m -c model_reasoning_effort'; exit; fi ;;
     --version) echo probe >> versions; cat version; exit ;;
     models) test "$2" = --json; echo probe >> probes; cat models; exit ;;
 esac
@@ -53,7 +57,10 @@ impl Fixture {
     }
 
     fn script(&self, name: &str, body: &str) {
-        self.write(name, &format!("#!/bin/sh\nset -eu\n{body}\n"));
+        let probe = if name == "ZCODE_BIN" {
+            r#"case "$*" in *--help) echo --json; exit;; esac"#
+        } else { "" };
+        self.write(name, &format!("#!/bin/sh\nset -eu\n{probe}\n{body}\n"));
         fs::set_permissions(self.dir.join(name), fs::Permissions::from_mode(0o700)).unwrap();
     }
 
@@ -522,6 +529,25 @@ fn http_stream_reports_truncation_and_reserves_space_for_content() {
 }
 
 #[test]
+fn trae_checks_model_and_effort_before_launch() {
+    let f = Fixture::new();
+    f.write("response", r#"{"type":"result","result":"ok","model":"runtime","reasoningEffort":"high"}"#);
+    f.script("TRAE_BIN", &TRAE.replace("--json --sandbox -m -c model_reasoning_effort", "--json --sandbox --model-provider --config-dir"));
+    for (option, value) in [("-m", "alias"), ("--effort", "high")] {
+        f.run("trae", &[option, value, "task"], false);
+        assert!(!f.dir.join("argv").exists());
+    }
+    f.script("TRAE_BIN", &TRAE.replace("--json --sandbox -m -c model_reasoning_effort", "--json --sandbox --model --effort [possible values: low, high]"));
+    f.run("trae", &["--effort", "max", "task"], false);
+    assert!(!f.dir.join("argv").exists());
+    let out = f.run("trae", &["-m", "alias", "--effort", "high", "task"], true);
+    assert!(has_args(&f.argv(), &["--model", "alias", "--effort", "high"]));
+    assert!(out.contains("model=runtime"), "{out}");
+    f.write("version", "CoCo");
+    f.run("trae", &["--effort", "high", "task"], false);
+}
+
+#[test]
 fn trae_next_exec_flags_notices_output_file_and_fatal_errors() {
     let f = Fixture::new();
     f.write("response", r#"{"type":"thread.started","thread_id":"thread-next"}
@@ -827,7 +853,7 @@ fn zcode_uses_supported_flags_and_parses_pretty_and_compact_json() {
             .any(|a| matches!(a.as_str(), "--model" | "--ephemeral" | "--no-browser-state")));
     }
     let out = f.run("zcode", &["-m", "manual", "ping"], false);
-    assert!(out.contains("zcode headless mode (-p) does not support overriding --model"));
+    assert!(out.contains("zcode: installed headless CLI does not support --model"));
     for frame in [r#"{"is_error":true,"result":"zcode failed","session_id":"z-err"}"#,
                   "{\n  \"error\": {\n    \"message\": \"zcode failed\"\n  },\n  \"session_id\": \"z-err\"\n}"] {
         f.write("response", frame);

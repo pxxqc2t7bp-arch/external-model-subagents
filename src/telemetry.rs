@@ -24,12 +24,16 @@ fn setting(s: &str) -> Option<&str> {
 }
 
 fn reported_model(value: &Value) -> Option<&str> {
-    value.as_str().filter(|name| {
-        !name.is_empty()
+    model_id(value.as_str()?)
+}
+
+pub(crate) fn model_id(name: &str) -> Option<&str> {
+    Some(name).filter(|name| {
+        !name.trim().is_empty()
             && name.len() <= 200
             && name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_-.@:/".contains(&c))
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_-.@:/+[] ".contains(c))
     })
 }
 
@@ -186,6 +190,42 @@ impl Recorder {
         self.view["requested"] = requested(effort, tier);
         self.fallback();
         true
+    }
+
+    // Version only tasks launched with the cross-harness configuration contract.
+    pub(crate) fn begin_config(
+        &mut self,
+        model: Option<&str>,
+        effort: Option<&str>,
+        tier: Option<&str>,
+        resume: bool,
+    ) -> bool {
+        self.begin(effort, tier, resume);
+        self.view["config_version"] = 1.into();
+        if let Some(model) = model.and_then(model_id) {
+            self.view["requested"]["model"] = model.into();
+        }
+        true
+    }
+
+    // Some transports report the two settings in separate envelopes.
+    pub(crate) fn report_config(&mut self, model: Option<&str>, effort: Option<&str>) -> bool {
+        if !self.active() {
+            return false;
+        }
+        let mut changed = false;
+        for (key, value) in [
+            ("model", model.and_then(model_id)),
+            ("effort", effort.and_then(setting)),
+        ] {
+            if let Some(value) = value {
+                if self.view["confirmed"][key] != value {
+                    self.view["confirmed"][key] = value.into();
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     pub(crate) fn seed_prompt(&mut self, prompt: &str) {
@@ -466,10 +506,11 @@ impl Recorder {
             "thread.started" => {
                 let mut settings = json!({});
                 for (key, alias) in [
+                    ("model", "model"),
                     ("reasoning_effort", "reasoningEffort"),
                     ("service_tier", "serviceTier"),
                 ] {
-                    if let Some(value) = v.get(key) {
+                    if let Some(value) = v.get(key).or_else(|| v.get(alias)) {
                         settings[alias] = value.clone();
                     }
                 }
@@ -522,6 +563,12 @@ fn request_id(p: &Value) -> Option<&str> {
 // Do not copy arbitrary JSON from old journals into the run list or the cache.
 fn project(v: &Value) -> Value {
     let mut view = empty();
+    if v["config_version"] == 1 {
+        view["config_version"] = 1.into();
+        if let Some(model) = reported_model(&v["requested"]["model"]) {
+            view["requested"]["model"] = model.into();
+        }
+    }
     if let Some(model) = reported_model(&v["confirmed"]["model"]) {
         view["confirmed"]["model"] = model.into();
     }
@@ -857,7 +904,7 @@ pub(crate) fn enrich(id: &str, run: &mut Value) {
         .unwrap_or(0)
         .max(data["streamed"].as_u64().unwrap_or(0));
     let mut usage = data["usage"].take();
-    if run["harness"] != "codex" {
+    if run["harness"] != "codex" && data["config_version"] != 1 {
         let task = data["task"].take();
         data = empty();
         data["task"] = task;

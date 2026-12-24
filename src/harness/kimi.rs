@@ -27,8 +27,12 @@ impl KimiAdapter {
                 endpoint: env::var("KIMI_BASE_URL")
                     .unwrap_or_else(|_| "https://api.moonshot.cn/v1/chat/completions".into()),
                 api_key_env: "KIMI_API_KEY".into(),
-                default_model: "kimi-k2-5".into(),
-                models: Vec::new(),
+                default_model: "kimi-k2.5".into(),
+                models: vec![
+                    "kimi-k3".into(),
+                    "kimi-k3.1-pro".into(),
+                    "kimi-k3.2-flash".into(),
+                ],
                 format: HttpFormat::OpenAiSse,
                 include_usage: false,
                 extra_headers: Vec::new(),
@@ -60,6 +64,11 @@ impl HarnessAdapter for KimiAdapter {
                 .inventory(if self.bin.is_some() { "cli" } else { "api_key" }),
         )
     }
+    fn requested_default_model(&self) -> Option<&str> {
+        self.bin
+            .is_none()
+            .then_some(self.http.default_model.as_str())
+    }
     fn response_key_env(&self) -> Option<&str> {
         [self.http.api_key_env.as_str(), "MOONSHOT_API_KEY"]
             .into_iter()
@@ -77,6 +86,9 @@ impl HarnessAdapter for KimiAdapter {
             spec.env_remove = vec!["KIMI_API_KEY".into(), "MOONSHOT_API_KEY".into()];
             return Ok(spec);
         };
+        if req.effort.is_some() {
+            return Err("kimi CLI: unsupported effort".into());
+        }
         if req.mode == WorkMode::Plan && !req.worktree {
             return Err("Kimi plan mode requires an API key and curl, or worktree=true because kimi -p forces auto-approval".into());
         }
@@ -140,6 +152,13 @@ impl HarnessAdapter for KimiAdapter {
                 state.session_id = Some(id.into());
             }
             state.is_error |= v["is_error"] == true || !v["error"].is_null();
+            if !state.is_error && v["subtype"] != "error" {
+                super::custom::report_frame(
+                    &v,
+                    v["result"].is_string() || v["response"].is_string(),
+                    state,
+                );
+            }
             let text = ["result", "response", "text"]
                 .iter()
                 .find_map(|key| v[key].as_str().filter(|s| !s.is_empty()))

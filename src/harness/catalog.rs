@@ -85,6 +85,7 @@ pub(crate) fn add_cooldowns(report: &mut Value) {
 pub struct HarnessInventory {
     pub default_provider: Option<String>,
     pub default_model: Option<String>,
+    pub model_efforts: BTreeMap<String, Vec<String>>,
     pub auth_mode: String,
     /// `provider_id -> list of known model IDs` (empty list means pass-through gateway).
     pub providers: BTreeMap<String, Vec<String>>,
@@ -181,12 +182,21 @@ pub fn resolve_route_rich(
             .map(String::from),
     );
 
+    // Gateway model IDs can include a provider prefix.
+    if norm_harness.as_deref() == Some("freehand") {
+        return Ok(ResolvedRoute {
+            harness: "freehand".into(),
+            provider: prov_opt,
+            model: model_opt,
+            note: None,
+        });
+    }
     if prov_opt.is_none() {
         if let Some(ref raw_m) = model_opt {
             if let Some((lhs, rhs)) = raw_m.split_once('/') {
                 let known_prov = inventories
-                    .values()
-                    .any(|inv| inv.providers.contains_key(lhs))
+                    .iter()
+                    .any(|(id, inv)| id != "freehand" && inv.providers.contains_key(lhs))
                     || lhs.eq_ignore_ascii_case("openai");
                 let direct_match = available_harnesses
                     .iter()
@@ -459,6 +469,7 @@ pub fn canonical_harness_id(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "codex" | "codex-gpt" | "gpt" | "openai" => "codex".into(),
         "claude" | "claude-code" | "claude_code" => "claude".into(),
+        "freehand" | "freehand-cli" | "freehand_ai" | "freehand-ai" => "freehand".into(),
         "trae" | "traecli" | "trae-agent" => "trae".into(),
         "zcode" | "zcode-agent" => "zcode".into(),
         "deepseek-cli" => "deepseek".into(),
@@ -736,12 +747,12 @@ fn scan_codex() -> HarnessInventory {
     if let Some(ref dm) = inv.default_model {
         active_models.insert(dm.clone());
     }
-    if let Some(cat_path) = catalog_json {
-        collect_json_model_slugs(&cat_path, &mut active_models);
+    if let Some(cat_path) = &catalog_json {
+        collect_catalog(cat_path, &mut active_models, Some(&mut inv));
     }
 
     let mut oauth_models = BTreeSet::new();
-    collect_json_model_slugs(&codex_home.join("models_cache.json"), &mut oauth_models);
+    collect_catalog(&codex_home.join("models_cache.json"), &mut oauth_models, (catalog_json.is_none() && active_prov == "openai").then_some(&mut inv));
     if has_openai_auth {
         let oa = inv.providers.entry("openai".into()).or_default();
         for m in &oauth_models {
@@ -1100,7 +1111,27 @@ pub fn is_poison_mcp(name: &str) -> bool {
         || lower == "unified-computer-use"
 }
 
+fn collect_efforts(catalog: &Value, inv: &mut HarnessInventory) {
+    for model in catalog["models"].as_array().into_iter().flatten() {
+        let (Some(id), Some(levels)) = (
+            model["slug"].as_str(),
+            model["supported_reasoning_levels"].as_array(),
+        ) else {
+            continue;
+        };
+        let names: Option<Vec<_>> = levels.iter()
+            .map(|level| level["effort"].as_str().map(str::to_owned))
+            .collect();
+        if let Some(names) = names {
+            inv.model_efforts.insert(id.to_owned(), names);
+        }
+    }
+}
+
 fn collect_json_model_slugs(path: &Path, out: &mut BTreeSet<String>) {
+    collect_catalog(path,out,None);
+}
+fn collect_catalog(path: &Path, out: &mut BTreeSet<String>, inv: Option<&mut HarnessInventory>) {
     if crate::alloc_cap::is_near_soft_limit() {
         return;
     }
@@ -1117,6 +1148,7 @@ fn collect_json_model_slugs(path: &Path, out: &mut BTreeSet<String>) {
     let Ok(val) = serde_json::from_str::<Value>(&raw) else {
         return;
     };
+    if let Some(inv) = inv { collect_efforts(&val, inv); }
     extract_model_ids_recursive(&val, out, 0);
 }
 

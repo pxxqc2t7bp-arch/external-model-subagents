@@ -3,11 +3,14 @@
 
 pub mod catalog;
 pub mod claude;
+mod cli_config;
+pub mod doubao_acp;
 pub mod codex;
 mod codex_app_server;
 pub mod custom;
 pub mod deepseek;
 pub mod discovery;
+pub mod freehand;
 pub mod http_client;
 pub mod kimi;
 pub mod pi;
@@ -198,12 +201,13 @@ fn message_content(frame: &Value) -> Option<String> {
 }
 
 pub struct ParseState {
-    events: Option<EventSink>,
+    pub(crate) events: Option<EventSink>,
     turn_no: u32,
     codex_thread_settings: Option<String>,
     codex_diagnostic: bool,
     unsafe_to_continue: bool,
     saw_final_envelope: bool,
+    freehand: freehand::TurnState,
     auto_resumes: u8,
     claude_replayed_user: Option<String>,
     pub tracker: Option<SlotTracker>,
@@ -230,6 +234,18 @@ impl Default for ParseState {
 }
 
 impl ParseState {
+    /// Only structured runtime readback belongs here, never launch arguments.
+    pub fn report_config(&mut self, model: Option<&str>, effort: Option<&str>) {
+        let model = model.and_then(crate::telemetry::model_id);
+        if let Some(name) = model {
+            self.used_model = Some(name.to_owned());
+        }
+        if let Some(sink) = &self.events {
+            sink.observe(|rec, _| rec.report_config(model, effort));
+        }
+    }
+
+
     fn adapter_error(&mut self, error: &Value) {
         self.is_error = true;
         self.quota_limited |= error["code"] == 429
@@ -316,6 +332,7 @@ impl ParseState {
             codex_diagnostic: false,
             unsafe_to_continue: false,
             saw_final_envelope: false,
+            freehand: Default::default(),
             auto_resumes: 0,
             claude_replayed_user: None,
             http_reasoning_seen: false,
@@ -332,6 +349,9 @@ pub trait HarnessAdapter: Send + Sync {
     fn strengths(&self) -> &str;
     fn is_available(&self) -> bool;
     fn binary_display(&self) -> String;
+
+    /// HTTP adapters can send a concrete default even when the caller omits a model.
+    fn requested_default_model(&self) -> Option<&str> { None }
 
     fn model_inventory(&self) -> Option<HarnessInventory> {
         None
@@ -421,6 +441,7 @@ pub fn registry() -> Vec<Box<dyn HarnessAdapter>> {
     let mut list: Vec<Box<dyn HarnessAdapter>> = vec![
         Box::new(codex::CodexAdapter),
         Box::new(claude::ClaudeAdapter),
+        Box::new(freehand::FreehandAdapter),
         Box::new(trae::TraeAdapter),
         Box::new(zcode::ZCodeAdapter),
         Box::new(deepseek::DeepSeekAdapter::default()),
@@ -428,6 +449,9 @@ pub fn registry() -> Vec<Box<dyn HarnessAdapter>> {
         Box::new(pi::pi_adapter()),
     ];
     for c in custom::load_custom_adapters() {
+        if c.id() == "freehand" {
+            continue;
+        }
         if let Some(pos) = list.iter().position(|a| a.id() == c.id()) {
             list[pos] = Box::new(c);
         } else {
@@ -435,6 +459,9 @@ pub fn registry() -> Vec<Box<dyn HarnessAdapter>> {
         }
     }
     for c in http_client::load_http_adapters() {
+        if c.id() == "freehand" {
+            continue;
+        }
         if let Some(pos) = list.iter().position(|a| a.id() == c.id()) {
             list[pos] = Box::new(c);
         } else {
@@ -1679,6 +1706,9 @@ impl DispatchEnv {
                 full_body.push_str(&outcome.stderr_tail);
             }
 
+            if let Some(error) = &state.freehand.protocol_error {
+                full_body.push_str(&format!("\n\n[protocol error]\n{error}"));
+            }
             let display_body = if !failed && no_stdout {
                 "(completed with empty stdout)"
             } else {
@@ -1705,6 +1735,17 @@ impl DispatchEnv {
             };
             if let Some(settings) = &state.codex_thread_settings {
                 meta.push(settings.clone());
+            }
+            if route.harness == "freehand" {
+                if let Some(e) = &req.effort {
+                    meta.push(format!("requested_effort={e}"));
+                }
+                if let Some(e) = &state.freehand.initial_effort {
+                    meta.push(format!("initial_session_effort={e}"));
+                }
+                if let Some(usage) = &state.freehand.usage {
+                    meta.push(usage.clone());
+                }
             }
             if state.auto_resumes > 0 {
                 meta.push(format!("auto_resumes={}", state.auto_resumes));
@@ -1992,22 +2033,20 @@ fn run_turns(
             return Err("cancelled before worker launch".into());
         }
         let turns_before = prep.state.turn_no;
-        if prep.adapter.id() == "codex" {
-            if let Some(sink) = &prep.state.events {
-                let settings = codex::CodexSettings::from_request(prep.req);
-                sink.observe(|rec, _| {
-                    rec.begin(
-                        settings.effort.as_deref(),
-                        settings.service_tier.as_deref(),
-                        prep.req.session_id.is_some(),
-                    );
-                    rec.seed_prompt(&prep.req.prompt);
-                    true
-                });
-            }
+        if let Some(sink) = &prep.state.events {
+            let req = &prep.req;
+            let tier = (prep.adapter.id() == "codex").then_some(req.service_tier.as_deref()).flatten();
+            let model = req.model.as_deref().or_else(|| prep.adapter.requested_default_model());
+            sink.observe(|rec, _| {
+                rec.begin_config(model, req.effort.as_deref(), tier, req.session_id.is_some());
+                rec.seed_prompt(&req.prompt);
+                true
+            });
         }
         let app_outcome =
-            if prep.adapter.id() == "codex" && handle.steering_mode() == Steering::Live {
+            if doubao_acp::enabled(prep.adapter.id(), prep.req) {
+                Some(doubao_acp::run(prep.req, prep.spec, prep.state, &handle, deadline, dispatch_cancel.clone())?)
+            } else if prep.adapter.id() == "codex" && handle.steering_mode() == Steering::Live {
                 codex_app_server::run(
                     prep.req,
                     prep.spec,
@@ -2047,6 +2086,17 @@ fn run_turns(
         exec.duration_ms = start.elapsed().as_millis() as u64;
         if dispatch_cancel.load(Ordering::Acquire) || handle.cancel.load(Ordering::Acquire) {
             exec.cancelled = true;
+        }
+        if prep.adapter.id() == "freehand"
+            && !exec.cancelled
+            && !exec.timed_out
+            && !exec.idle_timed_out
+            && exec.exit_code == 0
+            && !prep.state.saw_final_envelope
+        {
+            prep.state.is_error = true;
+            prep.state.freehand.protocol_error =
+                Some("structured stdout ended without terminal result envelope".into());
         }
         let reply = turn_reply(prep.spec, prep.state);
         if recovery::can_retry(prep, &exec, turns_before, max_auto_resumes, deadline) {
@@ -2261,9 +2311,11 @@ fn prepare_followup(
     *prep.spec = spec;
     state.raw_tail = TailBuffer::new(32 * 1024);
     state.last_message = None;
+    state.used_model = None;
     state.codex_thread_settings = None;
     state.codex_diagnostic = false;
     state.saw_final_envelope = false;
+    state.freehand = Default::default();
     Ok(())
 }
 
@@ -2281,6 +2333,7 @@ fn native_session(harness: &str, sid: &str) -> Option<AgentEvent> {
     let prefix = match harness {
         "codex" => "codex resume",
         "claude" => "claude --resume",
+        "freehand" => "freehand --resume",
         "trae" if discovery::bins().trae_is_legacy => "traecli --resume",
         "trae" => "traecli resume",
         "zcode"

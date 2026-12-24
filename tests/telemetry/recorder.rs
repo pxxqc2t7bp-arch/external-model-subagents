@@ -432,3 +432,82 @@ fn cli_turns_accumulate_without_treating_zero_output_as_missing() {
         json!({"input_tokens":206,"output_tokens":0})
     );
 }
+
+#[test]
+fn cross_harness_config_survives_cold_read_and_resets_on_resume() {
+    use crate::harness::ParseState;
+    for harness in [
+        "claude", "zcode", "trae", "doubao", "custom", "freehand", "codex",
+    ] {
+        let id = crate::stream::next_call_id();
+        let sink = EventSink::new(Journal::create(&id).unwrap());
+        let mut state = ParseState::new();
+        state.events = Some(sink.clone());
+        let load_run = || {
+            let mut run = json!({"harness":harness,"model":"alias"});
+            enrich(&id, &mut run);
+            run["monitor"].take()
+        };
+        sink.observe(|r, _| r.begin_config(Some("alias"), Some("Max"), None, false));
+        let first = load_run();
+        assert_eq!(first["config_version"], 1);
+        assert_eq!(first["requested"], json!({"model":"alias","effort":"max"}));
+        assert_eq!(first["confirmed"], json!({}));
+        state.report_config(Some("provider/actual-1"), None);
+        state.report_config(None, Some("high"));
+        state.report_config(Some("bad\nmodel"), Some("bad effort"));
+        assert_eq!(state.used_model.as_deref(), Some("provider/actual-1"));
+        for _ in 0..40 {
+            sink.emit(AgentEvent::Log {
+                text: "x".repeat(4000),
+            });
+        }
+        sink.emit(AgentEvent::Status {
+            state: "completed".into(),
+            duration_ms: 40, execution_state: "completed".into(), delivery_state: Default::default(), has_patch:false,
+        });
+        CACHE.lock().unwrap().retain(|entry| entry.id != id);
+        let cold = load_run();
+        assert_eq!(cold["requested"], first["requested"]);
+        assert_eq!(
+            cold["confirmed"],
+            json!({"model":"provider/actual-1","effort":"high"})
+        );
+        sink.observe(|r, _| r.begin_config(Some("alias"), None, None, true));
+        let resumed = load_run();
+        assert_eq!(resumed["confirmed"], json!({}));
+        assert_eq!(resumed["requested"], json!({"model":"alias"}));
+        std::fs::remove_file(crate::events::journal_path(&id).unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn old_non_codex_logs_never_become_configuration() {
+    let id = crate::stream::next_call_id();
+    let sink = EventSink::new(Journal::create(&id).unwrap());
+    sink.emit(AgentEvent::Log {
+        text: "Codex thread effort=max service_tier=priority".into(),
+    });
+    let mut run = json!({"harness":"claude","model":"alias"});
+    enrich(&id, &mut run);
+    let mut expected = empty();
+    expected["requested"]["model"] = "alias".into();
+    assert_eq!(run["monitor"]["confirmed"], expected["confirmed"]);
+    assert_eq!(run["monitor"]["requested"], expected["requested"]);
+    std::fs::remove_file(crate::events::journal_path(&id).unwrap()).unwrap();
+}
+
+#[test]
+fn exec_reports_model_without_reusing_stale_app_server_confirmation() {
+    let mut r = Recorder::default();
+    r.begin_config(Some("alias"), Some("xhigh"), Some("fast"), false);
+    r.thread(&json!({"model":"old","reasoningEffort":"max","serviceTier":"priority"}));
+    r.fallback();
+    assert!(r.cli(&json!({"type":"thread.started","model":"actual"}), 1));
+    let snapshot = project(r.snapshot());
+    assert_eq!(snapshot["confirmed"], json!({"model":"actual"}));
+    assert_eq!(
+        snapshot["requested"],
+        json!({"model":"alias","effort":"xhigh","service_tier":"priority"})
+    );
+}

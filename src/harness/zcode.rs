@@ -1,5 +1,6 @@
 //! ZCode CLI adapter (`zcode -p` standalone binary or `node zcode.cjs -p`).
 
+use super::cli_config::{config_args, reported_effort};
 use crate::harness::catalog::HarnessInventory;
 use crate::harness::discovery::{bins, home_dir};
 use crate::harness::{
@@ -38,9 +39,6 @@ impl HarnessAdapter for ZCodeAdapter {
     }
 
     fn build_base(&self, req: &RunRequest) -> Result<CommandSpec, String> {
-        if req.model.is_some() {
-            return Err("zcode headless mode (-p) does not support overriding --model; omit model to use ZCode's configured default or switch via /model in TUI".into());
-        }
         let b = bins();
         let (program, mut args) = if let Some(ref bin) = b.zcode_standalone {
             (bin.clone(), Vec::new())
@@ -50,6 +48,7 @@ impl HarnessAdapter for ZCodeAdapter {
             return Err("zcode CLI not found".into());
         };
 
+        let flags = config_args("zcode", &program, &args, req)?;
         let mode = match req.mode {
             WorkMode::Plan => "plan",
             WorkMode::Write => "edit",
@@ -64,8 +63,8 @@ impl HarnessAdapter for ZCodeAdapter {
             "--cwd".into(),
             req.cwd.to_string_lossy().into_owned(),
             "--no-color".into(),
-            "--json".into(),
         ]);
+        args.extend(flags);
 
         if let Some(ref sid) = req.session_id {
             if sid.eq_ignore_ascii_case("last") {
@@ -146,9 +145,18 @@ impl HarnessAdapter for ZCodeAdapter {
         Ok(())
     }
 
+    fn on_stdout_line_bounded(&self, line: &str, truncated: bool, state: &mut ParseState) {
+        if !truncated {
+            self.on_stdout_line(line, state);
+        }
+    }
+
     fn on_stdout_line(&self, line: &str, state: &mut ParseState) {
         let trimmed = line.trim();
-        state.raw_tail.push_contiguous_line(line.trim_end());
+        // Keep compact stream envelopes (including tool inputs) out of the raw tail.
+        if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
+            state.raw_tail.push_contiguous_line(line.trim_end());
+        }
         let json = if trimmed.starts_with('{') && trimmed.ends_with('}') {
             trimmed
         } else if trimmed == "}" {
@@ -160,6 +168,42 @@ impl HarnessAdapter for ZCodeAdapter {
         };
         match serde_json::from_str::<Value>(json) {
             Ok(v) => {
+                // Stream payloads also carry prompt text and tool results. Consume
+                // only the runtime's model request metadata, never log a raw payload.
+                if let Some(payload) = v.get("payload") {
+                    if v["type"] == "session.updated"
+                        && payload["messageCount"].is_u64()
+                        && v["parentToolUseId"].is_null()
+                        && v["parent_tool_use_id"].is_null()
+                        && state
+                            .session_id
+                            .as_deref()
+                            .is_none_or(|id| v["sessionId"] == id)
+                    {
+                        state.report_config(payload["modelId"].as_str(), reported_effort(payload));
+                    }
+                    return;
+                }
+                if v["parent_tool_use_id"].is_null() && v["parentToolUseId"].is_null() {
+                    let report = match v["type"].as_str() {
+                        Some("system") if v["subtype"].is_null() || v["subtype"] == "init" => {
+                            Some(&v)
+                        }
+                        Some("assistant") => Some(&v["message"]),
+                        Some("result") => Some(&v),
+                        None if v["response"].is_string() || v["result"].is_string() => Some(&v),
+                        _ => None,
+                    };
+                    if let Some(report) = report {
+                        let model = report["model"]
+                            .as_str()
+                            .or_else(|| report["modelId"].as_str());
+                        state.report_config(
+                            model,
+                            reported_effort(report).or_else(|| reported_effort(&v)),
+                        );
+                    }
+                }
                 crate::usage::set_openai_or_generic_usage(&mut state.usage, &v);
                 if let Some(id) = v["sessionId"].as_str().or_else(|| v["session_id"].as_str()) {
                     state.session_id = Some(id.into());

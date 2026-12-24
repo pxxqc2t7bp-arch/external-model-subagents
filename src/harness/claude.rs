@@ -3,6 +3,7 @@
 //! Uses `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` for `project_rules: "off"` so disabling `CLAUDE.md`
 //! remains 100% decoupled from `.mcp.json`, skills, and plugins.
 
+use super::cli_config::{config_args, reported_effort};
 use crate::events::{AgentEvent, ToolKind};
 use crate::harness::catalog::{build_claude_mcp_config, HarnessInventory};
 use crate::harness::discovery::bins;
@@ -101,12 +102,7 @@ impl HarnessAdapter for ClaudeAdapter {
                 "--replay-user-messages".into(),
             ]);
         }
-        if let Some(ref m) = req.model {
-            args.extend(["--model".into(), m.clone()]);
-        }
-        if let Some(ref eff) = req.effort {
-            args.extend(["--effort".into(), eff.clone()]);
-        }
+        args.extend(config_args("claude", &bin, &[], req)?);
         if !req.keep_session && req.session_id.is_none() {
             args.push("--no-session-persistence".into());
         } else {
@@ -280,8 +276,23 @@ impl HarnessAdapter for ClaudeAdapter {
                     .filter(|id| !id.is_empty())
                     .map(str::to_owned);
             }
-            if let Some(m) = v.get("model").and_then(Value::as_str) {
-                state.used_model = Some(m.to_string());
+            let report = match v["type"].as_str() {
+                Some("system") if v["subtype"] == "init" => Some(&v),
+                Some("assistant") => Some(&v["message"]),
+                Some("result") => Some(&v),
+                _ => None,
+            };
+            if let Some(report) = report {
+                let model = report["model"].as_str().or_else(|| {
+                    // A multi-model aggregate cannot identify the main assistant.
+                    let usage = report["modelUsage"].as_object()?;
+                    (v["type"] == "result" && state.used_model.is_none() && usage.len() == 1)
+                        .then(|| usage.keys().next().unwrap().as_str())
+                });
+                state.report_config(
+                    model,
+                    reported_effort(report).or_else(|| reported_effort(&v)),
+                );
             }
             if v.get("is_error").and_then(Value::as_bool) == Some(true) {
                 state.is_error = true;

@@ -543,8 +543,9 @@ const renderers = {
   started(run, e) {
     run.info = e;
     if (run.tabHarness) run.tabHarness.textContent = e.harness;
-    const label = [e.harness, e.model, e.mode, e.transport].filter(Boolean).join(' · ');
-    entry(run, e, '启动', 'start', 'compact').append(el('code', '', label));
+    run.startLabel = el('code');
+    entry(run, e, '启动', 'start', 'compact').append(run.startLabel);
+    updateStart(run);
   },
   transport(run, e) {
     Object.assign(run.info, {steering: e.steering, transport: e.transport});
@@ -616,7 +617,7 @@ function newRun(summary, index, multi) {
   panel.append(log);
   $('timeline').insertBefore(panel, $('new'));
   const run = {
-    id: summary.call_id, turnId: summary.turn_id, label, task, panel, log, info: {}, status: summary.status, seq: 0,
+    id: summary.call_id, turnId: summary.turn_id, label, task, panel, log, info: {}, monitor: summary.monitor, status: summary.status, seq: 0,
     start: performance.now(), done: false, follow: true, unread: false,
     draft: '', notice: '', connection: '', cancelRequested: false
   };
@@ -725,7 +726,14 @@ function appendPage(run, page) {
   let changed = false;
   for (const event of page.events) {
     if (!Number.isSafeInteger(event.seq) || event.seq <= run.seq) continue;
-    if (event.type === 'monitor') { run.seq = event.seq; continue; }
+    if (event.type === 'monitor') {
+      if (event.monitor?.config_version === 1) {
+        run.monitor = event.monitor;
+        updateStart(run);
+      }
+      run.seq = event.seq;
+      continue;
+    }
     if (event.type !== 'tool_call' && event.type !== 'tool_result') run.group = null;
     if (Number.isFinite(event.t)) run.start = Math.min(run.start, performance.now() - event.t);
     if (Object.hasOwn(renderers, event.type)) renderers[event.type](run, event);
@@ -773,6 +781,22 @@ function stateTone(state) {
   if (state === 'completed') return 'success';
   return state === 'running' ? 'active' : '';
 }
+function runConfig(run) {
+  const m = run.monitor;
+  if (m?.config_version !== 1) return run.info.model;
+  const value = key => {
+    const actual = m.confirmed?.[key]?.trim();
+    const requested = m.requested?.[key]?.trim();
+    return actual || (requested ? requested + '（请求值）' : '未上报');
+  };
+  return value('model') + ' · Effort ' + value('effort');
+}
+function updateStart(run) {
+  const e = run.info;
+  if (run.tab) run.tab.title = [e.harness, runConfig(run)].filter(Boolean).join(' · ');
+  if (run.startLabel) run.startLabel.textContent =
+    [e.harness, runConfig(run), e.mode, e.transport].filter(Boolean).join(' · ');
+}
 function refresh() {
   const run = active;
   const state = run?.status;
@@ -780,7 +804,7 @@ function refresh() {
   const steering = run?.info.steering;
   $('harness').textContent = run?.info.harness || '';
   $('harness').title = $('harness').textContent;
-  const meta = run?.info.harness ? [run.info.model || '默认模型', run.info.mode].filter(Boolean).join(' · ') : '';
+  const meta = run?.info.harness ? [runConfig(run) || '默认模型', run.info.mode].filter(Boolean).join(' · ') : '';
   $('model').textContent = meta;
   $('model').title = meta;
   $('state').textContent = running && run.cancelRequested ? '正在取消' :

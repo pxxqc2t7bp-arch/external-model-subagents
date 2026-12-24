@@ -69,7 +69,7 @@
         },
         "harness": {
           "type": "string",
-          "description": "codex, claude, trae, zcode, auto or another installed harness."
+          "description": "codex, claude, freehand, trae, zcode, auto or another installed harness."
         },
         "idle_timeout_ms": {
           "description": "Default 600000, 0 disables.",

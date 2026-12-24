@@ -1774,11 +1774,23 @@ function renderEvent(view, ev) {
       break;
     }
     case 'started': {
-      const info = [ev.harness, ev.model, ev.mode, ev.transport].filter(Boolean).join(' · ');
-      const prior=earlierRuns(view.summary).at(-1);
-      const label=()=>!prior?tr('启动','Started'):modelOf(prior)===modelOf(view.summary)?
-        tr('继续原会话','Resume session'):tr('切换模型','Switch model')+' · '+modelOf(prior)+' → '+modelOf(view.summary);
-      addEntry(view, ev, label, 'start', 'compact').append(el('code', '', info));
+      const info = el('code');
+      const label = () => {
+        const prior = earlierRuns(view.summary).at(-1);
+        if (!prior) return tr('启动','Started');
+        return switched(prior,view.summary)
+          ? tr('切换模型','Switch model')+' · '+modelOf(prior)+' → '+modelOf(view.summary)
+          : tr('继续原会话','Resume session');
+      };
+      const body = addEntry(view, ev, label, 'start', 'compact');
+      body.append(info);
+      view.updateStart = () => {
+        const run = view.summary;
+        const config = run.monitor?.config_version === 1 ? historyConfig(run) : ev.model;
+        info.textContent = [ev.harness, config, ev.mode, ev.transport].filter(Boolean).join(' · ');
+        body.firstChild.textContent = label();
+      };
+      view.updateStart();
       break;
     }
     case 'transport': {
@@ -1957,10 +1969,24 @@ function configValue(settings,key,requested=false) {
   if(val==='default') return tr('关','Off');
   return unknown();
 }
+function reportedValue(settings,key) {
+  const value=settings?.[key];
+  return typeof value==='string' ? value.trim() : '';
+}
+function displayConfig(run,key,mark=true) {
+  const m=run.monitor;
+  if(m?.config_version!==1) return key==='model'
+    ? m?.confirmed?.model||run.model||run.harness : configValue(m?.confirmed,key);
+  const actual=reportedValue(m.confirmed,key);
+  if(actual)return actual;
+  const requested=reportedValue(m.requested,key);
+  if (!mark) return requested;
+  return requested ? requested+tr('（请求值）',' (requested)') : unknown();
+}
 function runtime(run) {
   const confirmed=run.monitor?.confirmed;
   const effort=el('span','','Effort ');
-  effort.append(el('b','',configValue(confirmed,'effort')));
+  effort.append(el('b','',displayConfig(run,'effort')));
   const on=['priority','fast'].includes(confirmed?.service_tier);
   const fast=el('span',on?'fast-on':'',on?'ϟ Fast ':'Fast ');
   fast.append(el('b','',configValue(confirmed,'service_tier')));
@@ -2065,7 +2091,10 @@ function showMetrics(run) {
   $('config-head').replaceChildren(head);
   const rows=['model','effort','service_tier'].map((key,i)=>{
     const row=el('tr');
-    row.append(el('th','',[tr('模型','Model'),'Effort','Fast'][i]),el('td','',configValue(m.requested,key,true)),el('td','',configValue(m.confirmed,key)));
+    const cell=(settings,requested=false)=>m.config_version===1 && key!=='service_tier'
+      ? reportedValue(settings,key)||(requested ? tr('未指定','Not specified') : unknown())
+      : configValue(settings,key,requested);
+    row.append(el('th','',[tr('模型','Model'),'Effort','Fast'][i]),el('td','',cell(m.requested,true)),el('td','',cell(m.confirmed)));
     return row;
   });
   $('config-body').replaceChildren(...rows);
@@ -2142,7 +2171,14 @@ $('rename-form').onsubmit=async event=>{
 };
 // Keep journals, event cursors and controls keyed by call_id. Only an explicit
 // resume can extend a card, and a live sibling must never disappear.
-const modelOf = r => r.monitor?.confirmed?.model || r.model || r.harness;
+const modelOf = r => displayConfig(r,'model');
+function switched(a,b) {
+  const from=displayConfig(a,'model',false), to=displayConfig(b,'model',false);
+  return from && to && from!==to;
+}
+function historyConfig(r) {
+  return r.monitor?.config_version===1 ? modelOf(r)+' · Effort '+displayConfig(r,'effort') : modelOf(r);
+}
 function sessionCards(list) {
   const tails=new Map(), chains=new Map();
   for(const r of [...list].sort((a,b)=>a.started_ms-b.started_ms)){
@@ -2197,7 +2233,7 @@ function showHistory(run) {
   $('elapsed-label').textContent=combined?tr('累计执行','Total'):'E2E';
   if(box.hidden)return;
   const key=JSON.stringify([document.documentElement.lang,run.call_id,
-    chain.map(r=>[r.call_id,r.started_ms,modelOf(r),r.status,r.duration_ms])]);
+    chain.map(r=>[r.call_id,r.started_ms,historyConfig(r),r.status,r.duration_ms])]);
   if(key===state.historyKey)return;
   state.historyKey=key;
   $('history-title').textContent=tr('执行历史','Run history')+' · '+chain.length+' · '+
@@ -2205,9 +2241,9 @@ function showHistory(run) {
   $('history-list').replaceChildren(...chain.map((r,i)=>{
     const button=el('button');
     const time=new Date(r.started_ms).toLocaleTimeString(document.documentElement.lang,{hour12:false});
-    const label=!i?tr('开始','Start'):modelOf(chain[i-1])===modelOf(r)?
+    const label=!i?tr('开始','Start'):!switched(chain[i-1],r)?
       tr('继续','Resume'):tr('切换模型','Switch model');
-    button.append(el('time','',time),el('span','',label+' · '+modelOf(r)),
+    button.append(el('time','',time),el('span','',label+' · '+historyConfig(r)),
       el('span','',(STATUS_LABEL[r.status]||r.status)+(r.duration_ms!=null?' '+fmtClock(r.duration_ms):'')));
     button.setAttribute('aria-current',String(r===run));
     button.title=taskName(r)+' · '+r.call_id;
@@ -2239,7 +2275,7 @@ function renderRunList() {
   // Preserve focus and click targets when a poll only advances the clock.
   const key=JSON.stringify([document.documentElement.lang,wide,state.filter,state.selectedId,
     visible.map(r=>[r.call_id,r.group_id,taskName(r),r.status,r.model,r.harness,r.duration_ms,historyFor(r).map(p=>[p.call_id,p.duration_ms]),
-      wide?r.monitor:r.monitor?.confirmed])]);
+      wide?r.monitor:[r.monitor?.config_version,r.monitor?.requested,r.monitor?.confirmed]])]);
   if(state.listKey===key)return;
   state.listKey=key;
   const prev=document.activeElement?.closest('.run-item')?.dataset.id;
@@ -2266,7 +2302,7 @@ function renderRunList() {
       dot.dataset.s=run.status;
       const status=el('span','',STATUS_LABEL[run.status]||run.status);
       status.dataset.state=run.status;
-      top.append(dot,status,el('span','model',run.monitor?.confirmed?.model||run.model||run.harness),el('time','',displayElapsed(run)));
+      top.append(dot,status,el('span','model',displayConfig(run,'model')),el('time','',displayElapsed(run)));
       const config=el('span','runtime');
       config.append(...runtime(run));
       main.append(top,el('span','run-item-title',taskName(run)),config);
@@ -2353,8 +2389,10 @@ function renderHeaderAndFooter() {
   $('drawer-dot').dataset.s = s.status;
 
   $('meta-harness').textContent = s.harness || 'unknown';
-  $('meta-model').textContent = s.monitor?.confirmed?.model || s.model || s.harness;
-  $('meta-model').title = s.monitor?.confirmed?.model ? tr('线程回报','Thread report') :
+  view.updateStart?.();
+  $('meta-model').textContent = displayConfig(s,'model');
+  $('meta-model').title = s.monitor?.config_version===1 ? $('meta-model').textContent :
+    s.monitor?.confirmed?.model ? tr('线程回报','Thread report') :
     s.model ? tr('派发模型','Requested model') : tr('执行器','Harness');
   $('meta-mode').textContent = [s.mode, s.transport].filter(Boolean).join(' · ');
   $('meta-mode').hidden = !s.mode && !s.transport;

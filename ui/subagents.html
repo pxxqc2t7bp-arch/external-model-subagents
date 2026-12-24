@@ -34,6 +34,7 @@ button, select { font: 12px/1.3 var(--font); color: var(--fg2); cursor: pointer;
 .turn-sel, .pill-btn, .copy-btn { border: 1px solid var(--bd); background: var(--fill); border-radius: 6px; }
 .turn-sel { max-width: 56%; min-width: 110px; padding: 4px 8px; color: var(--fg); }
 .meta, .verdict, .ftr { font-size: 12px; color: var(--fg2); }
+#hdr-meta { overflow: hidden; text-overflow: ellipsis; }
 .meta { margin-left: auto; gap: 7px; white-space: nowrap; overflow: hidden; }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--fg3); }
 .dot.running, .dot.completed { background: var(--ok); }
@@ -310,9 +311,21 @@ details.trace[open] > summary .chev { transform: rotate(90deg); }
       const btn = state.tabNodes.get(s.slot);
       if (!btn) continue;
       btn.setAttribute('aria-selected', String(current && s.slot === current.slot));
+      btn.title = [s.harness, slotConfig(s)].filter(Boolean).join(' · ');
       btn.children[0].className = `dot ${s.state || ''}`;
       btn.children[1].textContent = s.role && s.role !== 'worker' ? s.role : (s.label || `#${s.slot + 1}`);
     }
+  }
+
+  function slotConfig(slot) {
+    const m = slot.monitor;
+    if (m?.config_version !== 1) return slot.model;
+    const value = key => {
+      const actual = m.confirmed?.[key]?.trim();
+      const requested = m.requested?.[key]?.trim();
+      return actual || (requested ? requested + '（请求值）' : '未上报');
+    };
+    return value('model') + ' · Effort ' + value('effort');
   }
 
   function render() {
@@ -333,7 +346,9 @@ details.trace[open] > summary .chev { transform: rotate(90deg); }
     const slot = activeSlot() || { slot: 0, state: turn.state, steps: [], steps_total: 0, reply_md: '' };
     state.slotId = slot.slot;
 
-    setText('hdr-meta', [slot.harness, slot.model, turn.mode].filter(Boolean).join(' · '));
+    const meta = [slot.harness, slotConfig(slot), turn.mode].filter(Boolean).join(' · ');
+    setText('hdr-meta', meta);
+    $('hdr-meta').title = meta;
     $('hdr-dot').className = `dot ${turn.state || ''}`;
     setText('hdr-state', fmtState(turn.state));
     setText('verdict', turn.verdict || '');

@@ -34,6 +34,35 @@ impl CodexSettings {
     }
 }
 
+pub(super) fn validate_effort(req: &RunRequest, inv: &HarnessInventory) -> Result<(), String> {
+    let Some(level) = &req.effort else {
+        return Ok(());
+    };
+    // A resumed session or another provider may select a different default.
+    let model = req.model.as_ref().or_else(|| {
+        if req.session_id.is_none() {
+            inv.default_model.as_ref()
+        } else {
+            None
+        }
+    });
+    let provider = inv.default_provider.as_deref().unwrap_or("openai");
+    if let Some(model) = model.filter(|_| req.provider.as_deref().unwrap_or(provider) == provider) {
+        if let Some(levels) = inv.model_efforts.get(model) {
+            return if levels.iter().any(|s| s.eq_ignore_ascii_case(level)) {
+                Ok(())
+            } else {
+                Err(format!("codex: unsupported effort '{level}' for model '{model}' (supported: {levels:?})"))
+            };
+        }
+    }
+    match level.to_ascii_lowercase().as_str() {
+        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+        | "persistent" => Ok(()),
+        _ => Err(format!("codex: unsupported effort '{level}'")),
+    }
+}
+
 impl HarnessAdapter for CodexAdapter {
     fn id(&self) -> &str {
         "codex"
@@ -106,6 +135,7 @@ impl HarnessAdapter for CodexAdapter {
         _req: &RunRequest,
         spec: &mut CommandSpec,
     ) -> Result<(), String> {
+        validate_effort(_req, inv)?;
         let mut flags = Vec::new();
         for name in &inv.blocked_mcps {
             flags.extend([
@@ -230,6 +260,7 @@ pub(super) fn parse_exec_event(v: &Value, state: &mut ParseState) {
     }
     match ty {
         Some("thread.started") => {
+            state.used_model = v["model"].as_str().and_then(crate::telemetry::model_id).map(str::to_owned);
             if let Some(id) = v["thread_id"].as_str() {
                 state.session_id = Some(id.into());
             }

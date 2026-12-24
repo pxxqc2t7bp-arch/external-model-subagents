@@ -192,11 +192,61 @@ impl HttpHarnessAdapter {
         }
     }
 
+    fn settings(&self, model: &str, effort: Option<&str>) -> Result<Value, String> {
+        if model.trim().is_empty()
+            || (!self.models.is_empty() || self.id == "pi")
+                && !self.default_model.eq_ignore_ascii_case(model)
+                && !self.models.iter().any(|m| m.eq_ignore_ascii_case(model))
+        {
+            return Err(format!("{}: unsupported model '{model}'", self.id));
+        }
+        let Some(effort) = effort else {
+            return Ok(json!({}));
+        };
+        let unsupported = || {
+            format!(
+                "{}: unsupported effort '{effort}' for model '{model}'",
+                self.id
+            )
+        };
+        let model = model.rsplit('/').next().unwrap_or(model);
+        match self.id.as_str() {
+            "pi" => Err(unsupported()),
+            "deepseek" => match effort {
+                "none" => Ok(json!({"thinking":{"type":"disabled"}})),
+                "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" => {
+                    Ok(json!({"thinking":{"type":"enabled"},"reasoning_effort":effort}))
+                }
+                _ => Err(unsupported()),
+            },
+            "kimi" => match (model, effort) {
+                ("kimi-k3" | "kimi-k3.1-pro" | "kimi-k3.2-flash", "low" | "high" | "max")
+                | ("kimi-k3.2-flash", "medium" | "xhigh") => Ok(json!({"reasoning_effort":effort})),
+                ("kimi-k2.5", "none") => Ok(json!({"thinking":{"type":"disabled"}})),
+                _ => Err(unsupported()),
+            },
+            _ => match (self.format, effort) {
+                (
+                    HttpFormat::OpenAiSse,
+                    "none" | "minimal" | "low" | "medium" | "high" | "xhigh",
+                ) => Ok(json!({"reasoning_effort":effort})),
+                (HttpFormat::AnthropicSse, "low" | "medium" | "high" | "xhigh" | "max") => {
+                    Ok(json!({"output_config":{"effort":effort}}))
+                }
+                _ => Err(unsupported()),
+            },
+        }
+    }
+
     pub(super) fn build_request(
         &self,
         req: &RunRequest,
         key_env: &str,
     ) -> Result<CommandSpec, String> {
+        let model = req.model.as_deref().unwrap_or(&self.default_model);
+        let mut body = self.settings(model, req.effort.as_deref())?;
+        body["model"] = json!(model);
+        body["stream"] = json!(true);
         let unavailable = |msg| RichError::new(ErrorKind::HarnessUnavailable, msg).to_string();
         let program =
             find_binary("curl", Some("CURL_BIN")).ok_or_else(|| unavailable("curl not found"))?;
@@ -204,28 +254,27 @@ impl HttpHarnessAdapter {
             .ok()
             .filter(|s| !s.is_empty() && !s.contains(['\r', '\n']))
             .ok_or_else(|| unavailable("HTTP harness API key is missing or invalid"))?;
-        let model = req.model.as_deref().unwrap_or(&self.default_model);
         let user = json!({"role": "user", "content": req.effective_prompt});
-        let (auth, body) = match self.format {
+        let auth = match self.format {
             HttpFormat::OpenAiSse => {
                 let mut messages = Vec::with_capacity(2);
                 if let Some(patch) = &req.worker_system_patch {
                     messages.push(json!({"role": "system", "content": patch}));
                 }
                 messages.push(user);
-                let mut body = json!({"model": model, "messages": messages, "stream": true});
+                body["messages"] = messages.into();
                 if self.include_usage {
                     body["stream_options"] = json!({"include_usage": true});
                 }
-                (format!("Authorization: Bearer {key}"), body)
+                format!("Authorization: Bearer {key}")
             }
             HttpFormat::AnthropicSse => {
-                let mut body =
-                    json!({"model": model, "messages": [user], "stream": true, "max_tokens": 4096});
+                body["messages"] = json!([user]);
+                body["max_tokens"] = 4096.into();
                 if let Some(patch) = &req.worker_system_patch {
                     body["system"] = json!(patch);
                 }
-                (format!("x-api-key: {key}"), body)
+                format!("x-api-key: {key}")
             }
         };
         let mut config = format!("url = \"{}\"\nrequest = \"POST\"\nproto = \"=http,https\"\ngloboff\nheader = \"Content-Type: application/json\"\nheader = \"{}\"\n", config_escape(&self.endpoint), config_escape(&auth));
@@ -284,6 +333,9 @@ impl HarnessAdapter for HttpHarnessAdapter {
     fn model_inventory(&self) -> Option<HarnessInventory> {
         Some(self.inventory("api_key"))
     }
+    fn requested_default_model(&self) -> Option<&str> {
+        Some(&self.default_model)
+    }
     fn response_key_env(&self) -> Option<&str> {
         Some(&self.api_key_env)
     }
@@ -330,11 +382,16 @@ impl HarnessAdapter for HttpHarnessAdapter {
         if state.is_error {
             return;
         }
-        if state.used_model.is_none() {
-            state.used_model = v["model"]
-                .as_str()
-                .or(v["message"]["model"].as_str())
-                .map(String::from);
+        if v["type"] != "request" && v["is_error"] != true && v["type"] != "error" {
+            let model = v["model"].as_str().or(v["message"]["model"].as_str());
+            let effort = [&v, &v["message"]].into_iter().find_map(|item| {
+                super::cli_config::reported_effort(item)
+                    .or(item["output_config"]["effort"].as_str())
+                    .or(item["reasoning"]["effort"].as_str())
+            });
+            if model.is_some() || effort.is_some() {
+                state.report_config(model, effort);
+            }
         }
         let (reasoning, content) = match self.format {
             HttpFormat::OpenAiSse => {

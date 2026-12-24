@@ -29,8 +29,12 @@ impl DeepSeekAdapter {
                 endpoint: env::var("DEEPSEEK_BASE_URL")
                     .unwrap_or_else(|_| "https://api.deepseek.com/chat/completions".into()),
                 api_key_env: "DEEPSEEK_API_KEY".into(),
-                default_model: "deepseek-reasoner".into(),
-                models: vec!["deepseek-chat".into()],
+                default_model: "deepseek-flash".into(),
+                models: vec![
+                    "deepseek-v4-flash".into(),
+                    "deepseek-v4-flash-vision-exp".into(),
+                    "deepseek-v4-pro".into(),
+                ],
                 format: HttpFormat::OpenAiSse,
                 include_usage: false,
                 extra_headers: Vec::new(),
@@ -60,11 +64,17 @@ impl HarnessAdapter for DeepSeekAdapter {
                 .inventory(if self.bin.is_some() { "cli" } else { "api_key" }),
         )
     }
+    fn requested_default_model(&self) -> Option<&str> {
+        self.bin
+            .is_none()
+            .then_some(self.http.default_model.as_str())
+    }
     fn response_key_env(&self) -> Option<&str> {
         self.http.response_key_env()
     }
     fn build_base(&self, req: &RunRequest) -> Result<CommandSpec, String> {
         match &self.bin {
+            Some(_) if req.effort.is_some() => Err("deepseek chat CLI: unsupported effort".into()),
             Some(bin) => Ok(local_cli_command(bin, vec!["chat".into()], req)),
             None => self.http.build_base(req),
         }
@@ -75,6 +85,20 @@ impl HarnessAdapter for DeepSeekAdapter {
     fn on_stdout_line_bounded(&self, line: &str, truncated: bool, state: &mut ParseState) {
         if self.bin.is_some() {
             if let Ok(v) = serde_json::from_str(line) {
+                let v: serde_json::Value = v;
+                if !truncated
+                    && v["error"].is_null()
+                    && v["is_error"] != true
+                    && v["subtype"] != "error"
+                {
+                    super::custom::report_frame(
+                        &v,
+                        v["choices"].is_array()
+                            || v["result"].is_string()
+                            || v["usage"].is_object(),
+                        state,
+                    );
+                }
                 crate::usage::set_openai_or_generic_usage(&mut state.usage, &v);
                 if v.get("usage").is_none() && v.get("stats").is_none()
                     || v.get("choices").is_some()

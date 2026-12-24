@@ -1,5 +1,6 @@
 //! Trae Next (`exec`) and legacy coco (`-p --output-format stream-json`) adapter.
 
+use super::cli_config::{explicit_choices, reported_effort};
 use crate::harness::catalog::HarnessInventory;
 use crate::harness::codex::{build_exec, parse_exec_event, CodexAdapter};
 use crate::harness::discovery::bins;
@@ -8,6 +9,7 @@ use crate::harness::{
 };
 use crate::sandbox::CommandSpec;
 use serde_json::Value;
+use std::path::Path;
 
 pub struct TraeAdapter;
 
@@ -38,39 +40,21 @@ impl HarnessAdapter for TraeAdapter {
             .clone()
             .ok_or_else(|| "traecli not found".to_string())?;
 
-        if !bins().trae_is_legacy {
-            return build_exec(bin, self.id(), req);
+        let help = cli_help(&bin, &["--help"])?;
+        if flag(&help, "exec") {
+            // Keep v3 review, resume, provider, output file and stdin handling.
+            let flags = exec_settings(&bin, req, &help)?;
+            let mut base = req.clone();
+            base.model = None;
+            base.effort = None;
+            let mut spec = build_exec(bin, self.id(), &base)?;
+            spec.args.splice(1..1, flags);
+            return Ok(spec);
         }
-
-        let perm = match req.mode {
-            WorkMode::Plan => "plan",
-            WorkMode::Write => "default",
-            WorkMode::Full => "bypass_permissions",
-        };
-        let query_sec = (req.timeout_ms / 1000).max(15);
-
-        let mut args = vec![
-            "-p".to_string(),
-            "--output-format".into(),
-            "stream-json".into(),
-            "--permission-mode".into(),
-            perm.into(),
-        ];
-        if req.timeout_ms != 0 {
-            args.extend(["--query-timeout".into(), format!("{query_sec}s")]);
+        if !flag(&help, "--output-format") || !flag(&help, "--permission-mode") {
+            return Err("Trae: unsupported CLI, cannot enforce permissions".into());
         }
-
-        if let Some(ref m) = req.model {
-            args.extend(["-c".into(), format!("model.name={m}")]);
-        }
-        if let Some(ref sid) = req.session_id {
-            if sid.eq_ignore_ascii_case("last") {
-                args.push("--resume=AUTO".into());
-            } else {
-                args.extend(["--resume".into(), sid.clone()]);
-            }
-        }
-
+        let mut args = legacy_args(req, &help)?;
         let mut full_prompt = req.cli_prompt();
         if req.project_rules == ProjectRulesMode::Off {
             full_prompt.insert_str(0,
@@ -92,7 +76,7 @@ impl HarnessAdapter for TraeAdapter {
     }
 
     fn apply_headless_guard(&self, spec: &mut CommandSpec) {
-        if !bins().trae_is_legacy {
+        if spec.args.first().is_some_and(|a| a == "exec") {
             CodexAdapter.apply_headless_guard(spec);
         }
     }
@@ -103,7 +87,7 @@ impl HarnessAdapter for TraeAdapter {
         req: &RunRequest,
         spec: &mut CommandSpec,
     ) {
-        if !bins().trae_is_legacy {
+        if spec.args.first().is_some_and(|a| a == "exec") {
             CodexAdapter.apply_project_rules(rules, req, spec);
         }
     }
@@ -115,7 +99,7 @@ impl HarnessAdapter for TraeAdapter {
         req: &RunRequest,
         spec: &mut CommandSpec,
     ) -> Result<(), String> {
-        if !bins().trae_is_legacy {
+        if spec.args.first().is_some_and(|a| a == "exec") {
             return CodexAdapter.apply_capabilities(caps, inv, req, spec);
         }
         let wait_secs = match caps {
@@ -153,11 +137,22 @@ impl HarnessAdapter for TraeAdapter {
             crate::usage::set_openai_or_generic_usage(&mut state.usage, &v);
             crate::usage::set_anthropic_usage(&mut state.usage, &v);
         }
-        if ty == "system" {
-            if let Some(m) = v.get("model").and_then(Value::as_str) {
-                state.used_model = Some(m.to_string());
+        if v["parent_tool_use_id"].is_null() && v["parentToolUseId"].is_null() {
+            let report = match ty {
+                "system" | "thread.started" | "turn.started" | "turn.completed" | "result" => {
+                    Some(&v)
+                }
+                "assistant" => Some(&v["message"]),
+                _ => None,
+            };
+            if let Some(report) = report {
+                state.report_config(
+                    report["model"].as_str(),
+                    reported_effort(report).or_else(|| reported_effort(&v)),
+                );
             }
-        } else if ty == "assistant" {
+        }
+        if ty == "assistant" {
             if let Some(content) = super::message_content(&v) {
                 state.observe(crate::turn::UiEvent::ReplyReplace(&content));
                 state.record_result(&content);
@@ -185,4 +180,195 @@ impl HarnessAdapter for TraeAdapter {
             parse_exec_event(&v, state);
         }
     }
+}
+
+// Bound both time and output. Probes never receive the task or run an agent.
+fn probe(bin: &Path, args: &[&str]) -> Result<(i32, String, String), String> {
+    let spec = CommandSpec {
+        program: bin.into(),
+        args: args.iter().map(|s| s.to_string()).collect(),
+        cwd: std::env::current_dir().map_err(|e| e.to_string())?,
+        envs: vec![],
+        env_remove: vec![],
+        stdin_data: None,
+        temp_files: Vec::new(),
+        output_file: None,
+    };
+    let mut output = String::new();
+    let mut overflow = false;
+    let timeout = std::time::Duration::from_secs(5);
+    let result = crate::sandbox::run_supervised(
+        &spec,
+        timeout,
+        timeout,
+        Default::default(),
+        |line, truncated| {
+            overflow |= truncated || output.len() + line.len() > 1024 * 1024;
+            if !overflow {
+                output.push_str(line);
+                output.push('\n');
+            }
+        },
+    )?;
+    if result.timed_out || result.idle_timed_out || overflow {
+        return Err(format!("Trae: could not verify {}", args.join(" ")));
+    }
+    Ok((result.exit_code, output, result.stderr_tail))
+}
+
+fn cli_help(bin: &Path, args: &[&str]) -> Result<String, String> {
+    let (code, out, err) = probe(bin, args)?;
+    if code != 0 {
+        return Err(format!("Trae: failed to inspect {}", args.join(" ")));
+    }
+    Ok(if out.trim().is_empty() { err } else { out })
+}
+
+fn flag(help: &str, name: &str) -> bool {
+    help.split_whitespace()
+        .any(|token| token.trim_end_matches(',') == name)
+}
+
+// Restrict values only when this option has its own explicit Clap choices.
+fn check_choices(help: &str, option: &str, value: &str) -> Result<(), String> {
+    let mut lines = help.lines().skip_while(|line| !flag(line, option));
+    let Some(first) = lines.next() else {
+        return Ok(());
+    };
+    // Some launchers print multiple options on one line.
+    let section = std::iter::once(first)
+        .chain(lines.take_while(|line| !line.trim_start().starts_with('-')))
+        .flat_map(str::split_whitespace)
+        .skip_while(|token| token.trim_end_matches(',') != option)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let description = section.split(" --").next().unwrap_or_default();
+    if let Some(choices) = explicit_choices(description, option) {
+        if !choices
+            .split([',', '|'])
+            .any(|choice| choice.trim().trim_matches(['\'', '"']) == value)
+        {
+            return Err(format!(
+                "Trae: unsupported {option} '{value}', expected {choices}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn legacy_args(req: &RunRequest, help: &str) -> Result<Vec<String>, String> {
+    if req.effort.is_some() && !flag(help, "--effort") {
+        return Err("Trae legacy CLI does not support effort".into());
+    }
+    if req.model.is_some() && !flag(help, "--model") && !flag(help, "-c") && !flag(help, "--config")
+    {
+        return Err("Trae legacy CLI does not support model overrides".into());
+    }
+    let perm = match req.mode {
+        WorkMode::Plan => "plan",
+        WorkMode::Write => "default",
+        WorkMode::Full => "bypass_permissions",
+    };
+    let query_sec = (req.timeout_ms / 1000).max(15);
+
+    let mut args = vec![
+        "-p".to_string(),
+        "--output-format".into(),
+        "stream-json".into(),
+        "--permission-mode".into(),
+        perm.into(),
+    ];
+    if req.timeout_ms != 0 {
+        args.extend(["--query-timeout".into(), format!("{query_sec}s")]);
+    }
+
+    if let Some(m) = &req.model {
+        if flag(help, "--model") {
+            check_choices(help, "--model", m)?;
+            args.extend(["--model".into(), m.clone()]);
+        } else {
+            let config = if flag(help, "-c") { "-c" } else { "--config" };
+            args.extend([config.into(), format!("model.name={m}")]);
+        }
+    }
+    if let Some(level) = &req.effort {
+        let level = level.to_ascii_lowercase();
+        check_choices(help, "--effort", &level)?;
+        args.extend(["--effort".into(), level]);
+    }
+    if let Some(ref sid) = req.session_id {
+        if sid.eq_ignore_ascii_case("last") {
+            args.push("--resume=AUTO".into());
+        } else {
+            args.extend(["--resume".into(), sid.clone()]);
+        }
+    }
+
+    Ok(args)
+}
+
+fn exec_settings(bin: &Path, req: &RunRequest, root_help: &str) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    if req.model.is_none() && req.effort.is_none() {
+        return Ok(args);
+    }
+    let help = cli_help(bin, &["exec", "--help"])?;
+    if let Some(model) = &req.model {
+        let option = if flag(&help, "--model") {
+            "--model"
+        } else if flag(&help, "-m") {
+            "-m"
+        } else {
+            return Err("Trae exec does not support --model".into());
+        };
+        if model.starts_with('-') || model.trim().is_empty() {
+            return Err("Invalid Trae model".into());
+        }
+        check_choices(&help, option, model)?;
+        args.extend([option.into(), model.clone()]);
+    }
+    if let Some(effort) = &req.effort {
+        let effort = effort.trim().to_ascii_lowercase();
+        if effort.is_empty()
+            || !effort
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+        {
+            return Err("Invalid Trae effort".into());
+        }
+        if flag(&help, "--effort") {
+            check_choices(&help, "--effort", &effort)?;
+            args.extend(["--effort".into(), effort]);
+        } else {
+            let config = if flag(&help, "-c") {
+                "-c"
+            } else if flag(&help, "--config") {
+                "--config"
+            } else {
+                return Err("Trae exec does not support effort overrides".into());
+            };
+            // Unknown TOML keys can be silently ignored. A negative type test on
+            // the read-only features command verifies the key without a turn.
+            if !help.contains("model_reasoning_effort") {
+                if !flag(root_help, "features") {
+                    return Err("Trae: cannot verify model_reasoning_effort support".into());
+                }
+                let (code, _, err) = probe(
+                    bin,
+                    &[config, "model_reasoning_effort=[1]", "features", "list"],
+                )?;
+                if code == 0
+                    || !err.contains("model_reasoning_effort")
+                    || !err.contains("expected a string")
+                {
+                    return Err("Trae: cannot verify model_reasoning_effort support".into());
+                }
+            }
+            args.extend([
+                config.into(),
+                format!("model_reasoning_effort=\"{effort}\""),
+            ]);
+        }
+    }
+    Ok(args)
 }
