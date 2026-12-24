@@ -120,12 +120,14 @@ fn restrict(spec: &mut CommandSpec, mode: WorkMode) -> Result<(), String> {
     if !root.is_absolute() {
         return Err("FREEHAND_HOME must be absolute".into());
     }
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&root)
-        .map_err(|e| e.to_string())?;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&root).map_err(|e| e.to_string())?;
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     let cwd = spec.cwd.canonicalize().map_err(|e| e.to_string())?;
     if cwd.starts_with(&root) || root.starts_with(&cwd) {

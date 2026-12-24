@@ -171,7 +171,7 @@ impl CallMetrics {
         });
         let (tpot_ms, tps) = if output_events <= 1 || decode_ms == 0 {
             let ms = raw.api_duration_ms.unwrap_or(duration_ms).max(1);
-            (None, (out > 0).then(|| out as f64 * 1000.0 / ms as f64))
+            (None, (out > 0).then_some(out as f64 * 1000.0 / ms as f64))
         } else if out > 1 {
             (
                 Some(decode_ms as f64 / (out - 1) as f64),
@@ -463,7 +463,7 @@ impl Mean {
         self.count += 1;
     }
     fn avg(&self) -> Option<f64> {
-        (self.count > 0).then(|| self.sum / self.count as f64)
+        (self.count > 0).then_some(self.sum / self.count as f64)
     }
 }
 #[derive(Default)]

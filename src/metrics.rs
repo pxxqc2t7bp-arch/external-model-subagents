@@ -129,9 +129,9 @@ pub fn snapshot() -> Value {
             "native_calls":native_calls,"est_calls":est_calls},
         "streaming": {"ttft_count":ttft_count,"ttft_sum_ms":ttft_sum_ms,
             "decode_out_tokens":decode_out_tokens,"decode_sum_ms":decode_sum_ms,
-            "avg_ttft_ms":(ttft_count > 0).then(|| ttft_sum_ms as f64 / ttft_count as f64),
-            "avg_tpot_ms":(decode_out_tokens > 0).then(|| decode_sum_ms as f64 / decode_out_tokens as f64),
-            "avg_tps":(decode_sum_ms > 0).then(|| decode_out_tokens as f64 * 1000.0 / decode_sum_ms as f64)},
+            "avg_ttft_ms":(ttft_count > 0).then_some(ttft_sum_ms as f64 / ttft_count as f64),
+            "avg_tpot_ms":(decode_out_tokens > 0).then_some(decode_sum_ms as f64 / decode_out_tokens as f64),
+            "avg_tps":(decode_sum_ms > 0).then_some(decode_out_tokens as f64 * 1000.0 / decode_sum_ms as f64)},
         "routing": { "automatic": routing[0], "pass_through": routing[1] },
         "swarm": {
             "panel": { "count": swarm[0], "fail": swarm[1] },
