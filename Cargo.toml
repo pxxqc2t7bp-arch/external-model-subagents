@@ -1,7 +1,7 @@
 [package]
 default-run = "ext-models-mcp"
 name = "ext-models-mcp"
-version = "3.2.0"
+version = "3.2.1"
 edition = "2021"
 description = "Heap-bounded Rust MCP hub for orchestrating external CLI coding harnesses (Codex, Claude Code, FreeHand, Trae, ZCode, and custom CLIs)"
 license = "MIT"

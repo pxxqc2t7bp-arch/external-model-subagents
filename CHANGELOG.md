@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.2.1] - 2026-12-24
+
+### 更新内容
+
+- 新增 FreeHand 原生调度、会话恢复和用量统计。
+- 改进子代理工具调用策略，并在监控中区分请求和实际返回的模型及推理强度。
+
+### Highlights
+
+- Add native FreeHand dispatch, session resume and usage reporting.
+- Improve subagent tool policy and display requested and reported model and effort in the monitor.
+
 ## [3.2.0] - 2026-12-21
 
 ### 更新内容
