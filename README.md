@@ -4,6 +4,20 @@ English | [简体中文](./README.zh-CN.md)
 
 Ultra-lightweight native **pure-`std` Rust MCP Server & CLI Hub** (`≤ 5 MiB` binary, `~2 MB` idle RSS, `0.0%` idle CPU) for orchestrating external AI coding CLIs (**OpenAI Codex**, **Claude Code**, **Trae**, **ZCode**, **DeepSeek**, **Kimi**, plus custom CLIs) and zero-exposure **HTTP SSE harnesses** (**Pi**, **OpenRouter**, custom gateways) from Antigravity.
 
+## FreeHand
+
+Install and configure the FreeHand CLI first. The native adapter uses the JSON stream from `freehand -p - --json` (tested with 0.1.6). Set `FREEHAND_BIN` to override discovery. `status` checks the executable and local settings without calling a model. Use `"harness": "freehand"` in an MCP dispatch or a parallel target.
+
+```sh
+ext-models run -H freehand --mode plan --effort high "Review the current changes."
+ext-models run -H freehand --session "<full-session-id>" "Summarize the top risk."
+```
+
+- Omit the provider to use the current FreeHand connection. Supported provider IDs are `openai-responses`, `anthropic`, `copilot` and a preconfigured `openai-chat` connection. The adapter preserves slash-qualified model IDs. Effort accepts `none`, `low`, `medium`, `high`, `xhigh` and `max` subject to model support.
+- The report distinguishes requested effort from the initial saved session setting. Neither confirms what the upstream service applied. Token counts and cost are cumulative for the session. Resume in the original directory with its existing provider. Queued instructions start the next turn.
+- On macOS, restricted runs use `/usr/bin/sandbox-exec`. On Linux they require `/usr/bin/bwrap` and user namespaces. Both modes allow FreeHand state writes in `FREEHAND_HOME` (default `~/.freehand`), which must be separate from the workspace. `write` also allows workspace writes. `full` skips this filesystem restriction. Network access remains available.
+- FreeHand controls trusted project instructions. The adapter rejects temporary sessions, `project_rules=off`, selective MCPs and Codex speed tiers. If FreeHand has configured MCP servers, code-only runs fail before launch. Use a separate MCP-free FreeHand profile or explicitly authorize full capabilities.
+
 ## Key Capabilities in v3.2
 
 - **Structured Multi-Model Swarm Modes (`swarm`)**:

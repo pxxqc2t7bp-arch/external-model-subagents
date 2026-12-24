@@ -112,6 +112,7 @@ pub(super) fn scan_registered_inventories(
 ) -> BTreeMap<String, HarnessInventory> {
     let mut map = BTreeMap::new();
     map.insert("codex".into(), scan_codex());
+    map.insert("freehand".into(), super::freehand::inventory());
     map.insert("claude".into(), scan_claude(cwd));
     map.insert("trae".into(), scan_trae(probe_trae));
     map.insert("zcode".into(), scan_zcode());
@@ -181,12 +182,12 @@ pub fn resolve_route_rich(
             .map(String::from),
     );
 
-    if prov_opt.is_none() {
+    if prov_opt.is_none() && norm_harness.as_deref() != Some("freehand") {
         if let Some(ref raw_m) = model_opt {
             if let Some((lhs, rhs)) = raw_m.split_once('/') {
                 let known_prov = inventories
-                    .values()
-                    .any(|inv| inv.providers.contains_key(lhs))
+                    .iter()
+                    .any(|(id, inv)| id != "freehand" && inv.providers.contains_key(lhs))
                     || lhs.eq_ignore_ascii_case("openai");
                 let direct_match = available_harnesses
                     .iter()
@@ -235,7 +236,9 @@ pub fn resolve_route_rich(
         let h = if let Some(h) = norm_harness {
             h
         } else {
-            let order = ["codex", "claude", "trae", "zcode", "deepseek", "kimi", "pi"];
+            let order = [
+                "codex", "claude", "trae", "zcode", "deepseek", "kimi", "pi", "freehand",
+            ];
             let selected = order
                 .into_iter()
                 .chain(available_harnesses.iter().map(String::as_str))
@@ -288,7 +291,7 @@ pub fn resolve_route_rich(
         if let Some((matched_prov, matched_model)) =
             match_in_inventory(inv, prov_opt.as_deref(), &query_model, &mut |_| true)
         {
-            let model = if prov_opt.is_some() {
+            let model = if prov_opt.is_some() || h == "freehand" {
                 query_model
             } else {
                 matched_model
@@ -458,6 +461,7 @@ pub fn resolve_route_rich(
 pub fn canonical_harness_id(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "codex" | "codex-gpt" | "gpt" | "openai" => "codex".into(),
+        "freehand-cli" | "freehand_ai" | "freehand-ai" => "freehand".into(),
         "claude" | "claude-code" | "claude_code" => "claude".into(),
         "trae" | "traecli" | "trae-agent" => "trae".into(),
         "zcode" | "zcode-agent" => "zcode".into(),

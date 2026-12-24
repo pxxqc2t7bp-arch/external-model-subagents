@@ -8,6 +8,7 @@ mod codex_app_server;
 pub mod custom;
 pub mod deepseek;
 pub mod discovery;
+pub mod freehand;
 pub mod http_client;
 pub mod kimi;
 pub mod pi;
@@ -203,6 +204,7 @@ pub struct ParseState {
     codex_thread_settings: Option<String>,
     codex_diagnostic: bool,
     unsafe_to_continue: bool,
+    freehand: freehand::TurnState,
     saw_final_envelope: bool,
     auto_resumes: u8,
     claude_replayed_user: Option<String>,
@@ -315,6 +317,7 @@ impl ParseState {
             codex_thread_settings: None,
             codex_diagnostic: false,
             unsafe_to_continue: false,
+            freehand: Default::default(),
             saw_final_envelope: false,
             auto_resumes: 0,
             claude_replayed_user: None,
@@ -378,7 +381,10 @@ pub trait HarnessAdapter: Send + Sync {
         None
     }
 
-    /// Consume a single bounded stdout line in `O(1)` memory.
+    /// Structured transports may require a terminal result even on a successful exit.
+    fn expects_final_envelope(&self) -> bool {
+        false
+    }
     fn on_stdout_line(&self, line: &str, state: &mut ParseState);
 
     /// Consume a single bounded stdout line along with its line-truncation status.
@@ -421,6 +427,7 @@ pub fn registry() -> Vec<Box<dyn HarnessAdapter>> {
     let mut list: Vec<Box<dyn HarnessAdapter>> = vec![
         Box::new(codex::CodexAdapter),
         Box::new(claude::ClaudeAdapter),
+        Box::new(freehand::FreehandAdapter),
         Box::new(trae::TraeAdapter),
         Box::new(zcode::ZCodeAdapter),
         Box::new(deepseek::DeepSeekAdapter::default()),
@@ -1706,6 +1713,17 @@ impl DispatchEnv {
             if let Some(settings) = &state.codex_thread_settings {
                 meta.push(settings.clone());
             }
+            if route.harness == "freehand" {
+                if let Some(e) = &req.effort {
+                    meta.push(format!("requested_effort={e}"));
+                }
+                if let Some(e) = &state.freehand.initial_effort {
+                    meta.push(format!("initial_session_effort={e}"));
+                }
+                if let Some(u) = &state.freehand.usage {
+                    meta.push(u.clone());
+                }
+            }
             if state.auto_resumes > 0 {
                 meta.push(format!("auto_resumes={}", state.auto_resumes));
             }
@@ -2041,6 +2059,17 @@ fn run_turns(
                 result?
             }
         };
+        if prep.adapter.expects_final_envelope()
+            && !prep.state.saw_final_envelope
+            && !exec.cancelled
+            && !exec.timed_out
+            && !exec.idle_timed_out
+            && exec.exit_code == 0
+        {
+            prep.state.is_error = true;
+            prep.state
+                .record_result("structured stdout ended without terminal result envelope");
+        }
         if prep.state.codex_diagnostic && !exec.idle_timed_out {
             prep.state.is_error = true;
         }
@@ -2263,6 +2292,7 @@ fn prepare_followup(
     state.last_message = None;
     state.codex_thread_settings = None;
     state.codex_diagnostic = false;
+    state.freehand = Default::default();
     state.saw_final_envelope = false;
     Ok(())
 }
@@ -2281,6 +2311,7 @@ fn native_session(harness: &str, sid: &str) -> Option<AgentEvent> {
     let prefix = match harness {
         "codex" => "codex resume",
         "claude" => "claude --resume",
+        "freehand" => "freehand --resume",
         "trae" if discovery::bins().trae_is_legacy => "traecli --resume",
         "trae" => "traecli resume",
         "zcode"
