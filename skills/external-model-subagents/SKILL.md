@@ -1,6 +1,6 @@
 ---
 name: external-model-subagents
-description: Launch, monitor, steer, coordinate, cancel and resume external CLI harnesses (Codex, Claude Code, Trae, ZCode, custom CLIs) for debugging, adversarial code review, isolated worktree refactors, and multi-model verification.
+description: Launch, monitor, steer, coordinate, cancel and resume external CLI harnesses (Codex, Claude Code, FreeHand, Trae, ZCode, custom CLIs) for debugging, adversarial code review, isolated worktree refactors, and multi-model verification.
 ---
 
 # External Model Harnesses — Master Orchestrator Playbook
@@ -12,6 +12,7 @@ Use the `external-model-subagents_hub` MCP server (`dispatch`, `status`, `manage
 - **Delegate via `dispatch`**:
   - **Deep root-cause debugging / adversarial diff review**: `codex` (use `review_base: "uncommitted"` or `"main"`).
   - **Multi-file module refactoring / isolated implementation**: `claude` or `codex` with `mode: "write"`, `worktree: true` (emits a clean `.patch` you can inspect and `git apply`).
+  - **FreeHand**: select `harness: "freehand"` explicitly. Preserve exact model IDs, including slashes. Omit provider to inherit the active connection. Effort options are none, low, medium, high, xhigh and max. Report session totals separately from per-turn usage. Use persistent sessions, the original cwd, and next-turn steering. Do not pass service_tier, selective MCPs or project_rules off. Never escalate mode or capabilities automatically if the CLI cannot honor a restriction.
   - **Multi-model council / cross-verification**: pass `targets: [{harness: "codex", model: "..."}, {harness: "claude", model: "..."}]` (up to 4 concurrent runs).
   - **Harness-exclusive plugins/IM workflows**: pass `capabilities: "full"` or `mcps: ["<server_name>"]`.
 

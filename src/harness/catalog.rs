@@ -38,6 +38,7 @@ pub fn scan_inventories(cwd: &Path, probe_trae: bool) -> BTreeMap<String, Harnes
     let mut map = BTreeMap::new();
     map.insert("codex".into(), scan_codex());
     map.insert("claude".into(), scan_claude(cwd));
+    map.insert("freehand".into(), super::freehand::inventory());
     map.insert("trae".into(), scan_trae(probe_trae));
     map.insert("zcode".into(), scan_zcode());
     apply_user_model_overrides(&mut map);
@@ -81,12 +82,21 @@ pub fn resolve_route(
             .map(String::from),
     );
 
+    // Freehand gateway model IDs may themselves contain a provider prefix.
+    if norm_harness.as_deref() == Some("freehand") {
+        return Ok(ResolvedRoute {
+            harness: "freehand".into(),
+            provider: prov_opt,
+            model: model_opt,
+            note: None,
+        });
+    }
     if prov_opt.is_none() {
         if let Some(ref raw_m) = model_opt {
             if let Some((lhs, rhs)) = raw_m.split_once('/') {
                 let known_prov = inventories
-                    .values()
-                    .any(|inv| inv.providers.contains_key(lhs))
+                    .iter()
+                    .any(|(id, inv)| id != "freehand" && inv.providers.contains_key(lhs))
                     || lhs.eq_ignore_ascii_case("openai");
                 if known_prov && !rhs.is_empty() {
                     prov_opt = Some(lhs.to_string());
@@ -102,7 +112,7 @@ pub fn resolve_route(
             if is_review && available_harnesses.contains("codex") {
                 "codex".into()
             } else {
-                ["codex", "claude", "trae", "zcode"]
+                ["codex", "claude", "trae", "zcode", "freehand"]
                     .into_iter()
                     .find(|id| available_harnesses.contains(*id))
                     .unwrap_or("codex")
@@ -218,6 +228,7 @@ pub fn canonical_harness_id(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "codex" | "codex-gpt" | "gpt" | "openai" => "codex".into(),
         "claude" | "claude-code" | "claude_code" => "claude".into(),
+        "freehand" | "freehand-cli" | "freehand_ai" | "freehand-ai" => "freehand".into(),
         "trae" | "traecli" | "trae-agent" => "trae".into(),
         "zcode" | "zcode-agent" => "zcode".into(),
         other => other.to_string(),

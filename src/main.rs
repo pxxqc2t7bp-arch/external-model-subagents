@@ -340,7 +340,7 @@ fn print_help() {
            ext-models watch <call_id>                 Follow a target's transcript until it ends\n  \
            ext-models manage <JSON|->                 manage_run: list, inspect, steer, cancel, resume, result\n\n\
          RUN OPTIONS:\n  \
-           -H, --harness <codex|claude|trae|zcode|auto>\n  \
+           -H, --harness <codex|claude|freehand|trae|zcode|auto>\n  \
            -P, --provider <id>       Provider override (e.g. 'openai' vs 'litellm')\n  \
            -m, --model <id>          Model ID or shorthand\n  \
            --task-name <name>        Monitor display name (1–80 characters)\n  \

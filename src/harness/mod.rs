@@ -7,6 +7,7 @@ pub mod codex;
 pub mod codex_app_server;
 pub mod custom;
 pub mod discovery;
+pub mod freehand;
 pub(crate) mod recovery;
 pub mod trae;
 pub mod zcode;
@@ -150,6 +151,7 @@ pub struct ParseState {
     /// Optional disk-backed transcript for this target.
     pub events: Option<EventSink>,
     pub session_id: Option<String>,
+    pub freehand: freehand::TurnState,
     pub used_model: Option<String>,
     /// Settings reported by the most recent app-server thread, if available.
     pub codex_thread_settings: Option<String>,
@@ -164,6 +166,7 @@ pub struct ParseState {
     pub unsafe_to_continue: bool,
     pub auto_resumes: u8,
     pub saw_final_envelope: bool,
+    pub protocol_error: Option<String>,
     pub raw_tail: TailBuffer,
 }
 
@@ -228,6 +231,7 @@ impl ParseState {
     pub fn new() -> Self {
         Self {
             session_id: None,
+            freehand: Default::default(),
             used_model: None,
             codex_thread_settings: None,
             last_message: None,
@@ -238,6 +242,7 @@ impl ParseState {
             unsafe_to_continue: false,
             auto_resumes: 0,
             saw_final_envelope: false,
+            protocol_error: None,
             events: None,
             raw_tail: TailBuffer::new(32 * 1024),
         }
@@ -283,6 +288,11 @@ pub trait HarnessAdapter: Send + Sync {
 
     /// Consume a single bounded stdout line in `O(1)` memory.
     fn on_stdout_line(&self, line: &str, state: &mut ParseState);
+
+    /// Whether this structured CLI protocol requires an explicit terminal result envelope.
+    fn expects_final_envelope(&self) -> bool {
+        false
+    }
 }
 
 static LAST_SESSIONS: OnceLock<Mutex<HashMap<(String, PathBuf), String>>> = OnceLock::new();
@@ -295,11 +305,14 @@ pub fn registry() -> Vec<Box<dyn HarnessAdapter>> {
     let mut list: Vec<Box<dyn HarnessAdapter>> = vec![
         Box::new(codex::CodexAdapter),
         Box::new(claude::ClaudeAdapter),
+        Box::new(freehand::FreehandAdapter),
         Box::new(trae::TraeAdapter),
         Box::new(zcode::ZCodeAdapter),
     ];
     for c in custom::load_custom_adapters() {
-        list.push(Box::new(c));
+        if !list.iter().any(|existing| existing.id() == c.id()) {
+            list.push(Box::new(c));
+        }
     }
     list
 }
@@ -1093,6 +1106,17 @@ fn run_turns(
                 }
             }
         };
+        if prep.adapter.expects_final_envelope()
+            && !exec.cancelled
+            && !exec.timed_out
+            && !exec.idle_timed_out
+            && exec.exit_code == 0
+            && !prep.recording.state.saw_final_envelope
+        {
+            prep.recording.state.is_error = true;
+            prep.recording.state.protocol_error =
+                Some("structured stdout ended without terminal result envelope".into());
+        }
         if prep.recording.state.codex_diagnostic && !exec.idle_timed_out {
             prep.recording.state.is_error = true;
         }
@@ -1289,9 +1313,11 @@ fn prepare_followup(
     prep.spec = build_spec(prep.adapter, req, &prep.inventory)?;
     state.raw_tail = TailBuffer::new(32 * 1024);
     state.codex_thread_settings = None;
+    state.freehand = Default::default();
     state.last_message = None;
     state.saw_final_envelope = false;
     state.codex_diagnostic = false;
+    state.protocol_error = None;
     Ok(())
 }
 
@@ -1309,6 +1335,7 @@ fn native_session(harness: &str, sid: &str) -> Option<AgentEvent> {
     let prefix = match harness {
         "codex" => "codex resume",
         "claude" => "claude --resume",
+        "freehand" => "freehand --resume",
         "trae" => "traecli --resume",
         "zcode"
             if discovery::bins().zcode_standalone.is_none()
@@ -1393,6 +1420,9 @@ fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, S
         raw_reply
     };
 
+    if let Some(ref proto_err) = state.protocol_error {
+        full_body.push_str(&format!("\n\n[protocol error]\n{proto_err}"));
+    }
     if let Some(ref sin_err) = outcome.stdin_error {
         full_body.push_str(&format!("\n\n[stdin error]\n{sin_err}"));
     }
@@ -1418,6 +1448,17 @@ fn report(prep: Prepared<'_>, outcome: Result<TurnsOutcome, String>) -> (bool, S
         meta.push(format!("Codex thread {settings}"));
     } else if route.harness == "codex" && (req.effort.is_some() || req.service_tier.is_some()) {
         meta.push("Codex settings unverified".into());
+    }
+    if route.harness == "freehand" {
+        if let Some(e) = &req.effort {
+            meta.push(format!("requested_effort={e}"));
+        }
+        if let Some(e) = &state.freehand.initial_effort {
+            meta.push(format!("initial_session_effort={e}"));
+        }
+    }
+    if let Some(usage) = &state.freehand.usage {
+        meta.push(usage.clone());
     }
     if state.auto_resumes > 0 {
         meta.push(format!("auto_resumes={}", state.auto_resumes));

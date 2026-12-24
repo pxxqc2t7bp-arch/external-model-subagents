@@ -93,7 +93,7 @@ pub fn tools_schema() -> Value {
     json!([
         {
             "name": "dispatch",
-            "description": "Dispatch coding, review, or analysis work to external CLI harnesses (codex, claude, trae, zcode, or custom). Supports single run, parallel `targets`, isolated git `worktree`, zero-copy `handoff_from`, selective `mcps`, and decoupled `project_rules`.",
+            "description": "Dispatch coding, review, or analysis work to external CLI harnesses (codex, claude, freehand, trae, zcode, or custom). Supports single run, parallel `targets`, isolated git `worktree`, zero-copy `handoff_from`, selective `mcps`, and decoupled `project_rules`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -101,7 +101,7 @@ pub fn tools_schema() -> Value {
                     "task_name": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Optional single-line display name in Subagent Monitor. Do not include secrets." },
                     "background": { "type": "boolean", "default": false, "description": "Return target call IDs immediately for supervision via manage_run. Keep this MCP server connected." },
                     "cwd": { "type": "string", "description": "Workspace directory path." },
-                    "harness": { "type": "string", "description": "Target CLI ('codex'|'claude'|'trae'|'zcode'|'auto')." },
+                    "harness": { "type": "string", "description": "Target CLI ('codex'|'claude'|'freehand'|'trae'|'zcode'|'doubao'|'auto')." },
                     "provider": { "type": "string", "description": "Optional provider override (e.g. 'openai' subscription vs 'litellm' gateway)." },
                     "model": { "type": "string", "description": "Model ID or shorthand (e.g. '5.4codex', 'sonnet-4.6', 'opus')." },
                     "effort": { "type": "string", "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"], "description": "Model-specific reasoning level. Omit to inherit the harness setting." },

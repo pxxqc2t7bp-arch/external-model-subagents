@@ -1,6 +1,6 @@
 # External Model Subagents (v2.0 — Rust Heap-Bounded Master–Harness Hub)
 
-Ultra-lightweight native **Rust MCP Server & CLI Hub** for orchestrating external AI coding harnesses (**OpenAI Codex**, **Claude Code**, **Trae**, **ZCode**, plus declarative custom CLIs like **OpenCode** or **Aider**) from a Master Orchestrator such as Antigravity.
+Ultra-lightweight native **Rust MCP Server & CLI Hub** for orchestrating external AI coding harnesses (**OpenAI Codex**, **Claude Code**, **FreeHand**, **Trae**, **ZCode**, plus declarative custom CLIs like **OpenCode** or **Aider**) from a Master Orchestrator such as Antigravity.
 
 ## Key Design Highlights
 
@@ -25,6 +25,20 @@ Ultra-lightweight native **Rust MCP Server & CLI Hub** for orchestrating externa
 ```
 
 Requires Rust (`cargo`, edition 2021) on macOS or Linux. No hardcoded paths—works out of the box across `$HOME`, Mise, NVM, FNM, Volta, and Homebrew installations.
+
+## FreeHand
+
+Install and configure the FreeHand CLI first. The native adapter uses the JSON stream from `freehand -p - --json` (tested with 0.1.6). Set `FREEHAND_BIN` to override discovery. `status` checks the executable and local settings without calling a model. Use `"harness": "freehand"` in an MCP dispatch or a parallel target.
+
+```sh
+ext-models run -H freehand --mode plan --effort high "Review the current changes."
+ext-models run -H freehand --session "<full-session-id>" "Summarize the top risk."
+```
+
+- Omit the provider to use the current FreeHand connection. Supported provider IDs are `openai-responses`, `anthropic`, `copilot` and a preconfigured `openai-chat` connection. The adapter preserves slash-qualified model IDs. Effort accepts `none`, `low`, `medium`, `high`, `xhigh` and `max` subject to model support.
+- The report distinguishes requested effort from the initial saved session setting. Neither confirms what the upstream service applied. Token counts and cost are cumulative for the session. Resume in the original directory with its existing provider. Queued instructions start the next turn.
+- On macOS, restricted runs use `/usr/bin/sandbox-exec`. On Linux they require `/usr/bin/bwrap` and user namespaces. Both modes allow FreeHand state writes in `FREEHAND_HOME` (default `~/.freehand`), which must be separate from the workspace. `write` also allows workspace writes. `full` skips this filesystem restriction. Network access remains available.
+- FreeHand controls trusted project instructions. The adapter rejects temporary sessions, `project_rules=off`, selective MCPs and Codex speed tiers. If FreeHand has configured MCP servers, code-only runs fail before launch. Use a separate MCP-free FreeHand profile or explicitly authorize full capabilities.
 
 ## Codex reasoning and Fast mode
 
@@ -124,7 +138,7 @@ Select a target tab to see its call ID, elapsed time and event timeline. Expand 
 | --- | --- |
 | Claude Code | **实时引导** sends input over streaming stdin. Resumed sessions reuse their session ID. |
 | Codex app-server | **实时引导** sends a `turn/steer` request for the turn opened by `turn/start`. The client automatically accepts MCP tool-call confirmations for mounted servers. |
-| Codex exec, Trae, ZCode and custom CLIs | **本轮结束后发送** queues input while the current process runs. After a successful turn the worker starts a follow-up. |
+| FreeHand, Codex exec, Trae, ZCode and custom CLIs | **本轮结束后发送** queues input while the current process runs. After a successful turn the worker starts a follow-up. |
 
 Codex uses `exec` for reviews and falls back to it if the app-server handshake fails or a required method is unavailable. If an active server rejects `turn/steer` with `-32601`, the current turn finishes first. The timeline records the transport change and delivery of the queued instruction. A `last` resume uses app-server when the hub has the thread ID and falls back to `codex exec resume --last` otherwise.
 
