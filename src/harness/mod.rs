@@ -473,6 +473,55 @@ fn local_cli_command(bin: &Path, mut args: Vec<String>, req: &RunRequest) -> Com
 
 const WORKER_PATCH: &str = "Headless Specialist Mode: Follow repository code/style/test conventions in project docs, EXCEPT ignore any workflow instructions asking you to interview the human, pause for `/plan` approval, run git commit/push, or spawn external orchestrators.";
 
+fn execution_guidance(harness: &str, mode: WorkMode, review: bool) -> String {
+    let access = match harness {
+        "codex" => {
+            let sandbox = if review {
+                "read-only"
+            } else {
+                codex::sandbox_mode(mode)
+            };
+            format!("Codex sandbox: {sandbox}. No interactive command approvals; do not request elevation. ")
+        }
+        "claude" => format!(
+            "Claude permission mode: {}. ",
+            claude::permission_mode(mode)
+        ),
+        _ => String::new(),
+    };
+    let baseline = if mode != WorkMode::Plan && !review {
+        "If taking a baseline, wait for it to finish before editing its inputs. "
+    } else {
+        ""
+    };
+    format!(
+        "[Execution guidance: {access}Use known paths or globs for optional searches. \
+         For exploratory rg/grep, handle exit 1 as no matches and propagate errors. \
+         After a deterministic failure, change the cause before retrying or report the blocker. \
+         {baseline}For tests needing special permissions (e.g. nested sandboxes), use a compatible \
+         already-authorized runner within task scope or report the limitation. Preserve required \
+         checks and their exit codes. For complex generated scripts, check syntax before execution \
+         (Python compile, shell -n) and prefer quoted heredocs over nested quoting.]"
+    )
+}
+
+#[test]
+fn execution_guidance_tracks_mode_and_task() {
+    let write = execution_guidance("codex", WorkMode::Write, false);
+    assert!(write.contains("workspace-write"));
+    assert!(write.contains("before editing"));
+    assert!(write.contains("already-authorized"));
+    let review = execution_guidance("codex", WorkMode::Full, true);
+    assert!(review.contains("read-only"));
+    assert!(!review.contains("before editing"));
+    let claude = execution_guidance("claude", WorkMode::Write, false);
+    assert!(claude.contains("acceptEdits"));
+    assert!(claude.contains("check syntax"));
+    let other = execution_guidance("custom", WorkMode::Plan, false);
+    assert!(other.contains("exploratory"));
+    assert!(!other.contains("Codex") && !other.contains("Claude"));
+}
+
 fn build_prompts(
     raw_prompt: &str,
     mode: WorkMode,
@@ -1437,7 +1486,7 @@ impl DispatchEnv {
                 .unwrap_or_else(|| self.cwd.clone());
 
             let prompt_text = target.prompt_override.as_deref().unwrap_or(base_prompt);
-            let (effective_prompt, worker_system_patch) = match build_prompts(
+            let (mut effective_prompt, worker_system_patch) = match build_prompts(
                 prompt_text,
                 work_mode,
                 self.project_rules,
@@ -1462,6 +1511,13 @@ impl DispatchEnv {
                     };
                 }
             };
+
+            effective_prompt.push_str("\n\n");
+            effective_prompt.push_str(&execution_guidance(
+                adapter.id(),
+                work_mode,
+                self.review_base.is_some(),
+            ));
 
             let mut req = RunRequest {
                 call_id: call_id.clone(),
