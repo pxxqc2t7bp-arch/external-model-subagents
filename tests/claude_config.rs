@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 mod claude_config_support;
 use claude_config_support::{fake_cli, sample_req};
 use ext_models_mcp::harness::{claude::ClaudeAdapter, HarnessAdapter, ParseState};
