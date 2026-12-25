@@ -181,7 +181,7 @@
 <header class="workbench">
   <div class="view-name"><span data-icon="panel"></span>子代理运行记录</div>
   <nav id="tabs" role="tablist" aria-label="运行目标" hidden></nav>
-  <button class="icon-button" id="expand" aria-label="在侧边栏打开" title="在侧边栏打开"><span data-icon="sidebar"></span></button>
+  <button class="icon-button" id="expand" hidden aria-label="全屏打开" title="全屏打开"><span data-icon="fullscreen"></span></button>
 </header>
 <section class="overview" aria-labelledby="task">
   <div class="overview-inner measure">
@@ -241,7 +241,7 @@ const el = (tag, className, text) => {
 // Local, fixed line icons. Host messages only supply text to the renderers.
 const glyphs = {
   panel: 'M2 3h12v10H2z M2 6h12 M5 6v7',
-  sidebar: 'M2 3h12v10H2z M10 3v10 M4 8h4 M6 6l2 2-2 2',
+  fullscreen: 'M2 6V2h4 M10 2h4v4 M14 10v4h-4 M6 14H2v-4',
   agent: 'M8 1.5l5.5 3.2v6.6L8 14.5l-5.5-3.2V4.7z M2.7 4.8L8 8l5.3-3.2 M8 8v6.2',
   clock: 'M14 8a6 6 0 1 1-12 0 6 6 0 0 1 12 0z M8 4v4l2.5 1.5',
   stop: 'M4.5 4.5h7v7h-7z',
@@ -307,7 +307,13 @@ async function callTool(name, args, timeout) {
   return data;
 }
 let themeKeys = [];
-function applyHostTheme(context) {
+let displayMode = 'inline', canExpand = false;
+function applyHostContext(context) {
+  if (context.displayMode) displayMode = context.displayMode;
+  if (Array.isArray(context.availableDisplayModes)) {
+    canExpand = context.availableDisplayModes.includes('fullscreen');
+  }
+  $('expand').hidden = !canExpand || displayMode !== 'inline';
   const root = document.documentElement;
   if (context.theme === 'dark' || context.theme === 'light') root.dataset.theme = context.theme;
   const variables = context.styles?.variables ?? context.variables;
@@ -337,7 +343,7 @@ window.addEventListener('message', ({source, data}) => {
   const params = data.params || {};
   switch (data.method) {
     case 'ui/notifications/host-context-changed':
-      applyHostTheme(params);
+      applyHostContext(params);
       break;
     case 'ui/notifications/tool-input':
       if (!dispatchArgs && params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)) {
@@ -385,10 +391,10 @@ async function initialize() {
     const result = await request('ui/initialize', {
       protocolVersion: '2026-01-26',
       appInfo: {name: 'ext-models-run', version: '1.0.0'},
-      appCapabilities: {availableDisplayModes: ['inline', 'side_panel']}
+      appCapabilities: {availableDisplayModes: ['inline', 'fullscreen']}
     });
     const context = result?.hostContext || {};
-    applyHostTheme(context);
+    applyHostContext(context);
     post({method: 'ui/notifications/initialized', params: {}});
     // Antigravity starts inline apps at 150px until they report their preferred height.
     const bounds = context.containerDimensions;
@@ -960,7 +966,7 @@ $('copy-resume').onclick = async () => {
   }
   refresh();
 };
-$('expand').onclick = () => hostAction($('expand'), 'ui/request-display-mode', {mode: 'side_panel'}, '');
+$('expand').onclick = () => hostAction($('expand'), 'ui/request-display-mode', {mode: 'fullscreen'}, '');
 function handoff(toChat) {
   const text = active.lastMessage || (runs.size === 1 && dispatchReport) ||
     [active.info.harness || active.label, active.id, states[active.status] || active.status].join(' · ');
