@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.2.2] - 2026-12-25
+
+### 更新内容
+
+- 修复 Codex 中子代理卡片因显示模式不兼容而初始化超时。
+- 根据宿主支持情况提供全屏显示。
+
+### Highlights
+
+- Fix subagent card initialization timeouts in Codex caused by an unsupported display mode.
+- Offer fullscreen when supported by the host.
+
 ## [3.2.1] - 2026-12-24
 
 ### 更新内容
