@@ -342,7 +342,31 @@ fn emit_stream_event(v: &Value, state: &mut ParseState) {
                                 state.last_message = Some(text.clone());
                             }
                         }
-                        state.emit(event);
+                        let parent = v["parent_tool_use_id"].as_str();
+                        state.emit_at(event, parent);
+                        if let Some(sink) = &state.events {
+                            if role == "assistant"
+                                && block["type"] == "tool_use"
+                                && matches!(block["name"].as_str(), Some("Task" | "Agent"))
+                            {
+                                if let Some(id) = block["id"]
+                                    .as_str()
+                                    .filter(|id| id.len() <= 128 && state.child_tools.len() < 512)
+                                {
+                                    state.child_tools.insert(id.into());
+                                    sink.metadata(serde_json::json!({"type":"node","node_id":id,
+                                        "parent_node_id":parent.unwrap_or("root"),"public_label":block["name"]}));
+                                }
+                            } else if role == "user" && block["type"] == "tool_result" {
+                                if let Some(id) = block["tool_use_id"]
+                                    .as_str()
+                                    .filter(|id| state.child_tools.remove(*id))
+                                {
+                                    sink.metadata(serde_json::json!({"type":"node_end","node_id":id,
+                                        "state":if block["is_error"]==true {"failed"} else {"completed"}}));
+                                }
+                            }
+                        }
                     }
                 }
             }

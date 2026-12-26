@@ -27,11 +27,14 @@ impl UiServer {
     }
 
     pub fn serve(self) -> io::Result<()> {
+        self.serve_mode(false)
+    }
+    pub(crate) fn serve_mode(self, scoped: bool) -> io::Result<()> {
         let connections = Arc::new(AtomicUsize::new(0));
         for stream in self.0.incoming() {
             let stream = stream?;
             stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-            if connections.load(Ordering::Relaxed) >= 32 {
+            if connections.load(Ordering::Relaxed) >= if scoped { 3 } else { 32 } {
                 if let Err(err) = respond(stream, false, Err((503, "too many connections".into())))
                 {
                     eprintln!("ui response: {err}");
@@ -44,7 +47,7 @@ impl UiServer {
             if let Err(err) = thread::Builder::new()
                 .stack_size(control::THREAD_STACK)
                 .spawn(move || {
-                    let (head_only, result) = request(&stream);
+                    let (head_only, result) = request(&stream, scoped);
                     if let Err(err) = respond(stream, head_only, result) {
                         eprintln!("ui response: {err}");
                     }
@@ -131,13 +134,13 @@ fn bad(err: impl std::fmt::Display) -> Failure {
     (400, err.to_string())
 }
 
-fn request(stream: &TcpStream) -> (bool, Response) {
+fn request(stream: &TcpStream, scoped: bool) -> (bool, Response) {
     let mut head_only = false;
-    let res = parse_and_route(stream, &mut head_only);
+    let res = parse_and_route(stream, &mut head_only, scoped);
     (head_only, res)
 }
 
-fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
+fn parse_and_route(stream: &TcpStream, head_only: &mut bool, scoped: bool) -> Response {
     let mut reader = BufReader::new(stream);
     let mut header = Vec::new();
     let mut limited = (&mut reader).take(HEADER_BYTES);
@@ -200,6 +203,22 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool) -> Response {
     };
     if !local_host || origin.is_some_and(|orig| !allowed_origin(orig)) {
         return Err((403, "local requests only".into()));
+    }
+    if scoped {
+        let addr = stream.local_addr().map_err(bad)?.to_string();
+        if method != "GET"
+            || host != Some(addr.as_str())
+            || origin.is_some_and(|v| v.strip_prefix("http://") != host)
+        {
+            return Err((403, "read-only local view".into()));
+        }
+        return match crate::observation::route(target) {
+            Some(None) => Ok(Body::Html(
+                include_str!("../monitor/web/index.html").to_owned(),
+            )),
+            Some(Some(data)) => Ok(Body::Json(data)),
+            None => Err((404, "unknown view".into())),
+        };
     }
     // A browser form cannot set this header. Never allow a cross-origin
     // simple POST to start a new worker.

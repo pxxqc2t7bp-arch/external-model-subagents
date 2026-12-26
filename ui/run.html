@@ -486,6 +486,7 @@ function entry(run, event, label, symbol, style = '') {
   const track = el('span', 'track');
   track.append(icon(symbol));
   const body = el('div', 'entry-body');
+  if(event.node_id)body.append(el('code','caption',event.node_id));
   if (label) body.append(el('div', 'caption', label));
   row.append(el('span', 'clock', time(event.t)), track, body);
   run.log.append(row);
@@ -545,6 +546,10 @@ function showSession(action) {
 }
 
 const renderers = {
+  report_received(run,e){entry(run,e,'已收到输出 · 待核验','reply','compact');},
+  session_available(run,e){run.session=sessionActions(run.info.harness,e);entry(run,e,run.info.harness==='freehand'?'Freehand · 活动 → 全部':'会话 · 原生实时可见性未验证','start','compact').append(el('code','',e.session_id));},
+  node(run,e){entry(run,e,'子代理启动 · '+e.parent_node_id+' → '+e.node_id,'start','compact');},
+  node_end(run,e){entry(run,e,'子代理 · '+e.state,'turn','compact');},
   session(run, e) { run.session = sessionActions(run.info.harness, e); },
   started(run, e) {
     run.info = e;
@@ -568,7 +573,7 @@ const renderers = {
     }
   },
   message(run, e) {
-    if (e.text?.trim()) run.lastMessage = e.text;
+    if (!e.node_id && e.text?.trim()) run.lastMessage = e.text;
     entry(run, e, '子代理回复', 'reply', 'reply').append(prose(e.text));
   },
   tool_call(run, e) { toolStep(run, e, false); },
@@ -769,10 +774,11 @@ function appendPage(run, page) {
 async function poll(run) {
   while (!run.done && !cancelled) {
     try {
-      const page = await callTool('run_events', {call_id: run.id, after: run.seq, wait_ms: 20000});
+      const page = await callTool('run_events', {call_id: run.id, after: run.seq, presented: !!run.painted && !document.hidden, wait_ms: 20000});
       if (cancelled || runs.get(run.id) !== run) return;
       run.connection = '';
       appendPage(run, page);
+      if(!run.painted && active===run && run.log.childElementCount && !document.hidden && run.panel.getClientRects().length) await new Promise(resolve=>{setTimeout(resolve,150);requestAnimationFrame(()=>requestAnimationFrame(()=>{run.painted=true;resolve()}))});
     } catch (error) {
       if (cancelled || runs.get(run.id) !== run) return;
       run.connection = '读取记录失败，2 秒后重试。' + error.message;

@@ -75,6 +75,9 @@ pub(super) fn events(args: &Value, cancelled: &AtomicBool) -> Result<Value, Stri
     };
     let deadline = Instant::now() + Duration::from_millis(poll_wait_ms(args.get("wait_ms"))?);
     let sink = run.events.as_ref().ok_or("Run has no transcript")?;
+    if after > 0 && args["presented"] == true {
+        crate::observation::presented(&run.turn_id, &run.call_id, after);
+    }
     let finished = || *run.status.lock().unwrap_or_else(|e| e.into_inner()) != RunStatus::Running;
     loop {
         if cancelled.load(Ordering::Acquire) {

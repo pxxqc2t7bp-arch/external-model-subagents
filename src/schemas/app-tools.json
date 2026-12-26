@@ -34,6 +34,7 @@
         "call_id": {
           "type": "string"
         },
+        "presented": {"type":"boolean"},
         "after": {
           "type": "integer",
           "minimum": 0

@@ -100,6 +100,7 @@ fn handle_message(mut msg: Value, writer: &RpcWriter, active: &ActiveRequests, u
         "initialize" => {
             if let Some(id) = id_opt {
                 *ui = negotiate_ui(&msg["params"], std::env::var(UI_ENV).ok().as_deref());
+                crate::observation::initialize(&msg["params"], *ui);
                 let proto = msg
                     .get("params")
                     .and_then(|p| p.get("protocolVersion"))
@@ -231,10 +232,27 @@ fn spawn_tool_call(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let args = params
+    let mut args = params
         .get_mut("arguments")
         .map(Value::take)
         .unwrap_or_else(|| json!({}));
+    if tool_name == "dispatch"
+        && args.is_object()
+        && args.get("manage_run").is_none()
+        && args.get("background").is_none()
+        && crate::observation::background(&args)
+    {
+        args["background"] = true.into();
+    }
+    if tool_name == "dispatch" && args.is_object() && args.get("manage_run").is_none() {
+        args.as_object_mut().unwrap().remove("parent_call_id");
+        if let Some(parent) = params["_meta"]["parentCallId"]
+            .as_str()
+            .filter(|v| v.len() <= 128)
+        {
+            args["parent_call_id"] = parent.into();
+        }
+    }
     let progress_token = params
         .get("_meta")
         .and_then(|m| m.get("progressToken"))

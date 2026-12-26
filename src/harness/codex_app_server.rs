@@ -334,6 +334,7 @@ impl Client<'_> {
                     );
                 }
                 self.state.session_id = Some(thread_id.into());
+                self.state.announce_session("codex", self.req.keep_session);
                 self.state.used_model = result["model"].as_str().map(str::to_owned);
                 self.check_thread_settings(result)?;
                 let mut params =

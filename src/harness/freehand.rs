@@ -277,7 +277,9 @@ impl HarnessAdapter for FreehandAdapter {
         restrict(&mut spec, req.mode)?;
         Ok(spec)
     }
-    fn expects_final_envelope(&self) -> bool { true }
+    fn expects_final_envelope(&self) -> bool {
+        true
+    }
     fn on_stdout_line(&self, line: &str, s: &mut ParseState) {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             return;
@@ -295,6 +297,14 @@ impl HarnessAdapter for FreehandAdapter {
         }
         let name = v["name"].as_str().unwrap_or("tool");
         let delta = v["delta"].as_str().unwrap_or("");
+        let tool_id = |s: &ParseState| {
+            v["tool_call_id"]
+                .as_str()
+                .or_else(|| v["id"].as_str())
+                .filter(|id| !id.is_empty() && id.len() <= 128)
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("fh-{}-{}", s.turn_no, s.freehand.tool))
+        };
         match v["type"].as_str().unwrap_or("") {
             "session" => {
                 if let Some(id) = v["id"]
@@ -348,7 +358,7 @@ impl HarnessAdapter for FreehandAdapter {
                     _ => ToolKind::Other,
                 };
                 s.emit(AgentEvent::ToolCall {
-                    id: format!("fh-{}-{}", s.turn_no, s.freehand.tool),
+                    id: tool_id(s),
                     kind,
                     title: name.into(),
                     detail: truncate_chars(&v["args"].to_string(), 4096).into(),
@@ -365,7 +375,7 @@ impl HarnessAdapter for FreehandAdapter {
                     !result.starts_with("Error")
                 };
                 s.emit(AgentEvent::ToolResult {
-                    id: format!("fh-{}-{}", s.turn_no, s.freehand.tool),
+                    id: tool_id(s),
                     ok,
                     summary: truncate_chars(result, 4096).into(),
                 });

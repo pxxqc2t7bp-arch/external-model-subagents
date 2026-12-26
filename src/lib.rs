@@ -24,6 +24,7 @@ pub mod management;
 pub mod mcp_server;
 pub mod metrics;
 pub mod observability;
+mod observation;
 pub mod preview;
 pub mod protocol;
 pub mod runs;

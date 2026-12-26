@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>子代理监控</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#172e36;font:14px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1140px;margin:0 auto;padding:36px 24px}
+header,.line,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{margin-bottom:24px}header strong{font-size:20px}header svg{background:#155d53;color:white;padding:7px;border-radius:10px}
+select,button{font:inherit;color:inherit;border:1px solid #d3dce0;border-radius:8px;background:white;padding:7px 12px}
+button{cursor:pointer;text-align:left}button:hover{background:#f1f7f6}
+#live{margin-left:auto;font-size:13px}h1{font-size:21px;margin:0;overflow-wrap:anywhere}h2{font-size:14px;margin:22px 0 10px}
+small,.muted,time{color:#566e78;font-size:13px}
+#stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:20px}
+#stats div,article,nav{background:white;border:1px solid #dce3e6;border-radius:13px}
+#stats div{padding:14px 20px}b.metric{display:block;font-size:26px;font-weight:600}
+section{display:grid;grid-template-columns:minmax(265px,34%) minmax(0,1fr);gap:18px;align-items:start}
+nav{padding:10px;max-height:72vh;overflow:auto}nav h2{margin:6px 10px 12px}
+nav button{display:block;width:100%;padding:12px 10px;border:1px solid transparent;overflow-wrap:anywhere}
+nav button[aria-current=true]{background:#e7f5ef;border-color:#a2d4be}
+nav button small{display:block;margin-top:4px}nav button span{float:right}
+article{padding:24px;min-height:260px;overflow-wrap:anywhere}.line{justify-content:space-between}
+code{font:13px ui-monospace,monospace}pre{margin:6px 0;background:#f4f6f8;border-radius:8px;padding:14px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
+.good{color:#0a705e}.warn{color:#a65400}.bad{color:#b73f34}.blue{color:#175fbb}
+.row{padding:11px 0;border-top:1px solid #e4e9ec;gap:14px}.row strong{flex:1}.row pre{width:100%;margin:0;font-size:13px}
+.note{background:#fff5de;color:#77470a;padding:10px 14px;border-radius:8px;margin:12px 0}
+#session{border-left:3px solid #98c7b9;padding-left:12px;margin-top:16px}a{color:#065f53}
+footer{margin:20px 0;font-size:12px;color:#536972}
+@media(max-width:720px){main{padding:18px 12px}#stats{grid-template-columns:1fr 1fr;gap:8px}#stats div{padding:10px 14px}section{grid-template-columns:1fr}nav{max-height:260px}article{padding:16px}}
+</style>
+<main>
+<header><svg width="34" height="34" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 2v11q0 3 3 3h6M3 6h9"/><circle cx="15" cy="6" r="2.6"/><circle cx="15" cy="16" r="2.6"/></svg><strong>子代理监控</strong><select id="groups" aria-label="派发批次"></select><div id="live" role="status">正在连接…</div></header>
+<div id="stats"></div><div id="notice"></div><section><nav aria-label="任务树"></nav><article></article></section>
+<footer>仅显示本连接派发且已登记的任务。执行完成只表示进程结束，输出质量需单独核验。未上报父子关系的执行器仅显示可确认的层级。</footer>
+</main>
+<script>
+'use strict';
+const $=q=>document.querySelector(q);
+const el=(tag,text,cls='')=>{const e=document.createElement(tag); e.textContent=text; e.className=cls; return e};
+const states={completed:'已完成',timeout:'已超时',failed:'失败',cancelled:'已取消',running:'执行中',queued:'排队中',rejected:'已拒绝','input-required':'等待答复','auth-required':'等待授权',unknown:'未确认'};
+const tone=s=>s==='completed'?'good':s==='timeout'?'warn':['failed','rejected'].includes(s)?'bad':s==='running'?'blue':'muted';
+const time=t=>Number.isFinite(t)?(t/1000).toFixed(1)+' 秒':'—';
+let group='',selected='',focusId,last='',current;
+function show(data){
+  current=data;
+  const b=data.batch,nodes=b.nodes,roots=nodes.filter(n=>!n.depth);
+  group=b.group_id;
+  $('#groups').replaceChildren(...data.groups.map(id=>new Option('批次 '+id,id,false,id===group)));
+  const counts=[['根任务',roots.length],['已完成',roots.filter(n=>n.status==='completed').length],['已超时',roots.filter(n=>n.status==='timeout').length],['工具调用',b.tools]];
+  $('#stats').replaceChildren(...counts.map(([k,v])=>{const d=el('div','');d.append(el('small',k),el('b',v,'metric'+(k==='已超时'&&v?' warn':'')));return d}));
+  const notices=[];
+  if(data.broker)notices.push('A2A 仅同步原主控已读取的事件，等待上游更新。监控不会接管任务。');
+  if(b.incomplete)notices.push('记录不完整，部分事件缺失或尚未确认归属。');
+  $('#notice').replaceChildren(...notices.map(t=>el('div',t,'note')));
+  const n=nodes.find(x=>x.id===selected)||nodes.find(x=>x.status==='running')||nodes[0];
+  if(!n)return;
+  selected=n.id;
+  const nav=$('nav'),detail=$('article'),pos=nav.scrollTop,focused=nav.contains(document.activeElement);
+  nav.replaceChildren(el('h2','任务树 · '+nodes.length));
+  for(const x of nodes){
+    const btn=el('button','');btn.setAttribute('aria-current',String(n.id===x.id));
+    btn.style.paddingLeft=(10+Math.min(5,x.depth)*14)+'px';
+    btn.append(el('span',states[x.status]||x.status,tone(x.status)),el('strong',(x.depth?'↳ ':'')+(x.label||x.call_id)),
+      el('small',x.harness+' · '+(x.depth?x.id.split('/').pop():x.call_id)+' · '+x.tools.length+' 次工具'));
+    btn.onclick=()=>{selected=x.id;show(current)};
+    nav.append(btn);
+  }
+  if(focused)nav.querySelector('[aria-current=true]').focus({preventScroll:true});
+  nav.scrollTop=pos;
+  const title=el('div','','line');
+  title.append(el('h1',n.label||n.call_id),el('b',states[n.status]||n.status,tone(n.status)));
+  detail.replaceChildren(title,el('div',n.harness+'  /  '+n.id+'  ·  '+(n.duration_ms==null?'最后事件 ':'耗时 ')+time(n.duration_ms??n.last_ms),'muted'));
+  if(n.context_used!=null || n.ttft_ms!=null)detail.append(el('div','上下文用量 '+(n.context_used??'—')+' · 首字耗时 '+time(n.ttft_ms),'muted'));
+  if(n.resumed_from)detail.append(el('small','续跑自 '+n.resumed_from));
+  if(data.broker&&n.last_action)detail.append(el('div','上游进度 · '+n.last_action));
+  if(n.delivery)detail.append(el('div','消息交付 · '+({sent:'已发送，未确认接收',received:'已接收',processing:'处理中',unconfirmed:'未确认',awaiting_pickup:'等待领取'}[n.delivery]||n.delivery)));
+  if(n.session_id){
+    const s=el('div','');s.id='session';
+    s.append(el('small',n.harness==='freehand'?'Freehand · 活动 → 全部 · 按会话定位':'原生会话 · 实时可见性未验证'),el('div',n.session_id));
+    if(n.harness==='codex' && /^[0-9a-f-]{36}$/i.test(n.session_id)){
+      const link=el('a','在 Codex 查看');link.href='codex://threads/'+n.session_id;s.append(link);
+    }
+    if(!data.demo && n.duration_ms!=null && ['freehand','claude','codex'].includes(n.harness) && /^[a-z0-9][a-z0-9_-]{0,127}$/i.test(n.session_id))s.append(el('pre',n.harness+(n.harness==='codex'?' resume ':' --resume ')+n.session_id));
+    detail.append(s);
+  }
+  if(n.status==='timeout'){
+    const pending=n.tools.filter(t=>!t.returned).length;
+    detail.append(el('div','超时前最后动作 · '+(n.last_action||'未记录工具调用')+(pending?'　'+pending+' 项未确认返回':''),'note'));
+  }
+  detail.append(el('h2',n.report_received?'已收到输出':n.text?'部分输出 · 未确认终稿':'尚无正文'));
+  if(n.text)detail.append(el('pre',n.text));
+  if(n.truncated)detail.append(el('small','内容已截断'));
+  detail.append(el('h2','执行步骤 · '+n.tools.length));
+  for(const t of n.tools.slice().reverse()){
+    const row=el('div','','row');
+    row.append(el('time',time(t.t)),el('strong',(t.attempt>1?'第 '+t.attempt+' 次 · ':'')+t.title),el('span',!t.returned?'未返回':t.ok==null?'已返回 · 结果未知':t.ok?'成功':'失败',t.ok==null?'muted':t.ok?'good':'bad'));
+    if(t.summary)row.append(el('pre',t.summary));
+    detail.append(row);
+  }
+}
+$('#groups').onchange=e=>{group=e.target.value; selected=''; last=''};
+async function refresh(){
+  try{
+    const selection=group;
+    const r=await fetch(location.pathname+'/data/'+encodeURIComponent(group),{cache:'no-store',signal:AbortSignal.timeout(5000)});
+    if(r.status===404){group='';last=''}
+    if(!r.ok)throw Error();
+    const d=await r.json();if(d.busy)throw Error();
+    if(selection!==group)return;
+    if((focusId!=null && d.focus!==focusId) || !d.groups.includes(d.batch.group_id)){group=d.preferred||'';selected='';last='';focusId=d.focus;return}
+    focusId=d.focus;
+    const next=JSON.stringify(d);
+    if(last!==next){show(d);last=next}
+    $('#live').textContent='● 已连接 · '+new Date().toLocaleTimeString('zh-CN');$('#live').className='good';
+  }catch{ $('#live').textContent='连接中断 · 自动重试';$('#live').className='warn' }
+  finally{setTimeout(refresh,900)}
+}
+const demo=/*DEMO*/null;
+if(demo){show(demo);$('#live').textContent='离线示例 · 模拟回放';$('#groups').disabled=true}else refresh();
+</script></html>

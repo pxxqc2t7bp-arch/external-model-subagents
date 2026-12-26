@@ -8,6 +8,7 @@ version = "3.2.2"
 dependencies = [
  "libc",
  "serde_json",
+ "subagent-monitor",
 ]
 
 [[package]]
@@ -86,6 +87,13 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "subagent-monitor"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

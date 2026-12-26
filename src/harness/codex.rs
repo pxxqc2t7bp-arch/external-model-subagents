@@ -268,7 +268,10 @@ pub(super) fn parse_exec_event(v: &Value, state: &mut ParseState) {
     }
     match ty {
         Some("thread.started") => {
-            state.used_model = v["model"].as_str().and_then(crate::telemetry::model_id).map(str::to_owned);
+            state.used_model = v["model"]
+                .as_str()
+                .and_then(crate::telemetry::model_id)
+                .map(str::to_owned);
             if let Some(id) = v["thread_id"].as_str() {
                 state.session_id = Some(id.into());
             }
@@ -488,6 +491,38 @@ pub(super) fn emit_item(item: &Value, completed: bool, state: &mut ParseState) {
         title,
         detail,
     };
+    // Only materialize explicitly reported thread IDs. A spawn tool finishing
+    // does not mean the child has finished, and grants no control handle.
+    if matches!(
+        item["type"].as_str(),
+        Some("collabAgentToolCall" | "collab_agent_tool_call")
+    ) {
+        if let Some(sink) = &state.events {
+            let ids = item["receiverThreadIds"]
+                .as_array()
+                .or_else(|| item["receiver_thread_ids"].as_array());
+            for id in ids
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.is_empty() && s.len() <= 128)
+                .take(128)
+            {
+                if matches!(item["tool"].as_str(), Some("spawnAgent" | "spawn_agent")) {
+                    sink.metadata(serde_json::json!({"type":"node","node_id":id,"parent_node_id":"root","public_label":"Codex"}));
+                }
+                let status = item["agentsStates"][id]["status"]
+                    .as_str()
+                    .or_else(|| item["agents_states"][id]["status"].as_str());
+                if matches!(status, Some("completed" | "failed" | "cancelled")) {
+                    sink.metadata(
+                        serde_json::json!({"type":"node_end","node_id":id,"state":status}),
+                    );
+                }
+            }
+        }
+        return;
+    }
     let event = match (item["type"].as_str(), completed) {
         (Some("agent_message"), true) => {
             let Some(text) = item["text"].as_str() else {

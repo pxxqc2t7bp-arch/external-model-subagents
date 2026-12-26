@@ -369,6 +369,7 @@ pub fn follow_events(
 /// Single writer for a private append-only JSONL transcript.
 pub struct Journal {
     monitor: crate::telemetry::Recorder,
+    attempt: u32,
     since_snapshot: usize,
     secrets: Arc<[String]>,
     pub(crate) metrics: Option<Value>,
@@ -407,6 +408,7 @@ impl Journal {
             seq: 0,
             start: Instant::now(),
             monitor: Default::default(),
+            attempt: 1,
             since_snapshot: 0,
             last_event_ms: 0,
             duration_ms: None,
@@ -435,6 +437,13 @@ impl Journal {
                 value["metrics"] = metrics;
             }
         }
+        self.write_event(value, elapsed, Some(ev));
+        self.seq
+    }
+    fn write_event(&mut self, mut value: Value, elapsed: u64, ev: Option<&AgentEvent>) {
+        if self.attempt > 1 {
+            value["attempt"] = self.attempt.into();
+        }
         let mut line = value.to_string();
         // JSON escaping can expand a text byte sixfold. Shorten the longest string
         // field until even a control-character-heavy event fits the reader's limit.
@@ -447,7 +456,7 @@ impl Journal {
                 .unwrap();
             let s = field.as_str().unwrap();
             *field = truncate_chars(s, s.len() / 2).into();
-            if matches!(ev, AgentEvent::Thinking { .. }) {
+            if matches!(ev, Some(AgentEvent::Thinking { .. })) {
                 value["truncated"] = true.into();
             }
             line = value.to_string();
@@ -458,6 +467,7 @@ impl Journal {
                 self.monitor.record_content(&value);
                 self.since_snapshot += line.len();
                 self.seq += 1;
+                crate::observation::record(&self.call_id, &value);
                 self.last_event_ms = elapsed;
                 if STDERR_MIRROR.load(Ordering::Relaxed) {
                     let mut err = io::stderr().lock();
@@ -467,13 +477,12 @@ impl Journal {
                         self.error = Some(e);
                     }
                 }
-                if let AgentEvent::Status { duration_ms, .. } = ev {
+                if let Some(AgentEvent::Status { duration_ms, .. }) = ev {
                     self.duration_ms = Some(*duration_ms);
                 }
             }
             Err(err) => self.error = Some(err),
         }
-        self.seq
     }
 
     fn snapshot(&mut self, elapsed: u64) {
@@ -485,6 +494,7 @@ impl Journal {
         match self.file.write_all(line.as_bytes()) {
             Ok(()) => {
                 self.seq += 1;
+                crate::observation::record(&self.call_id, &value);
                 self.last_event_ms = elapsed;
                 self.since_snapshot = 0
             }
@@ -524,6 +534,26 @@ impl EventSink {
 
     /// Record an event and return the journal cursor.
     pub fn emit(&self, ev: AgentEvent) -> u64 {
+        self.emit_at(ev, None)
+    }
+
+    pub(crate) fn next_attempt(&self) {
+        let mut journal = self.journal();
+        journal.attempt = journal.attempt.saturating_add(1);
+    }
+
+    pub(crate) fn metadata(&self, mut fields: Value) {
+        let mut journal = self.journal();
+        if journal.error.is_some() {
+            return;
+        }
+        let elapsed = journal.start.elapsed().as_millis() as u64;
+        fields["seq"] = (journal.seq + 1).into();
+        fields["t"] = elapsed.into();
+        journal.write_event(fields, elapsed, None);
+    }
+
+    pub(crate) fn emit_at(&self, ev: AgentEvent, node: Option<&str>) -> u64 {
         let mut journal = self.journal();
         // Keep a recent complete snapshot even through long runs of tool output.
         // Write it before the event so status remains the last line.
@@ -531,7 +561,17 @@ impl EventSink {
             let elapsed = journal.start.elapsed().as_millis() as u64;
             journal.snapshot(elapsed);
         }
-        journal.append(&ev)
+        if let Some(id) = node {
+            if journal.error.is_none() {
+                let elapsed = journal.start.elapsed().as_millis() as u64;
+                let mut value = ev.to_json(journal.seq + 1, elapsed, &journal.secrets);
+                value["node_id"] = id.into();
+                journal.write_event(value, elapsed, Some(&ev));
+            }
+            journal.seq
+        } else {
+            journal.append(&ev)
+        }
     }
 
     pub(crate) fn observe(

@@ -4,12 +4,12 @@
 pub mod catalog;
 pub mod claude;
 mod cli_config;
-pub mod doubao_acp;
 pub mod codex;
 mod codex_app_server;
 pub mod custom;
 pub mod deepseek;
 pub mod discovery;
+pub mod doubao_acp;
 pub mod freehand;
 pub mod http_client;
 pub mod kimi;
@@ -209,6 +209,8 @@ pub struct ParseState {
     saw_final_envelope: bool,
     freehand: freehand::TurnState,
     auto_resumes: u8,
+    child_tools: std::collections::HashSet<String>,
+    announced_session: Option<String>,
     claude_replayed_user: Option<String>,
     pub tracker: Option<SlotTracker>,
     projection_error: Option<RichError>,
@@ -245,7 +247,6 @@ impl ParseState {
         }
     }
 
-
     fn adapter_error(&mut self, error: &Value) {
         self.is_error = true;
         self.quota_limited |= error["code"] == 429
@@ -276,7 +277,22 @@ impl ParseState {
         }
     }
 
+    fn announce_session(&mut self, harness: &str, keep: bool) {
+        if !keep || self.session_id == self.announced_session {
+            return;
+        }
+        if let (Some(id), Some(sink)) = (&self.session_id, &self.events) {
+            if native_session(harness, id).is_some() {
+                sink.metadata(json!({"type":"session_available","session_id":id}));
+                self.announced_session = Some(id.clone());
+            }
+        }
+    }
+
     fn emit(&mut self, event: AgentEvent) {
+        self.emit_at(event, None)
+    }
+    fn emit_at(&mut self, event: AgentEvent, node: Option<&str>) {
         if matches!(
             &event,
             AgentEvent::FileChange { .. }
@@ -291,7 +307,7 @@ impl ParseState {
         }
 
         if let Some(sink) = &self.events {
-            sink.emit(event);
+            sink.emit_at(event, node);
         }
     }
     pub fn observe(&mut self, event: UiEvent<'_>) {
@@ -334,6 +350,8 @@ impl ParseState {
             saw_final_envelope: false,
             freehand: Default::default(),
             auto_resumes: 0,
+            child_tools: Default::default(),
+            announced_session: None,
             claude_replayed_user: None,
             http_reasoning_seen: false,
             http_reasoning_end: None,
@@ -351,7 +369,9 @@ pub trait HarnessAdapter: Send + Sync {
     fn binary_display(&self) -> String;
 
     /// HTTP adapters can send a concrete default even when the caller omits a model.
-    fn requested_default_model(&self) -> Option<&str> { None }
+    fn requested_default_model(&self) -> Option<&str> {
+        None
+    }
 
     fn model_inventory(&self) -> Option<HarnessInventory> {
         None
@@ -1452,6 +1472,7 @@ impl DispatchEnv {
                 });
             }
             crate::runs::registry().register(handle.clone());
+            crate::observation::registered(&handle, keep_session);
             registered = Some(handle.clone());
             if let Some(tx) = &self.ready {
                 drop(tx.send(Ok((index, crate::control::summary(&handle)))));
@@ -1746,6 +1767,11 @@ impl DispatchEnv {
             put_fields!(metadata; "timing": timing,
                 "usage": usage);
             let no_stdout = raw_reply.trim().is_empty();
+            if !failed && !no_stdout {
+                if let Some(sink) = &state.events {
+                    sink.metadata(json!({"type":"report_received"}));
+                }
+            }
             let mut full_body = if outcome.idle_timed_out && no_stdout {
                 format!(
                 "(idle_timeout after {}ms with no stdout; stderr may only contain startup warnings; increase idle_timeout_ms for slow reasoning models)",
@@ -2094,29 +2120,40 @@ fn run_turns(
         let turns_before = prep.state.turn_no;
         if let Some(sink) = &prep.state.events {
             let req = &prep.req;
-            let tier = (prep.adapter.id() == "codex").then_some(req.service_tier.as_deref()).flatten();
-            let model = req.model.as_deref().or_else(|| prep.adapter.requested_default_model());
+            let tier = (prep.adapter.id() == "codex")
+                .then_some(req.service_tier.as_deref())
+                .flatten();
+            let model = req
+                .model
+                .as_deref()
+                .or_else(|| prep.adapter.requested_default_model());
             sink.observe(|rec, _| {
                 rec.begin_config(model, req.effort.as_deref(), tier, req.session_id.is_some());
                 rec.seed_prompt(&req.prompt);
                 true
             });
         }
-        let app_outcome =
-            if doubao_acp::enabled(prep.adapter.id(), prep.req) {
-                Some(doubao_acp::run(prep.req, prep.spec, prep.state, &handle, deadline, dispatch_cancel.clone())?)
-            } else if prep.adapter.id() == "codex" && handle.steering_mode() == Steering::Live {
-                codex_app_server::run(
-                    prep.req,
-                    prep.spec,
-                    prep.state,
-                    &handle,
-                    deadline,
-                    dispatch_cancel.clone(),
-                )?
-            } else {
-                None
-            };
+        let app_outcome = if doubao_acp::enabled(prep.adapter.id(), prep.req) {
+            Some(doubao_acp::run(
+                prep.req,
+                prep.spec,
+                prep.state,
+                &handle,
+                deadline,
+                dispatch_cancel.clone(),
+            )?)
+        } else if prep.adapter.id() == "codex" && handle.steering_mode() == Steering::Live {
+            codex_app_server::run(
+                prep.req,
+                prep.spec,
+                prep.state,
+                &handle,
+                deadline,
+                dispatch_cancel.clone(),
+            )?
+        } else {
+            None
+        };
         let mut exec = match app_outcome {
             Some(exec) => exec,
             None => {
@@ -2161,6 +2198,9 @@ fn run_turns(
         if recovery::can_retry(prep, &exec, turns_before, max_auto_resumes, deadline) {
             let state = &mut *prep.state;
             state.auto_resumes += 1;
+            if let Some(sink) = &state.events {
+                sink.next_attempt();
+            }
             let attempt = state.auto_resumes;
             let sid = state.session_id.as_deref().unwrap();
             state.emit(AgentEvent::Log {
@@ -2222,6 +2262,8 @@ fn run_cli_turn(
             .clone()
             .filter(|s| !s.eq_ignore_ascii_case("last"));
     }
+    let persistent = prep.req.keep_session;
+    let harness = prep.adapter.id().to_owned();
     let parser = prep
         .adapter
         .output_parser(prep.spec)
@@ -2239,6 +2281,7 @@ fn run_cli_turn(
             let completed = state.turn_no;
             if let Some((line, truncated)) = line {
                 parser.on_stdout_line_bounded(line, truncated, state);
+                state.announce_session(&harness, persistent);
             }
             if live {
                 let finished = state.turn_no > completed;
