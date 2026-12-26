@@ -2599,7 +2599,7 @@ pub fn build_status_report_with_options(
     let mut harnesses_json = Vec::with_capacity(adapters.len());
     for a in &adapters {
         let inv = inventories.remove(a.id()).unwrap_or_default();
-        harnesses_json.push(object!(
+        let mut entry = object!(
             "harness": a.id(),
             "ready": a.is_available(),
             "binary": a.binary_display(),
@@ -2610,7 +2610,14 @@ pub fn build_status_report_with_options(
             "providers": json!(inv.providers),
             "mcps": inv.mcps,
             "plugins": inv.plugins,
-        ));
+        );
+        if a.id() == "codex" && a.is_available() && discovery::bins().codex.as_ref().is_some_and(|p| p.to_string_lossy() == a.binary_display()) {
+            entry["binary_source"] = discovery::bins().codex_source.into();
+            if let Some(version) = discovery::codex_version() {
+                entry["binary_version"] = version.into();
+            }
+        }
+        harnesses_json.push(entry);
     }
 
     let mut report = json!({

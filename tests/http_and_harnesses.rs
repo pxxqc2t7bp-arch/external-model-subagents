@@ -529,6 +529,18 @@ fn http_stream_reports_truncation_and_reserves_space_for_content() {
 }
 
 #[test]
+fn codex_status_reports_selected_binary_and_version() {
+    let f = Fixture::new();
+    f.script("CODEX_BIN", "test \"$1\" = --version || exit 1\necho codex-cli 1.2.3");
+    let report: Value = serde_json::from_str(&checked(&mut f.cli(&["status"]), true)).unwrap();
+    let codex = report["harnesses"].as_array().unwrap().iter()
+        .find(|entry| entry["harness"] == "codex").unwrap();
+    assert_eq!(codex["binary_source"], "env:CODEX_BIN");
+    assert_eq!(codex["binary_version"], "codex-cli 1.2.3");
+    assert_eq!(codex["binary"], f.dir.join("CODEX_BIN").to_str().unwrap());
+}
+
+#[test]
 fn trae_checks_model_and_effort_before_launch() {
     let f = Fixture::new();
     f.write("response", r#"{"type":"result","result":"ok","model":"runtime","reasoningEffort":"high"}"#);

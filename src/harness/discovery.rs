@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug)]
 pub struct DiscoveredBins {
     pub codex: Option<PathBuf>,
+    pub codex_source: &'static str,
     pub freehand: Option<PathBuf>,
     pub claude: Option<PathBuf>,
     pub trae: Option<PathBuf>,
@@ -70,7 +71,23 @@ pub fn find_binary_in(
 
 fn scan_all() -> DiscoveredBins {
     let codex_raw = find_binary("codex", Some("CODEX_BIN"));
-    let codex = codex_raw.map(|p| unwrap_native_codex(&p).unwrap_or(p));
+    let mut codex_source =
+        if env::var_os("CODEX_BIN").is_some_and(|path| is_executable(Path::new(&path))) {
+            "env:CODEX_BIN"
+        } else {
+            "search_path"
+        };
+    let codex = codex_raw.map(|p| {
+        let resolved = unwrap_native_codex(&p).unwrap_or_else(|| p.clone());
+        if resolved != p
+            && resolved
+                .components()
+                .any(|part| part.as_os_str() == "vendor")
+        {
+            codex_source = "npm_vendor";
+        }
+        resolved
+    });
     let claude = find_binary("claude", Some("CLAUDE_BIN"));
     let dirs = candidate_bin_dirs();
     let trae_override = env::var_os("TRAE_BIN").map(PathBuf::from);
@@ -96,6 +113,7 @@ fn scan_all() -> DiscoveredBins {
 
     DiscoveredBins {
         codex,
+        codex_source,
         freehand: find_binary("freehand", Some("FREEHAND_BIN")),
         claude,
         trae,
@@ -107,6 +125,19 @@ fn scan_all() -> DiscoveredBins {
 }
 
 /// Bound both the line reader and the total output retained from a discovery probe.
+pub(super) fn codex_version() -> Option<&'static str> {
+    static VERSION: OnceLock<Option<String>> = OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            let bin = bins().codex.as_ref()?;
+            let output = probe_output(bin, &["--version"], 1024)?;
+            let version = output.lines().next()?.trim();
+            (!version.is_empty() && version.len() <= 128 && !version.contains(char::is_control))
+                .then(|| version.to_owned())
+        })
+        .as_deref()
+}
+
 pub(super) fn probe_output(bin: &Path, args: &[&str], cap: usize) -> Option<String> {
     let spec = CommandSpec {
         program: bin.into(),
