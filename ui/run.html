@@ -217,7 +217,7 @@
       <div class="composer-tools">
         <span class="delivery"><span data-icon="route"></span><span id="delivery">等待连接</span></span>
         <span class="shortcut" aria-hidden="true">Shift + Enter 换行</span>
-        <button id="send" type="submit" aria-label="发送" title="发送（Enter）" disabled><span data-icon="up"></span></button>
+        <button id="send" type="button" aria-label="发送" title="发送（Enter）" disabled><span data-icon="up"></span></button>
       </div>
     </form>
     <div id="handoff" hidden>
@@ -713,6 +713,8 @@ $('tabs').addEventListener('keydown', event => {
 
 async function attach() {
   if (!initialized || (!dispatchArgs && !explicitRun) || attaching || active || cancelled || attachExpired) return;
+  if (!explicitRun && (['binding','wake','backup','context_id','failover_ms','message_id']
+    .some(key => Object.hasOwn(dispatchArgs,key)) || (Array.isArray(dispatchArgs.targets) && dispatchArgs.targets.some(t => t?.binding)))) return;
   attaching = true;
   const deadline = performance.now() + 30000;
   $('waiting-text').textContent = '正在等待运行目标…';
@@ -941,9 +943,10 @@ $('draft').oninput = () => {
 $('draft').onkeydown = event => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
-  if (!$('send').disabled) $('composer').requestSubmit();
+  if (!$('send').disabled) $('send').click();
 };
-$('composer').onsubmit = async event => {
+$('composer').onsubmit = event => event.preventDefault();
+$('send').onclick = async event => {
   event.preventDefault();
   if ($('send').disabled) return;
   const run = active;
