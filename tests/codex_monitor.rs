@@ -32,7 +32,6 @@ echo '{"type":"turn.completed","usage":{"output_tokens":10,"input_tokens":9000}}
         .env("TMPDIR", &dir)
         .env("PATH", "/bin:/usr/bin")
         .env("CODEX_BIN", "/bin/sh")
-        .env("DOUBAO_BIN", "/usr/bin/true")
         .args(["run", "--cwd"])
         .arg(&dir)
         .args([

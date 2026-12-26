@@ -9,7 +9,6 @@ mod codex_app_server;
 pub mod custom;
 pub mod deepseek;
 pub mod discovery;
-pub mod doubao_acp;
 pub mod freehand;
 mod google;
 pub mod http_client;
@@ -2169,16 +2168,7 @@ fn run_turns(
                 true
             });
         }
-        let app_outcome = if doubao_acp::enabled(prep.adapter.id(), prep.req) {
-            Some(doubao_acp::run(
-                prep.req,
-                prep.spec,
-                prep.state,
-                &handle,
-                deadline,
-                dispatch_cancel.clone(),
-            )?)
-        } else if prep.adapter.id() == "codex" && handle.steering_mode() == Steering::Live {
+        let app_outcome = if prep.adapter.id() == "codex" && handle.steering_mode() == Steering::Live {
             codex_app_server::run(
                 prep.req,
                 prep.spec,

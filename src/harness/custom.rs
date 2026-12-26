@@ -285,23 +285,6 @@ impl HarnessAdapter for CustomCliAdapter {
                 ));
             }
         }
-        if self.id == "doubao" {
-            if !matches!(
-                effort,
-                None | Some("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max")
-            ) {
-                return Err("doubao: unsupported effort".into());
-            }
-            // Inspect templates, never the expanded user prompt.
-            if active.iter().any(|s| s == "-p")
-                && !mode_flags.iter().chain(active).any(|s| {
-                    matches!(s.as_str(), "--json" | "--output-format")
-                        || s.starts_with("--output-format=")
-                })
-            {
-                args.splice(0..0, ["--output-format".into(), "stream-json".into()]);
-            }
-        }
         let bin = find_binary(&self.binary_name, None)
             .ok_or_else(|| format!("custom harness binary '{}' not found", self.binary_name))?;
         let stdin_data = if self.prompt_via_stdin && !used_prompt_placeholder {
@@ -328,9 +311,6 @@ impl HarnessAdapter for CustomCliAdapter {
     fn on_stdout_line(&self, line: &str, state: &mut ParseState) {
         {
             let trimmed = line.trim();
-            if self.id == "doubao" && trimmed.starts_with("[cli-chat]") {
-                return;
-            }
             if trimmed.starts_with('{') {
                 if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
                     crate::usage::set_openai_or_generic_usage(&mut state.usage, &v);
@@ -346,26 +326,6 @@ impl HarnessAdapter for CustomCliAdapter {
                         v["is_error"] == true || v["subtype"] == "error" || !v["error"].is_null();
                     if !failed {
                         report_frame(&v, result.is_some(), state);
-                    }
-                    if self.id == "doubao" {
-                        if failed {
-                            state.adapter_error(&v["error"]);
-                            return;
-                        }
-                        let text = match v["type"].as_str() {
-                            Some("assistant") => super::message_content(&v),
-                            Some("result") => v["result"]["content"]
-                                .as_str()
-                                .or(v["result"].as_str())
-                                .map(String::from),
-                            _ => None,
-                        };
-                        if let Some(txt) = text.filter(|s| !s.is_empty()) {
-                            state.note_output();
-                            state.observe(crate::turn::UiEvent::ReplyReplace(&txt));
-                            state.record_result(&txt);
-                        }
-                        return;
                     }
                     if let Some(txt) = result {
                         if !txt.is_empty() {

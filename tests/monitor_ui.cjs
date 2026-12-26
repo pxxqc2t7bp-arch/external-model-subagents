@@ -105,7 +105,6 @@ cat >/dev/null
         TMPDIR: root,
         PATH: '/bin:/usr/bin',
         CODEX_BIN: '/bin/sh',
-        DOUBAO_BIN: '/usr/bin/true',
       },
       timeout: 10000,
       stdio: 'pipe',

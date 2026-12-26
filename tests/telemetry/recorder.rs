@@ -437,7 +437,7 @@ fn cli_turns_accumulate_without_treating_zero_output_as_missing() {
 fn cross_harness_config_survives_cold_read_and_resets_on_resume() {
     use crate::harness::ParseState;
     for harness in [
-        "claude", "zcode", "trae", "doubao", "custom", "freehand", "codex",
+        "claude", "zcode", "trae", "custom", "freehand", "codex",
     ] {
         let id = crate::stream::next_call_id();
         let sink = EventSink::new(Journal::create(&id).unwrap());
