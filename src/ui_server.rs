@@ -434,12 +434,11 @@ fn list_runs() -> io::Result<Value> {
             Reverse(run["updated_ms"].as_u64()),
         )
     });
-    let mut response = object!("runs":runs);
     #[cfg(unix)]
     if let Ok(mut tasks) = crate::a2a::request("list", &json!({})) {
-        response["broker"] = tasks["runs"].take();
+        return Ok(object!("runs": runs, "broker": tasks["runs"].take()));
     }
-    Ok(response)
+    Ok(object!("runs": runs))
 }
 
 fn poll(id: &str, query: &str) -> Result<Value, Failure> {
