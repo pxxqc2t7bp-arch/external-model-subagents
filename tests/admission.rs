@@ -199,6 +199,15 @@ fn offline_dispatch() {
         args["project_rules"] = "off".into();
         execute_dispatch(&args, Default::default())
     };
+    for model in [json!(""), json!("  "), json!("bad\nname"), json!(42), json!({})] {
+        for args in [
+            json!({"harness":"fixture","model":model}),
+            json!({"targets":[{"harness":"fixture","model":model}]}),
+        ] {
+            let (failed, output) = dispatch(args);
+            assert!(failed && output.contains("Invalid model"), "{output}");
+        }
+    }
     let status =
         || serde_json::from_str::<Value>(&build_status_report(Path::new("."), false)).unwrap();
     let calls = || fs::read_to_string("calls").unwrap().lines().count();
@@ -281,7 +290,7 @@ fn offline_dispatch() {
 
     for (args, expected) in [
         (json!({}), "start inspect"),
-        (json!({"model":"","effort":""}), "start inspect"),
+        (json!({"effort":""}), "start inspect"),
         (
             json!({"model":"m","effort":"high"}),
             "start --model m --effort high inspect",

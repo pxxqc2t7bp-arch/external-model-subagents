@@ -2503,6 +2503,20 @@ fn parse_targets(
             })
             .transpose()
     };
+    let model = |target: &Value| -> Result<Option<String>, RichError> {
+        match target.get("model") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(name))
+                if !name.trim().is_empty() && !name.contains(char::is_control) =>
+            {
+                Ok(Some(name.trim().to_owned()))
+            }
+            _ => Err(RichError::new(
+                ErrorKind::InvalidInput,
+                "Invalid model: expected a non-empty model name without control characters",
+            )),
+        }
+    };
     let setting = |t: &Value, k: &str| -> Result<Option<String>, RichError> {
         match t.get(k).unwrap_or(&args[k]) {
             Value::Null => Ok(None),
@@ -2537,7 +2551,7 @@ fn parse_targets(
                             .and_then(Value::as_str)
                             .map(canonical_harness_id),
                         provider: t.get("provider").and_then(Value::as_str).map(String::from),
-                        model: t.get("model").and_then(Value::as_str).map(String::from),
+                        model: model(t)?,
                         service_tier: setting(t, "service_tier")?,
                         effort: setting(t, "effort")?,
                         prompt_override: t.get("prompt").and_then(Value::as_str).map(String::from),
@@ -2560,7 +2574,7 @@ fn parse_targets(
             .get("provider")
             .and_then(Value::as_str)
             .map(String::from),
-        model: args.get("model").and_then(Value::as_str).map(String::from),
+        model: model(args)?,
         service_tier: setting(args, "service_tier")?,
         effort: setting(args, "effort")?,
         prompt_override: None,
