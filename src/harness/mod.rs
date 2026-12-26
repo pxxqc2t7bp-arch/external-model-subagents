@@ -1574,11 +1574,12 @@ impl DispatchEnv {
             }
             if let Some(route) = handle.fingerprint["delegate_to"].as_array() {
                 let tool = if adapter.id() == "claude" {
-                    "MCP tool mcp__subagents__delegate with a prompt"
+                    "MCP tool mcp__subagents__delegate with prompt set to one string or an array of parallel task strings"
                 } else {
-                    r#"your bash tool with the command "$EXT_MODELS_CHILD_BIN" delegate 'child task here' (replace child task here with the actual read-only task, never print the environment)"#
+                    r#"your bash tool with the command "$EXT_MODELS_CHILD_BIN" delegate --batch 'task one' 'task two' (one argument per child, never print the environment)"#
                 };
-                effective_prompt.push_str(&format!("\nOne read-only child is available via {tool}. Configured route {route:?}. You decide whether to call it. When delegating, pass down the intended remaining work. Never simulate the result or use any other delegation mechanism."));
+                let width = crate::delegation::width(&handle.fingerprint);
+                effective_prompt.push_str(&format!("\nOne optional batch of 1 to {width} parallel read-only children is available via {tool}. Maximum route {route:?}. Parallel children share remaining slots, which can shorten their route. Only delegate when requested or necessary. You decide whether to call it. When delegating, pass down the intended remaining work. Never simulate the result or use any other delegation mechanism."));
             }
             let mut req = RunRequest {
                 call_id: call_id.clone(),

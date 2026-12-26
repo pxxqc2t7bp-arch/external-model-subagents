@@ -247,6 +247,7 @@ fn spawn_tool_call(
     if tool_name == "dispatch" && args.is_object() && args.get("manage_run").is_none() {
         args.as_object_mut().unwrap().remove("parent_call_id");
         args.as_object_mut().unwrap().remove("_delegated_leaf");
+        crate::delegation::configure(&mut args);
         if let Some(parent) = params["_meta"]["parentCallId"]
             .as_str()
             .filter(|v| v.len() <= 128)

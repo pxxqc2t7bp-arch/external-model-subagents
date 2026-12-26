@@ -34,11 +34,11 @@
 
 ## 让执行器自行调用下级
 
-在 Unix 本地 stdio 插件的单目标新任务中选择一种方式。普通派发仍默认关闭额外委派。只要 Claude 流中出现明确的 Agent 或 Task 事件，插件就会跟踪。异步启动回执只表示已启动，实际结束以关联的 task_notification 为准。
+在 Unix 本地 stdio 插件的单目标新任务中选择一种方式。显式指定 `mode=plan`、`capabilities=code` 时，插件优先读取宿主 `capabilities.experimental.subagentMonitor.crossProcessDelegation`。未声明时参考跟踪与收取能力或已识别的客户端名。自动路由按本机可用的 Claude 和 Freehand 交替选择。未知宿主且没有能力声明时不自动开启。可用 `EXT_MODELS_DELEGATION=off` 关闭自动路由。显式路由和原生 reader 优先。只要 Claude 流中出现明确的 Agent 或 Task 事件，插件就会跟踪。异步启动回执只表示已启动，实际结束以关联的 task_notification 为准。
 
 - Claude 原生只读示例 `{"harness":"claude","mode":"plan","capabilities":"code","native_reader":true,"prompt":"请让 reader 读取 README.md 第一段并总结。"}`。Claude 可用 Agent 和 Read，专用 reader 只配置 Read。
 - 跨进程示例 `{"harness":"freehand","mode":"plan","capabilities":"code","delegate_to":["claude","claude"],"timeout_ms":180000,"prompt":"请委派给下一级，并让它再委派一次，由末级读取 README.md 第一段并返回摘要。"}`。调用方只发一次 dispatch。列表指定允许的执行器顺序，实际是否委派取决于模型。Claude 通过专用 MCP 工具请求下级，Freehand 通过 Bash 启动插件的 delegate 命令。末级 Claude 限定 Read。Freehand 沿用其 plan 模式和原有沙箱。
 
-每级最多一次有效请求，路由最多两跳，还受并发、深度和剩余时间限制。未指定截止时间时，委派通道最多保留 180 秒。父进程在私有目录创建临时 Unix 套接字，子进程只提交任务文本。插件保留父 ID、目录和路由，重新执行派发准入，父任务取消或结束时关闭通道。通道是持有即可调用的本地能力，只向可信执行器开放。独立启动的客户端和未接入通道的进程不会自动关联。
+每个父节点可发起一个批次，最多并行四个子任务。Claude 的 delegate 接受字符串或字符串数组，Freehand 可用 `delegate --batch "任务一" "任务二"`。路由最多六跳。总节点数受 `EXT_MODELS_MAX_JOBS` 约束（默认 3，上限 12），并行分支均分剩余名额，可能缩短路由。根节点加两条各含两级的分支需要至少 5 个名额和 2 跳深度。结果按输入顺序汇总，任一失败会标记批次失败。未指定截止时间时，委派通道最多保留 180 秒。父进程在私有目录创建临时 Unix 套接字，子进程只提交任务文本。插件保留父 ID、目录和路由，重新执行派发准入，父任务取消或结束时关闭通道。通道是持有即可调用的本地能力，只向可信执行器开放。独立启动的客户端和未接入通道的进程不会自动关联。
 
 宿主卡片通过 run_events 的 descendants 获取下级深度、执行器、状态、最近动作和工具次数，最多展示 32 个节点。独立面板可查看工具结果和正文。原生客户端是否显示会话取决于客户端自身。

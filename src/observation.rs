@@ -50,6 +50,7 @@ pub fn initialize(params: &Value, inline: bool) {
     {
         return;
     }
+    crate::delegation::initialize(params);
     let caps = &params["capabilities"]["experimental"]["subagentMonitor"];
     let desktop = cfg!(any(target_os = "macos", target_os = "linux"))
         && (cfg!(target_os = "macos")
