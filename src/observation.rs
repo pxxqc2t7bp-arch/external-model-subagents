@@ -342,6 +342,31 @@ pub fn record(call: &str, ev: &Value) {
     }
 }
 
+/// Only the root of a dedicated single-target dispatch requests this projection.
+/// Keep child output and session identifiers out of the card summary.
+pub(crate) fn descendants(group: &str, root: &str) -> Option<Vec<Value>> {
+    let panel = PANEL.lock().ok()?;
+    let entry = panel.entries.iter().find(|e| e.scope.group_id == group)?;
+    let snapshot = entry.batch.snapshot(&entry.scope).ok()?;
+    let nodes = snapshot["nodes"].as_array()?;
+    if nodes.first()?["id"] != root {
+        return None;
+    }
+    Some(
+        nodes
+            .iter()
+            .skip(1)
+            .take(32)
+            .map(|n| {
+                json!({
+                    "depth":n["depth"],"harness":n["harness"],"status":n["status"],
+                    "action":n["last_action"],"tools":n["tools"].as_array().map_or(0,Vec::len)
+                })
+            })
+            .collect(),
+    )
+}
+
 pub fn presented(id: &str, call: &str, seq: u64) {
     if let Ok(mut p) = PANEL.lock() {
         if let Some(e) = p.entries.iter_mut().find(|e| e.scope.group_id == id) {

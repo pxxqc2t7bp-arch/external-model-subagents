@@ -73,7 +73,10 @@ pub(super) fn events(args: &Value, cancelled: &AtomicBool) -> Result<Value, Stri
         None => 0,
         Some(n) => n.as_u64().ok_or("after must be a nonnegative integer")?,
     };
-    let deadline = Instant::now() + Duration::from_millis(poll_wait_ms(args.get("wait_ms"))?);
+    let tree =
+        run.fingerprint.get("delegate_to").is_some() || run.fingerprint["native_reader"] == true;
+    let wait = poll_wait_ms(args.get("wait_ms"))?;
+    let deadline = Instant::now() + Duration::from_millis(if tree { wait.min(750) } else { wait });
     let sink = run.events.as_ref().ok_or("Run has no transcript")?;
     if after > 0 && args["presented"] == true {
         crate::observation::presented(&run.turn_id, &run.call_id, after);
@@ -97,10 +100,16 @@ pub(super) fn events(args: &Value, cancelled: &AtomicBool) -> Result<Value, Stri
             };
             // A final event can land while the page is being read.
             let done = finished() && seq >= sink.journal().seq();
-            return Ok(object!(
+            let mut page = object!(
                 "events": events, "seq": seq, "done": done,
                 "runs": summaries(registry().group(&run.turn_id)),
-            ));
+            );
+            if tree {
+                if let Some(rows) = crate::observation::descendants(&run.turn_id, &run.call_id) {
+                    page["descendants"] = Value::Array(rows);
+                }
+            }
+            return Ok(page);
         }
         thread::sleep(remaining.min(POLL_INTERVAL));
     }

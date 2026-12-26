@@ -16,6 +16,7 @@ macro_rules! object {
 pub mod alloc_cap;
 pub mod control;
 pub mod debug_cli;
+pub mod delegation;
 pub mod delivery;
 pub mod error;
 pub mod events;

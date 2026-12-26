@@ -734,6 +734,19 @@ async function attach() {
   }
 }
 function appendPage(run, page) {
+  if (page.descendants?.length) {
+    if (!run.tree) {
+      run.tree = el('section', 'caption');
+      run.tree.setAttribute('aria-label', '下级子代理');
+      run.log.before(run.tree);
+    }
+    const states = {running:'执行中',completed:'完成',failed:'失败',timeout:'超时',cancelled:'已取消'};
+    run.tree.replaceChildren(...page.descendants.map(n => {
+      const row = el('div', '', [n.depth + ' 级 · ' + n.harness, states[n.status] || n.status, n.action, n.tools + ' 次工具调用'].filter(Boolean).join(' · '));
+      row.style.paddingLeft = Math.min(8, n.depth - 1) * 12 + 'px';
+      return row;
+    }));
+  }
   let changed = false;
   for (const event of page.events) {
     if (!Number.isSafeInteger(event.seq) || event.seq <= run.seq) continue;

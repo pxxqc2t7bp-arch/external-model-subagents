@@ -1,15 +1,17 @@
 [
   {
-    "description": "Dispatch coding, review or analysis tasks. To supervise a worker, pass only manage_run.",
+    "description": "Dispatch tasks or pass only manage_run.",
     "inputSchema": {
       "properties": {
         "allowed_paths": {
-          "description": "Repo-relative files or directory prefixes.",
+          "description": "Repo-relative paths.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
+        "native_reader": {"type": "boolean", "description": "Claude Agent. Fresh plan+code."},
+        "delegate_to": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"enum": ["claude", "freehand"]}, "description": "Child route. Fresh plan+code."},
         "background": {
           "default": false,
           "description": "Return target IDs now. Keep MCP connected. No swarm.",
@@ -32,7 +34,7 @@
           "type": "object"
         },
         "capabilities": {
-          "description": "Default code excludes external MCPs. Full enables all.",
+          "description": "code excludes external MCPs, full enables all.",
           "enum": [
             "code",
             "full"
@@ -69,7 +71,7 @@
         },
         "harness": {
           "type": "string",
-          "description": "codex, claude, freehand, trae, zcode, auto or another installed harness."
+          "description": "auto or installed CLI (codex, claude, freehand, trae, zcode)."
         },
         "idle_timeout_ms": {
           "description": "Default 600000, 0 disables.",
@@ -159,7 +161,7 @@
           "description": "Model ID or shorthand."
         },
         "project_rules": {
-          "description": "AGENTS.md / CLAUDE.md handling. Default smart.",
+          "description": "AGENTS.md / CLAUDE.md. Default smart.",
           "enum": [
             "smart",
             "on",
@@ -190,7 +192,7 @@
           "type": "string"
         },
         "session_id": {
-          "description": "Resume one target by native session ID.",
+          "description": "Native resume ID.",
           "type": "string"
         },
         "swarm": {
@@ -199,7 +201,7 @@
         },
         "task_name": {"type": "string", "maxLength": 80},
         "targets": {
-          "description": "Up to 4 parallel targets with harness, model, effort, provider, prompt and task_name.",
+          "description": "Up to 4 parallel harness/model/effort/provider/prompt/task_name sets.",
           "items": {
             "properties": {
               "allowed_paths": {
@@ -260,7 +262,7 @@
         ]
       }
     },
-    "description": "Inspect harnesses, models, providers or turns.",
+    "description": "List harnesses/models/providers/turns.",
     "inputSchema": {
       "properties": {
         "cwd": {

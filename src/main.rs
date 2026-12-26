@@ -23,6 +23,17 @@ fn main() {
 
     let code = match args.first().map(String::as_str) {
         None | Some("mcp") => serve_stdio(),
+        #[cfg(unix)]
+        Some(cmd @ ("delegate" | "delegate-mcp")) => {
+            match ext_models_mcp::delegation::client(cmd == "delegate-mcp", &args[1..]) {
+                Ok(true) => 0,
+                Ok(false) => 1,
+                Err(_) => {
+                    eprintln!("Child delegation unavailable or already used");
+                    1
+                }
+            }
+        }
         Some("status") => cmd_status(&args[1..]),
         Some("manage") => cmd_manage(&args[1..]),
         Some("ui") => cmd_ui(&args[1..]),

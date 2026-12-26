@@ -753,6 +753,9 @@ fn dispatch_inner(
     timed_out: Arc<AtomicBool>,
     ready: Option<Registration>,
 ) -> (bool, String) {
+    if let Err(err) = crate::delegation::validate(args) {
+        return (true, err);
+    }
     if let Err(err) = crate::sandbox::check_depth() {
         return (true, err.to_string());
     }
@@ -1563,6 +1566,20 @@ impl DispatchEnv {
                 self.review_base.is_some(),
             ));
 
+            if handle.fingerprint["_delegated_leaf"] == true {
+                effective_prompt.push_str("\nYou are the final child. Complete the requested read-only task directly. Do not delegate.");
+            }
+            if handle.fingerprint["native_reader"] == true {
+                effective_prompt.push_str("\nUse your native Agent tool with subagent_type reader to delegate this read-only task. Wait for the agent result. If unavailable report the failure.");
+            }
+            if let Some(route) = handle.fingerprint["delegate_to"].as_array() {
+                let tool = if adapter.id() == "claude" {
+                    "MCP tool mcp__subagents__delegate with a prompt"
+                } else {
+                    r#"your bash tool with the command "$EXT_MODELS_CHILD_BIN" delegate 'child task here' (replace child task here with the actual read-only task, never print the environment)"#
+                };
+                effective_prompt.push_str(&format!("\nOne read-only child is available via {tool}. Configured route {route:?}. You decide whether to call it. When delegating, pass down the intended remaining work. Never simulate the result or use any other delegation mechanism."));
+            }
             let mut req = RunRequest {
                 call_id: call_id.clone(),
                 prompt: prompt_text.to_string(),
@@ -1615,6 +1632,16 @@ impl DispatchEnv {
                     .extend(["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"].map(String::from));
             }
 
+            #[cfg(unix)]
+            let _lease = match crate::delegation::attach(
+                &mut spec,
+                &handle,
+                self.cancel.clone(),
+                deadline,
+            ) {
+                Ok(lease) => lease,
+                Err(e) => return TargetRunResult::error(call_id, e.to_string()),
+            };
             let mut prep = Prepared {
                 req: &mut req,
                 spec: &mut spec,

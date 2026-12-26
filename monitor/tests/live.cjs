@@ -7,6 +7,7 @@ const cli=path.join(dir,'claude');
 const frames=[
  {type:'system',subtype:'init',session_id:'session-abc'},
  {type:'assistant',message:{content:[{type:'tool_use',name:'Agent',id:'child',input:{prompt:'NO_PROMPT'}}]}},
+ {type:'user',tool_use_result:{status:'async_launched'},message:{content:[{type:'tool_result',tool_use_id:'child',content:'Async agent launched NO_RECEIPT'}]}},
  {type:'assistant',parent_tool_use_id:'child',message:{content:[{type:'tool_use',name:'Task',id:'leaf'}]}},
  {type:'assistant',parent_tool_use_id:'leaf',message:{content:[
   {type:'thinking',thinking:'NO_THINKING'},{type:'tool_use',name:'Bash',id:'step',input:{command:'NO_COMMAND'}}]}},
@@ -15,7 +16,7 @@ const frames=[
 ];
 const end=[
  {type:'user',parent_tool_use_id:'child',message:{content:[{type:'tool_result',tool_use_id:'leaf',content:'ok'}]}},
- {type:'user',message:{content:[{type:'tool_result',tool_use_id:'child',content:'ok'}]}},
+ {type:'system',subtype:'task_notification',tool_use_id:'child',status:'completed'},
  {type:'result',result:'final report',session_id:'session-abc'}
 ];
 const output=list=>list.map(f=>"echo '"+JSON.stringify(f)+"'").join('\n');
@@ -77,6 +78,7 @@ const deadline=setTimeout(()=>{proc.kill();process.exit(1)},30000);
  await until(async()=> (await snap(second.group_id)).nodes.length===3);
  const b=await snap(second.group_id);
  assert.deepEqual(b.nodes.map(x=>x.depth),[0,1,2]);
+ assert.equal(b.nodes[1].status,'running');
  assert.equal(b.nodes[0].session_id,'session-abc');
  assert.equal(b.nodes[2].tools[0].summary,'完成检查');
  assert.ok(!JSON.stringify(b).includes('NO_'));
@@ -102,9 +104,26 @@ const deadline=setTimeout(()=>{proc.kill();process.exit(1)},30000);
    assert.equal(row.depth,depth);
    parent=child;
  }
+ // The fake harness calls the real process bridge. Only the root comes from this client.
+ fs.writeFileSync(cli,`#!/bin/sh
+IFS= read -r request
+if [ -n "$EXT_MODELS_CHILD_CHANNEL" ]; then
+  "$EXT_MODELS_CHILD_BIN" delegate "read marker" > /dev/null || exit 11
+  "$EXT_MODELS_CHILD_BIN" delegate "second" > /dev/null 2>&1 && exit 12
+fi
+echo '{"type":"result","result":"marker"}'
+`,{mode:0o700});
+ const auto=(await call('dispatch',{...args,mode:'plan',capabilities:'code',delegate_to:['claude','claude']})).structuredContent;
+ await until(async()=> (await snap(auto.group_id)).running===0);
+ const tree=(await snap(auto.group_id)).nodes;
+ assert.deepEqual(tree.map(n=>n.depth),[0,1,2]);
+ const pageData=(await call('run_events',{call_id:auto.call_id,after:0})).structuredContent;
+ assert.deepEqual(pageData.descendants.map(n=>n.depth),[1,2]);
+ assert.ok(tree.every(n=>n.status==='completed'),JSON.stringify(tree));
+ for(let i=1;i<3;i++)assert.equal(tree[i].parent,tree[i-1].id);
  const sync={...args,background:false,keep_session:false};
  const syncResult=await rpc('tools/call',{name:'dispatch',arguments:sync});
- assert.ok(syncResult.content[0].text.includes('final report'));
+ assert.ok(syncResult.content[0].text.includes('marker'));
  const attached=(await call('run_attach',{arguments:sync})).structuredContent;
  assert.equal(attached.runs.length,1);
 

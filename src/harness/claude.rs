@@ -326,6 +326,23 @@ impl HarnessAdapter for ClaudeAdapter {
 }
 
 fn emit_stream_event(v: &Value, state: &mut ParseState) {
+    if v["type"] == "system" && v["subtype"] == "task_notification" {
+        let status = match v["status"].as_str() {
+            Some("completed") => "completed",
+            Some("failed") => "failed",
+            Some("stopped" | "cancelled") => "cancelled",
+            _ => return,
+        };
+        if let Some(id) = v["tool_use_id"]
+            .as_str()
+            .filter(|id| state.child_tools.remove(*id))
+        {
+            if let Some(sink) = &state.events {
+                sink.metadata(serde_json::json!({"type":"node_end","node_id":id,"state":status}));
+            }
+        }
+        return;
+    }
     match v["type"].as_str() {
         Some("system") if v["subtype"] == "init" => {
             let count = v["tools"].as_array().map_or(0, Vec::len);
@@ -336,7 +353,23 @@ fn emit_stream_event(v: &Value, state: &mut ParseState) {
         Some(role @ ("assistant" | "user")) => {
             if let Some(blocks) = v["message"]["content"].as_array() {
                 for block in blocks {
-                    if let Some(event) = block_event(role, block) {
+                    if let Some(mut event) = block_event(role, block) {
+                        // Async Agent returns a launch receipt before any child output.
+                        let mut launched = false;
+                        if let AgentEvent::ToolResult {
+                            id,
+                            ok: true,
+                            summary,
+                        } = &mut event
+                        {
+                            if state.child_tools.contains(id)
+                                && (summary.starts_with("Async agent launched")
+                                    || v["tool_use_result"]["status"] == "async_launched")
+                            {
+                                *summary = "子代理已启动，等待执行结果".into();
+                                launched = true;
+                            }
+                        }
                         if let AgentEvent::Message { text } = &event {
                             if v["parent_tool_use_id"].is_null() {
                                 state.last_message = Some(text.clone());
@@ -357,7 +390,8 @@ fn emit_stream_event(v: &Value, state: &mut ParseState) {
                                     sink.metadata(serde_json::json!({"type":"node","node_id":id,
                                         "parent_node_id":parent.unwrap_or("root"),"public_label":block["name"]}));
                                 }
-                            } else if role == "user" && block["type"] == "tool_result" {
+                            } else if !launched && role == "user" && block["type"] == "tool_result"
+                            {
                                 if let Some(id) = block["tool_use_id"]
                                     .as_str()
                                     .filter(|id| state.child_tools.remove(*id))
