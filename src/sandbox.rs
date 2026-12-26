@@ -18,7 +18,7 @@ use std::process::{ChildStdin, ChildStdout};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -184,21 +184,8 @@ mod sys {
     }
 }
 
-/// Global concurrency semaphore limiting simultaneous external CLI child processes.
-pub struct JobPermit;
-
-static JOB_STATE: OnceLock<(Mutex<usize>, Condvar, usize)> = OnceLock::new();
-
-fn job_limiter() -> &'static (Mutex<usize>, Condvar, usize) {
-    JOB_STATE.get_or_init(|| {
-        let max_jobs = std::env::var("EXT_MODELS_MAX_JOBS")
-            .ok()
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(3)
-            .clamp(1, 12);
-        (Mutex::new(0), Condvar::new(), max_jobs)
-    })
-}
+pub(crate) mod scheduler;
+pub use scheduler::JobPermit;
 
 fn check_pending(cancel: bool, deadline: Option<Instant>) -> Result<(), String> {
     if cancel {
@@ -221,31 +208,7 @@ fn permit_until(
     cancelled: &dyn Fn() -> bool,
     deadline: Option<Instant>,
 ) -> Result<JobPermit, String> {
-    let (lock, cvar, max_jobs) = job_limiter();
-    let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
-    loop {
-        check_pending(cancelled(), deadline)?;
-        if *active < *max_jobs {
-            *active += 1;
-            return Ok(JobPermit);
-        }
-        let poll = Duration::from_millis(80);
-        let wait = deadline.map_or(poll, |end| {
-            poll.min(end.saturating_duration_since(Instant::now()))
-        });
-        (active, _) = cvar
-            .wait_timeout(active, wait)
-            .unwrap_or_else(|e| e.into_inner());
-    }
-}
-
-impl Drop for JobPermit {
-    fn drop(&mut self) {
-        let (lock, cvar, _) = job_limiter();
-        let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
-        *active = active.saturating_sub(1);
-        cvar.notify_one();
-    }
+    scheduler::acquire(cancelled, deadline, None)
 }
 
 /// The worker owns the write side of a live subprocess. Nonblocking writes let it
@@ -536,7 +499,12 @@ pub(crate) fn run_supervised_live(
     tick: &mut LiveTick<'_>,
 ) -> Result<ExecOutcome, String> {
     let call_entry = Instant::now();
-    let _permit = permit_until(&cancelled, deadline)?;
+    let channel = spec
+        .envs
+        .iter()
+        .find(|(k, _)| k == "EXT_MODELS_CHILD_CHANNEL")
+        .map(|(_, v)| v.as_str());
+    let _permit = scheduler::acquire(&cancelled, deadline, channel)?;
     let start = Instant::now();
     let queue_ms = start.duration_since(call_entry).as_millis() as u64;
 

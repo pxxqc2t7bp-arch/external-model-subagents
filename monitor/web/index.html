@@ -35,7 +35,7 @@ footer{margin:20px 0;font-size:12px;color:#536972}
 'use strict';
 const $=q=>document.querySelector(q);
 const el=(tag,text,cls='')=>{const e=document.createElement(tag); e.textContent=text; e.className=cls; return e};
-const states={completed:'已完成',timeout:'已超时',failed:'失败',cancelled:'已取消',running:'执行中',queued:'排队中',rejected:'已拒绝','input-required':'等待答复','auth-required':'等待授权',unknown:'未确认'};
+const states={completed:'已完成',timeout:'已超时',failed:'失败',cancelled:'已取消',running:'执行中',queued:'排队中','waiting-children':'等待下级',rejected:'已拒绝','input-required':'等待答复','auth-required':'等待授权',unknown:'未确认'};
 const tone=s=>s==='completed'?'good':s==='timeout'?'warn':['failed','rejected'].includes(s)?'bad':s==='running'?'blue':'muted';
 const time=t=>Number.isFinite(t)?(t/1000).toFixed(1)+' 秒':'—';
 let group='',selected='',focusId,last='',current;
@@ -47,6 +47,10 @@ function show(data){
   const counts=[['根任务',roots.length],['已完成',roots.filter(n=>n.status==='completed').length],['已超时',roots.filter(n=>n.status==='timeout').length],['工具调用',b.tools]];
   $('#stats').replaceChildren(...counts.map(([k,v])=>{const d=el('div','');d.append(el('small',k),el('b',v,'metric'+(k==='已超时'&&v?' warn':'')));return d}));
   const notices=[];
+  if(b.scheduler){
+    const s=b.scheduler;
+    notices.push('当前并发上限 '+s.target+' / '+s.ceiling+' · 本批排队 '+s.queued+' · 等待下级 '+s.waiting);
+  }
   if(data.broker)notices.push('A2A 仅同步原主控已读取的事件，等待上游更新。监控不会接管任务。');
   if(b.incomplete)notices.push('记录不完整，部分事件缺失或尚未确认归属。');
   $('#notice').replaceChildren(...notices.map(t=>el('div',t,'note')));

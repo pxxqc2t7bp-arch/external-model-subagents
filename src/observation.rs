@@ -348,7 +348,8 @@ pub fn record(call: &str, ev: &Value) {
 pub(crate) fn descendants(group: &str, root: &str) -> Option<Vec<Value>> {
     let panel = PANEL.lock().ok()?;
     let entry = panel.entries.iter().find(|e| e.scope.group_id == group)?;
-    let snapshot = entry.batch.snapshot(&entry.scope).ok()?;
+    let mut snapshot = entry.batch.snapshot(&entry.scope).ok()?;
+    crate::sandbox::scheduler::annotate(&mut snapshot);
     let nodes = snapshot["nodes"].as_array()?;
     if nodes.first()?["id"] != root {
         return None;
@@ -357,7 +358,7 @@ pub(crate) fn descendants(group: &str, root: &str) -> Option<Vec<Value>> {
         nodes
             .iter()
             .skip(1)
-            .take(32)
+            .take(4096)
             .map(|n| {
                 json!({
                     "depth":n["depth"],"harness":n["harness"],"status":n["status"],
@@ -452,6 +453,9 @@ pub fn route(target: &str) -> Option<Option<Value>> {
         p.entries.iter().find(|v| v.scope.group_id == selection)?
     };
     let mut snapshot = e.batch.snapshot(&e.scope).ok()?;
+    if !e.broker {
+        crate::sandbox::scheduler::annotate(&mut snapshot);
+    }
     if e.incomplete {
         snapshot["incomplete"] = true.into()
     }

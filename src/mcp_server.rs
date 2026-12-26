@@ -185,12 +185,12 @@ const MAX_DISPATCH_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 
 static ACTIVE_DISPATCHES: AtomicUsize = AtomicUsize::new(0);
 
-fn max_queued_dispatches() -> usize {
+fn max_queued_dispatches(child: bool) -> usize {
     std::env::var("EXT_MODELS_MAX_QUEUED_DISPATCHES")
         .ok()
         .and_then(|s| s.trim().parse::<usize>().ok())
-        .unwrap_or(16)
-        .clamp(1, 64)
+        .unwrap_or(if child { 256 } else { 16 })
+        .clamp(1, 512)
 }
 
 pub(crate) struct DispatchAdmissionGuard;
@@ -202,6 +202,13 @@ impl Drop for DispatchAdmissionGuard {
 }
 
 pub(crate) fn try_admit_dispatch(args: &Value) -> Result<DispatchAdmissionGuard, String> {
+    admit(args, false)
+}
+#[cfg(unix)]
+pub(crate) fn admit_child(args: &Value) -> Result<DispatchAdmissionGuard, String> {
+    admit(args, true)
+}
+fn admit(args: &Value, child: bool) -> Result<DispatchAdmissionGuard, String> {
     let payload_bytes = args.to_string().len();
     if payload_bytes > MAX_DISPATCH_PAYLOAD_BYTES {
         return Err(format!(
@@ -209,7 +216,7 @@ pub(crate) fn try_admit_dispatch(args: &Value) -> Result<DispatchAdmissionGuard,
             MAX_DISPATCH_PAYLOAD_BYTES
         ));
     }
-    let limit = max_queued_dispatches();
+    let limit = max_queued_dispatches(child);
     let prev = ACTIVE_DISPATCHES.fetch_add(1, Ordering::AcqRel);
     if prev >= limit {
         ACTIVE_DISPATCHES.fetch_sub(1, Ordering::AcqRel);
@@ -246,7 +253,6 @@ fn spawn_tool_call(
     }
     if tool_name == "dispatch" && args.is_object() && args.get("manage_run").is_none() {
         args.as_object_mut().unwrap().remove("parent_call_id");
-        args.as_object_mut().unwrap().remove("_delegated_leaf");
         crate::delegation::configure(&mut args);
         if let Some(parent) = params["_meta"]["parentCallId"]
             .as_str()

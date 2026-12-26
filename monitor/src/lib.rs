@@ -8,8 +8,8 @@ use node::{delivery, state, Node};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
-const MAX_NODES: usize = 512;
-const MAX_STREAMS: usize = 512;
+const MAX_NODES: usize = 4096;
+const MAX_STREAMS: usize = 4096;
 const ROOT: &str = "root";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

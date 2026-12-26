@@ -140,7 +140,9 @@ ext-models-mcp replay c12345_1
 | :--- | :--- | :--- |
 | `EXT_MODELS_MAX_HEAP_MB` | `16` | Rust 进程硬堆内存上限（MiB，范围 `4..=256`） |
 | `EXT_MODELS_COOLDOWN_SECS` | `300` | 确认 429 或结构化配额错误后，自动路由跳过该 harness/provider；设为 `0` 可关闭。`status` 显示剩余秒数；显式路由不受影响。 |
-| `EXT_MODELS_MAX_JOBS` | `3` | 最大并发外部 CLI / HTTP 子进程数（`1..=12`） |
+| `EXT_MODELS_MAX_JOBS` | `16` | 每个服务进程的执行名额（1–128），随负载、内存压力和模型限流调整 |
+| `EXT_MODELS_MAX_PROCESSES` | 执行名额 + 8 | 含等待下级的受管进程上限（1–160），详见[调度说明](monitor/README.md) |
+| `EXT_MODELS_TREE_NODES` | `256` | 含根任务的跨进程调用总量，每个父节点默认可派发 4 批，每批 8 个 |
 | `EXT_MODELS_ARTIFACT_TTL_DAYS` | `7` | 自动清理 `/tmp/ext-models` 过期产物的天数（`0` = 禁用） |
 | `EXT_MODELS_DEFAULT_RULES` | `smart` | 默认 `project_rules` 策略（`smart` \| `on` \| `off`） |
 | `EXT_MODELS_DEFAULT_CAPS` | `code` | 默认 `capabilities` 能力档位（`code` \| `full`） |

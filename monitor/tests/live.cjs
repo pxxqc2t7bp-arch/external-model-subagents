@@ -21,7 +21,7 @@ const end=[
 ];
 const output=list=>list.map(f=>"echo '"+JSON.stringify(f)+"'").join('\n');
 fs.writeFileSync(cli,'#!/bin/sh\nIFS= read -r request\n'+output(frames)+'\nwhile [ ! -f release ]; do sleep 0.1; done\n'+output(end)+'\n',{mode:0o700});
-const proc=spawn(path.resolve('target/debug/ext-models-mcp'),['mcp'],{cwd:dir,env:{...process.env,HOME:dir,TMPDIR:dir,EXT_MODELS_MONITOR:'link',CLAUDE_BIN:cli,EXT_MODELS_MAX_JOBS:'5',EXT_MODELS_MAX_DEPTH:'2',EXT_MODELS_MCP_UI:'on'}});
+const proc=spawn(path.resolve('target/debug/ext-models-mcp'),['mcp'],{cwd:dir,env:{...process.env,HOME:dir,TMPDIR:dir,EXT_MODELS_MONITOR:'link',CLAUDE_BIN:cli,EXT_MODELS_ADAPTIVE:'off',EXT_MODELS_MAX_JOBS:'5',EXT_MODELS_MAX_DEPTH:'2',EXT_MODELS_TREE_NODES:'7',EXT_MODELS_MAX_BATCHES:'2',EXT_MODELS_MCP_UI:'on'}});
 let counter=0,logs='',acks=0,browser;
 const pending=new Map();
 proc.stderr.on('data',s=>logs+=s);
@@ -112,7 +112,11 @@ if [ -n "$EXT_MODELS_CHILD_CHANNEL" ]; then
     *FORK_BATCH*) "$EXT_MODELS_CHILD_BIN" delegate --batch left right >/dev/null || exit 11 ;;
     *) "$EXT_MODELS_CHILD_BIN" delegate "read marker" > /dev/null || exit 11 ;;
   esac
-  "$EXT_MODELS_CHILD_BIN" delegate "second" > /dev/null 2>&1 && exit 12
+  case "$request" in
+    *FORK_BATCH*)
+      "$EXT_MODELS_CHILD_BIN" delegate followup > /dev/null || exit 12
+      "$EXT_MODELS_CHILD_BIN" delegate refused > /dev/null 2>&1 && exit 13 ;;
+  esac
 fi
 echo '{"type":"result","result":"marker"}'
 `,{mode:0o700});
@@ -127,9 +131,9 @@ echo '{"type":"result","result":"marker"}'
  const fork=(await call('dispatch',{...args,prompt:'FORK_BATCH',mode:'plan',capabilities:'code',delegate_to:['claude','claude']})).structuredContent;
  await until(async()=> (await snap(fork.group_id)).running===0);
  const branches=(await snap(fork.group_id)).nodes;
- assert.deepEqual(branches.map(n=>n.depth),[0,1,2,1,2]);
+ assert.deepEqual(branches.map(n=>n.depth),[0,1,2,1,2,1,2]);
  assert.ok(branches.every(n=>n.status==='completed'));
- for(const i of [1,3]){
+ for(const i of [1,3,5]){
    assert.equal(branches[i].parent,branches[0].id);
    assert.equal(branches[i+1].parent,branches[i].id);
  }

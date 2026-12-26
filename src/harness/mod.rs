@@ -1578,8 +1578,9 @@ impl DispatchEnv {
                 } else {
                     r#"your bash tool with the command "$EXT_MODELS_CHILD_BIN" delegate --batch 'task one' 'task two' (one argument per child, never print the environment)"#
                 };
-                let width = crate::delegation::width(&handle.fingerprint);
-                effective_prompt.push_str(&format!("\nOne optional batch of 1 to {width} parallel read-only children is available via {tool}. Maximum route {route:?}. Parallel children share remaining slots, which can shorten their route. Only delegate when requested or necessary. You decide whether to call it. When delegating, pass down the intended remaining work. Never simulate the result or use any other delegation mechanism."));
+                let width = crate::delegation::width();
+                let batches = crate::delegation::rounds();
+                effective_prompt.push_str(&format!("\nUp to {batches} batches of 1 to {width} parallel read-only children are available via {tool}. Maximum route {route:?}. All branches share a finite task budget. Stop when the task is solved or a budget limit is reached. Only delegate when requested or necessary. You decide whether to call it. When delegating, pass down the intended remaining work. Never simulate the result or use any other delegation mechanism."));
             }
             let mut req = RunRequest {
                 call_id: call_id.clone(),
@@ -1657,6 +1658,7 @@ impl DispatchEnv {
                         || crate::sandbox::is_cancelled(&self.cancel)
                 })
             };
+            let _schedule_scope = crate::sandbox::scheduler::scope(&handle.call_id);
             let turns = run_turns(
                 &mut prep,
                 deadline,
@@ -1664,6 +1666,7 @@ impl DispatchEnv {
                 self.max_auto_resumes,
             );
             if state.quota_limited || state.http_429 {
+                crate::sandbox::scheduler::limited();
                 catalog::record_quota(
                     &route.harness,
                     route
@@ -1787,6 +1790,8 @@ impl DispatchEnv {
                 spec.stdin_data.as_deref().unwrap_or(&req.effective_prompt),
                 &raw_reply,
             );
+            #[cfg(unix)]
+            crate::delegation::record(&handle, &metrics.usage);
             if let Some(budget) = &self.budget {
                 budget.complete(&metrics);
             }

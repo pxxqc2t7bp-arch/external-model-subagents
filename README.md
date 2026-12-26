@@ -152,7 +152,9 @@ The two harness files accept an array of entries or an object containing a `harn
 | :--- | :--- | :--- |
 | `EXT_MODELS_MAX_HEAP_MB` | `16` | Hard heap ceiling in MiB (`4..=256`) |
 | `EXT_MODELS_COOLDOWN_SECS` | `300` | Skip a harness/provider in auto routing after a confirmed 429 or quota error. `0` disables cooldown. `status` lists active entries with seconds remaining; explicit routes bypass the table. |
-| `EXT_MODELS_MAX_JOBS` | `3` | Max concurrent child CLI/HTTP processes (`1..=12`) |
+| `EXT_MODELS_MAX_JOBS` | `16` | Execution slots per server (1–128). Load, memory pressure and quota errors can reduce the current target. |
+| `EXT_MODELS_MAX_PROCESSES` | jobs + 8 | Supervised processes including waiting parents (1–160). See [delegation limits](monitor/README.md). |
+| `EXT_MODELS_TREE_NODES` | `256` | Cross-process starts including the root. Each parent can request four batches of eight tasks by default. |
 | `EXT_MODELS_ARTIFACT_TTL_DAYS` | `7` | Auto-clean expired `/tmp/ext-models` artifacts (`0` = disable) |
 | `EXT_MODELS_DEFAULT_RULES` | `smart` | Default `project_rules` policy (`smart` \| `on` \| `off`) |
 | `EXT_MODELS_DEFAULT_CAPS` | `code` | Default `capabilities` profile (`code` \| `full`) |
