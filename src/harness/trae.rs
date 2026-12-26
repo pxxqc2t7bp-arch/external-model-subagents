@@ -309,10 +309,21 @@ fn legacy_args(req: &RunRequest, help: &str) -> Result<Vec<String>, String> {
 
 fn exec_settings(bin: &Path, req: &RunRequest, root_help: &str) -> Result<Vec<String>, String> {
     let mut args = Vec::new();
-    if req.model.is_none() && req.effort.is_none() {
-        return Ok(args);
-    }
     let help = cli_help(bin, &["exec", "--help"])?;
+    if !flag(&help, "--json") || !flag(&help, "--sandbox") {
+        return Err("Trae exec requires --json and --sandbox".into());
+    }
+    let sandbox = match req.mode {
+        WorkMode::Plan => "read-only",
+        WorkMode::Write => "workspace-write",
+        WorkMode::Full => "danger-full-access",
+    };
+    if req.review_base.is_none() {
+        check_choices(&help, "--sandbox", sandbox)?;
+    }
+    if req.session_id.is_some() && !flag(&help, "resume") {
+        return Err("Trae exec does not support resume".into());
+    }
     if let Some(model) = &req.model {
         let option = if flag(&help, "--model") {
             "--model"

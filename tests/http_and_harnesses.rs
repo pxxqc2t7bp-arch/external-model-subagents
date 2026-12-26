@@ -29,7 +29,7 @@ case "$1" in
     --help)
         if grep -qi coco version; then echo '-p --permission-mode --output-format -c'; else echo exec; fi
         exit ;;
-    exec) if [ "${2:-}" = --help ]; then echo '--json --sandbox -m -c model_reasoning_effort'; exit; fi ;;
+    exec) if [ "${2:-}" = --help ]; then echo '--json --sandbox -m -c model_reasoning_effort resume'; exit; fi ;;
     --version) echo probe >> versions; cat version; exit ;;
     models) test "$2" = --json; echo probe >> probes; cat models; exit ;;
 esac
@@ -532,6 +532,14 @@ fn http_stream_reports_truncation_and_reserves_space_for_content() {
 fn trae_checks_model_and_effort_before_launch() {
     let f = Fixture::new();
     f.write("response", r#"{"type":"result","result":"ok","model":"runtime","reasoningEffort":"high"}"#);
+    for option in ["--json", "--sandbox"] {
+        f.script("TRAE_BIN", &TRAE.replace(option, ""));
+        assert!(f.run("trae", &["inspect"], false).contains("requires --json and --sandbox"));
+        assert!(!f.dir.join("argv").exists());
+    }
+    f.script("TRAE_BIN", &TRAE.replace(" resume", ""));
+    assert!(f.run("trae", &["--session", "last", "inspect"], false).contains("does not support resume"));
+    assert!(!f.dir.join("argv").exists());
     f.script("TRAE_BIN", &TRAE.replace("--json --sandbox -m -c model_reasoning_effort", "--json --sandbox --model-provider --config-dir"));
     for (option, value) in [("-m", "alias"), ("--effort", "high")] {
         f.run("trae", &[option, value, "task"], false);
