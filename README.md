@@ -84,6 +84,74 @@ The installer copies the plugin to `~/.gemini/config/plugins/external-model-suba
 
 The installer uses rustup to add `nightly-2026-11-25` with `rust-src` if needed. Only the compact release build uses this toolchain. Packaging warns above 1 MiB and fails above 5 MiB. The compact Linux and Windows x64 builds exit the entire MCP process on a Rust panic.
 
+## Dispatch from Codex, Claude Code or another controller
+
+After `cargo build --release`, use `target/release/ext-models` for CLI calls or register `target/release/ext-models-mcp mcp` as a stdio server in the controller. Direct dispatch uses the native CLI and its own sign-in. Set `EXT_MODELS_AGY_BIN` or `EXT_MODELS_GEMINI_BIN` to override discovery. Existing custom adapters with these names take precedence.
+
+```bash
+ext-models run -H antigravity --mode plan "Review this change."
+ext-models run -H gemini --mode plan "Inspect the tests."
+ext-models run -H antigravity --session SESSION_ID "Check the edge cases too."
+```
+
+Both Google CLIs use structured output and accept queued next-turn instructions. Antigravity CLI sessions and open desktop conversations have distinct IDs. For a desktop conversation, use a bound Sidecar target.
+
+### Optional bidirectional service (Unix)
+
+The Rust CLI embeds an on-demand service using Python 3.11+ with `aiohttp` and SQLite. The service runs under `python3 -I`, which supports a virtual environment on PATH. Direct CLI and stdio dispatch run independently. The service has a separate memory budget from the capped Rust worker.
+
+Create a private directory (mode 0700) at `~/.config/ext-models-mcp/a2a` or set `EXT_MODELS_A2A_DIR` in both service and controller environments. Place this minimal `config.json` there, substituting the absolute project directory.
+
+```json
+{
+  "node": "workstation",
+  "port": 8765,
+  "default": "review",
+  "targets": {
+    "review": {"harness": "antigravity", "cwd": "/absolute/project", "mode": "plan"},
+    "interactive": {"harness": "antigravity", "cwd": "/absolute/project", "acp": ["agy", "acp", "--include-default-customizations=false"]},
+    "gemini": {"harness": "gemini", "cwd": "/absolute/project"}
+  }
+}
+```
+
+Run `ext-models a2a serve` in the foreground. A separate terminal or MCP client can then use the same broker. The service accepts local same-user commands over a private Unix socket. Each configured CLI binding fixes the project, executor and execution mode. The ACP transport selects the advertised `plan` mode by default. A configured `acp_mode` selects a different supported mode. ACP permission prompts are declined.
+
+```bash
+ext-models a2a status
+ext-models run --binding interactive --wake on_demand "Ask which branch to review before starting."
+ext-models a2a list
+ext-models manage '{"action":"inspect","call_id":"a2a-...","after":0}'
+ext-models manage '{"action":"reply","call_id":"a2a-...","question_id":"...","message_id":"answer-1","text":"Use main."}'
+ext-models manage '{"action":"result","call_id":"a2a-..."}'
+ext-models run --binding interactive --context-id CONTEXT_ID "Review the tests too."
+```
+
+MCP `dispatch` accepts `{"binding":"review","prompt":"Review the diff","wake":"on_demand","message_id":"review-1"}` or up to four `targets` with binding names. Bound dispatch always returns a task receipt so the controller can respond while work is pending. Use unique message IDs and reuse the same ID and payload on retry. Use `manage_run` with `{"action":"list","scope":"a2a"}` for recent tasks. `inspect` supports `after` and `wait_ms` up to 15000. `reply` consumes a specific question, `steer` adds an instruction on supported transports, and `cancel` requests termination. Results and pending questions survive service restarts in `tasks.sqlite3`. Check the terminal state before treating cancellation as confirmed.
+
+**Controller routing.** Set `EXT_MODELS_CONTROLLER` to a configured alias for the originating MCP or CLI process. Local callers share the operating-system user's authority. The default local identity can inspect, reply and cancel without configuring an automatic wake destination. Example entries in the top-level `controllers` object:
+
+```json
+{
+  "primary": {"allow": ["review", "interactive"], "harness": "claude", "session_id": "EXACT_SESSION_ID", "cwd": "/absolute/project", "backups": ["backup"]},
+  "backup": {"allow": ["review", "interactive"], "notify": ["/absolute/notify-controller"]},
+  "remote-pi": {"allow": ["review"], "token_env": "PI_A2A_TOKEN"}
+}
+```
+
+The native controller path starts a follow-up in an explicitly configured saved session. For an open desktop session use `conversation` with Sidecar access. A custom `notify` command receives JSON on stdin and can acknowledge with `{"seq":3,"state":"received"}` or `"processing"` using the actual event sequence. A successful command exit alone records `sent`. Missing delivery support leaves the task available for pickup. Configured native controllers may answer with `{"ext_models_answer":"main"}`. A worker can end its turn with `{"ext_models_question":"Which branch?"}` to request input.
+
+Set `wake` to `on_demand` (default, questions, blocks and terminal events), `all` or `manual`. For handover specify both `backup` and `failover_ms`. The default waits for the original controller. Use `ext-models a2a disconnect` and `connect` to signal availability. Optional controller `lease_ms` enables heartbeat expiry. Renew with `connect` before expiry. Once the backup takes ownership, only it can answer the pending question.
+
+**Inbound A2A.** HTTP callers must provide the configured controller's Bearer token (a distinct secret of at least 24 characters from the named environment variable). The default listener is loopback. To accept selected remote controllers set `remote: true`, `host`, `base_url` with HTTPS, `cert` and `key`. Restrict each controller's `allow` list to the required project bindings. Discovery is at `/<binding>/.well-known/agent-card.json` or `/.well-known/agent-card.json` for the default. Send JSON-RPC to `/<binding>`. Use `A2A-Version: 1.0` for 1.0, omit it for 0.3. Streaming uses SSE.
+
+**Outbound A2A.** Add a target such as `{"card":"https://agent.example/review/.well-known/agent-card.json","token_env":"REVIEW_TOKEN"}`. An optional `ca` file selects a private CA. Set `version` to `1.0` or `0.3` to require a specific protocol version. The service accepts JSON-RPC endpoints at the card's origin. It queries the remote task after interrupted streams with a known ID. For Gemini's experimental A2A service, set `gemini: true` to handle an empty end-of-turn input request. Other bindings such as gRPC require an adapter.
+
+**Antigravity desktop.** Run the service in an environment with Sidecar `agentapi` access. Set the target to `{"conversation":"EXACT_CONVERSATION_ID","reporter":"desktop-a"}` and configure the `desktop-a` controller. A reporting integration running under that alias must send `ext-models a2a report '{"call_id":"a2a-...","status":"completed","text":"..."}'`. Accepted reports include `working`, `input-required`, `completed` and `failed`. The service waits for the report after sending. A CLI history import creates a separate conversation.
+
+Run `cargo build`, `cargo test` and `python3 tests/a2a.py` for local verification. To roll back, drain or cancel active tasks, stop the service and point the controller at the previous binary. Retain the private database for outstanding questions and receipts.
+
+
 ## Live Subagents panel
 
 Call `dispatch` to run a job. Clients that negotiate MCP Apps open the live run view directly on `dispatch`; the panel uses app-only controls to attach, follow events, steer, cancel and resume. The model still sees just `dispatch` and `status`. For a CLI job, `ext-models-mcp run` prints the turn ID and live progress to stderr. `status({view:"turn", turn_id:"t…"})` returns a structured, read-only snapshot.

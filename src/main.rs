@@ -34,6 +34,17 @@ fn main() {
                 }
             }
         }
+        #[cfg(unix)]
+        Some("a2a") => match ext_models_mcp::a2a::cli(&args[1..]) {
+            Ok(value) => {
+                println!("{value}");
+                0
+            }
+            Err(reason) => {
+                eprintln!("{reason}");
+                1
+            }
+        },
         Some("status") => cmd_status(&args[1..]),
         Some("manage") => cmd_manage(&args[1..]),
         Some("ui") => cmd_ui(&args[1..]),
@@ -280,6 +291,16 @@ fn cmd_run(args: &[String]) -> i32 {
             "--harness" | "-H" => "harness",
             "--provider" | "-P" => "provider",
             "--model" | "-m" => "model",
+            #[cfg(unix)]
+            "--binding" => "binding",
+            #[cfg(unix)]
+            "--wake" => "wake",
+            #[cfg(unix)]
+            "--backup" => "backup",
+            #[cfg(unix)]
+            "--context-id" => "context_id",
+            #[cfg(unix)]
+            "--failover-ms" => "failover_ms",
             "-q" | "--quiet" => {
                 quiet = true;
                 i += 1;
@@ -410,7 +431,22 @@ fn cmd_run(args: &[String]) -> i32 {
         eprintln!("signal handlers: {err}");
         return 1;
     }
-    let (is_err, out) = execute_dispatch(&Value::Object(obj), cancel);
+    let request = Value::Object(obj);
+    #[cfg(unix)]
+    if ext_models_mcp::a2a::requested(&request) {
+        return match ext_models_mcp::a2a::request("dispatch", &request) {
+            Ok(receipt) => {
+                println!("{receipt}");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
+    }
+    let (is_err, out) = execute_dispatch(&request, cancel);
+
     println!("{out}");
     if is_err {
         1
@@ -434,6 +470,7 @@ fn print_help() {
          RUN OPTIONS:\n  \
            -H, --harness <id|auto>   Built-in (e.g. freehand) or configured harness ID\n  \
            -P, --provider <id>       Provider override (e.g. 'openai' vs 'litellm')\n  \
+           --binding <name>          Submit to a configured Unix A2A broker\n  \
            -m, --model <id>          Model ID or shorthand\n  \
            --file <path>             Attach a context file (repeatable)\n  \
            --timeout-ms <ms>         Total timeout (0 = unlimited, default)\n  \

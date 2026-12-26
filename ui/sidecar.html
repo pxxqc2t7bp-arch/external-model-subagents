@@ -950,6 +950,10 @@
   #history-list button:hover {background:var(--bg-hover)}
   #history-list [aria-current=true] {background:var(--accent-bg);color:var(--accent)}
   #history-list time {font-variant-numeric:tabular-nums}
+  #pending-questions {max-height:45%;overflow:auto;border-bottom:1px solid var(--line)}
+  #pending-questions form {padding:12px;display:grid;gap:8px;overflow-wrap:anywhere;font-size:13px}
+  #pending-questions textarea {width:100%;resize:vertical;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:7px}
+  #pending-questions button {justify-self:end}
 </style>
 </head>
 <body>
@@ -990,6 +994,7 @@
 <div class="shell" id="shell">
   <div class="drawer-backdrop" id="drawer-backdrop"></div>
   <aside class="sidebar" id="sidebar" aria-label="子代理运行列表">
+    <div id="pending-questions" hidden></div>
     <div class="run-list" id="run-list" role="listbox" aria-label="运行记录"></div>
   </aside>
   <button id="resize" role="separator" aria-orientation="vertical" aria-controls="sidebar"></button>
@@ -2507,6 +2512,44 @@ async function startEventLoop(view) {
   }
 }
 
+function showQuestions(tasks) {
+  const box = $('pending-questions');
+  const pending = tasks.filter(task => task.question_id);
+  const english = document.documentElement.lang === 'en';
+  const signature = JSON.stringify([english, pending.map(t => [t.call_id,t.question_id,t.controller])]);
+  if (box.dataset.signature === signature) return;
+  box.dataset.signature = signature;
+  box.hidden = !pending.length;
+  box.replaceChildren();
+  for (const task of pending) {
+    const form = document.createElement('form');
+    const label = document.createElement('label');
+    label.textContent = task.binding + ' · ' + task.text;
+    const field = document.createElement('textarea');
+    field.placeholder = english ? 'Answer this question' : '回复执行端的问题';
+    label.append(field);
+    const send = document.createElement('button');
+    send.type = 'submit';
+    send.textContent = english ? 'Reply' : '答复';
+    const status = document.createElement('span');
+    status.setAttribute('role','status');
+    form.append(label,field,send,status);
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (!field.value.trim() || send.disabled) return;
+      send.disabled = true;
+      try {
+        await monitorPost(runPath(task.call_id)+'/reply', {question_id:task.question_id,text:field.value.trim()});
+        status.textContent = english ? 'Accepted' : '已受理';
+        fetchRuns();
+      } catch (error) {
+        status.textContent = error.message;
+        send.disabled = false;
+      }
+    };
+    box.append(form);
+  }
+}
 async function fetchRuns() {
   const revision=++state.revision;
   try {
@@ -2514,6 +2557,7 @@ async function fetchRuns() {
     if (!res.ok) throw new Error();
     const data=await res.json();
     if(revision!==state.revision||!Array.isArray(data.runs))return;
+    showQuestions(data.broker || []);
     const list=data.runs;
     const wasLatest=state.cards.some(r=>r.call_id===state.selectedId);
     state.cards=sessionCards(list);

@@ -243,7 +243,12 @@ fn spawn_tool_call(
         .get_mut("arguments")
         .map(Value::take)
         .unwrap_or_else(|| json!({}));
-    if tool_name == "dispatch"
+    #[cfg(unix)]
+    let broker = crate::a2a::requested(&args);
+    #[cfg(not(unix))]
+    let broker = false;
+    if !broker
+        && tool_name == "dispatch"
         && args.is_object()
         && args.get("manage_run").is_none()
         && args.get("background").is_none()
@@ -253,7 +258,9 @@ fn spawn_tool_call(
     }
     if tool_name == "dispatch" && args.is_object() && args.get("manage_run").is_none() {
         args.as_object_mut().unwrap().remove("parent_call_id");
-        crate::delegation::configure(&mut args);
+        if !broker {
+            crate::delegation::configure(&mut args);
+        }
         if let Some(parent) = params["_meta"]["parentCallId"]
             .as_str()
             .filter(|v| v.len() <= 128)
@@ -308,6 +315,21 @@ fn spawn_tool_call(
             let outcome =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     match tool_name.as_str() {
+                        #[cfg(unix)]
+                        "dispatch" if args.get("manage_run").is_none() && broker => {
+                            let _guard = match try_admit_dispatch(&args) {
+                                Ok(g) => g,
+                                Err(e) => return (true, e),
+                            };
+                            match crate::a2a::request("dispatch", &args) {
+                                Ok(data) => {
+                                    let text = data.to_string();
+                                    structured = Some(data);
+                                    (false, text)
+                                }
+                                Err(e) => (true, e),
+                            }
+                        }
                         "dispatch"
                             if args.get("manage_run").is_none() && args["background"] != true =>
                         {

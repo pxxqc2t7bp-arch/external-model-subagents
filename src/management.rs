@@ -228,6 +228,14 @@ fn send(id: &str, action: &str, args: &Value) -> Result<Value, String> {
 
 pub fn manage(args: &Value, cancelled: &AtomicBool) -> Result<Value, String> {
     crate::sandbox::check_depth().map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    if args["scope"] == "a2a"
+        || args["call_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("a2a-"))
+    {
+        return crate::a2a::request("manage", args);
+    }
     let action = args["action"].as_str().ok_or("action is required")?;
     for key in args.as_object().unwrap().keys() {
         let valid = match key.as_str() {

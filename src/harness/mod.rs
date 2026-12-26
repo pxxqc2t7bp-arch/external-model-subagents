@@ -11,6 +11,7 @@ pub mod deepseek;
 pub mod discovery;
 pub mod doubao_acp;
 pub mod freehand;
+mod google;
 pub mod http_client;
 pub mod kimi;
 pub mod pi;
@@ -465,6 +466,8 @@ pub fn registry() -> Vec<Box<dyn HarnessAdapter>> {
         Box::new(codex::CodexAdapter),
         Box::new(claude::ClaudeAdapter),
         Box::new(freehand::FreehandAdapter),
+        Box::new(google::GoogleCli::Antigravity),
+        Box::new(google::GoogleCli::Gemini),
         Box::new(trae::TraeAdapter),
         Box::new(zcode::ZCodeAdapter),
         Box::new(deepseek::DeepSeekAdapter::default()),
@@ -2469,6 +2472,8 @@ fn native_session(harness: &str, sid: &str) -> Option<AgentEvent> {
         "codex" => "codex resume",
         "claude" => "claude --resume",
         "freehand" => "freehand --resume",
+        "gemini" => "gemini --resume",
+        "antigravity" => "agy --conversation",
         "trae" if discovery::bins().trae_is_legacy => "traecli --resume",
         "trae" => "traecli resume",
         "zcode"
@@ -2613,6 +2618,11 @@ pub fn build_status_report_with_options(
         },
         "harnesses": harnesses_json,
     });
+    #[cfg(unix)]
+    if crate::a2a::enabled() {
+        report["a2a"] = crate::a2a::request("status", &json!({}))
+            .unwrap_or_else(|error| json!({"ready":false,"reason":error}));
+    }
     catalog::add_cooldowns(&mut report);
     if include_metrics {
         report["metrics"] = crate::metrics::snapshot();

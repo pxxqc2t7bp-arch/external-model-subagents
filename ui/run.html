@@ -357,6 +357,20 @@ window.addEventListener('message', ({source, data}) => {
       const structured = params.structuredContent;
       dispatchReport = parts.map(part => part.text).join('\n\n') || (typeof structured?.text === 'string'
         ? structured.text : structured ? JSON.stringify(structured, null, 2) : '');
+      if (!active && structured?.runs?.length && structured.runs.every(r => r.call_id?.startsWith('a2a-'))) {
+        dispatchArgs ||= params.arguments || {};
+        const multi = structured.runs.length > 1;
+        structured.runs.forEach((summary, index) => {
+          const run = newRun({...summary, label:summary.binding, status:'running'}, index, multi);
+          run.broker = true;
+          run.info = {harness:summary.harness, steering:'next_turn'};
+        });
+        $('waiting').hidden = true;
+        $('tabs').hidden = !multi;
+        select(runs.values().next().value);
+        for (const run of runs.values()) poll(run);
+      }
+      if (active?.broker) break;
       const turn = structured?.turn_id || dispatchReport.match(/(?:^|[\[|]\s*)turn=(t[\d_]+)/)?.[1];
       if (turn || structured?.call_id) {
         explicitRun = turn ? {turn_id:turn} : {call_id:structured.call_id};
@@ -784,10 +798,25 @@ function appendPage(run, page) {
     }
   }
 }
+async function brokerPage(run) {
+  const data = await callTool('manage_run', {action:'inspect', call_id:run.id, after:run.seq, wait_ms:10000}, 16000);
+  run.question = data.run.question_id;
+  run.delivery = data.run.delivery;
+  const events = data.events.map(event => ({
+    ...event, type:'message', t:elapsed(run),
+    text: event.status === 'input-required' ? '待答复 · ' + event.text : event.text || event.status
+  }));
+  if (data.done) {
+    run.status = data.run.status === 'canceled' ? 'cancelled' : data.run.status;
+    if (events.length && data.run.text) events[events.length - 1].text = data.run.text;
+  }
+  if (!events.length && !data.done) await delay(900);
+  return {...data, events};
+}
 async function poll(run) {
   while (!run.done && !cancelled) {
     try {
-      const page = await callTool('run_events', {call_id: run.id, after: run.seq, presented: !!run.painted && !document.hidden, wait_ms: 20000});
+      const page = run.broker ? await brokerPage(run) : await callTool('run_events', {call_id: run.id, after: run.seq, presented: !!run.painted && !document.hidden, wait_ms: 20000});
       if (cancelled || runs.get(run.id) !== run) return;
       run.connection = '';
       appendPage(run, page);
@@ -851,6 +880,11 @@ function refresh() {
     run?.cancelRequested ? '正在取消运行…' : state && !running ? '运行已结束' :
     steering === 'none' ? '当前目标不支持引导' : modes[steering] ? '引导子代理…' : '等待目标连接…';
   $('delivery').textContent = modes[steering] || (cancelled || attachExpired ? '未连接' : '等待连接');
+  if (run?.broker && running) {
+    $('delivery').textContent = run.question ? '等待答复' : 'A2A · ' + (run.delivery || '连接中');
+    $('draft').placeholder = run.question ? '回复执行端的问题…' : '追加指令…';
+    if (run.question) $('state').textContent = '待答复';
+  }
   $('send').disabled = $('draft').disabled || !!run?.sending || !run?.draft.trim();
   // Background polls should not announce the same status repeatedly.
   for (const id of ['connection', 'notice']) {
@@ -885,7 +919,8 @@ $('confirm-yes').onclick = async () => {
   run.notice = '';
   refresh();
   try {
-    await callTool('run_cancel', {call_id: run.id});
+    if (run.broker) await callTool('manage_run', {action:'cancel', call_id:run.id});
+    else await callTool('run_cancel', {call_id: run.id});
   } catch (error) {
     run.cancelRequested = false;
     run.notice = '取消失败：' + error.message;
@@ -917,7 +952,12 @@ $('composer').onsubmit = async event => {
   run.notice = '';
   refresh();
   try {
-    await callTool('run_steer', {call_id: run.id, text: draft.trim(), interrupt: false});
+    if(run.broker){
+      const args = {call_id:run.id, action:run.question ? 'reply' : 'steer', text:draft.trim()};
+      if (run.question) args.question_id = run.question;
+      await callTool('manage_run',args);
+      run.question = null;
+    } else await callTool('run_steer', {call_id: run.id, text: draft.trim(), interrupt: false});
     if (run.draft === draft) {
       run.draft = '';
       if (run === active) { $('draft').value = ''; sizeDraft(); }

@@ -1,4 +1,6 @@
 use crate::{control, events, stream, task_info, telemetry, ui_preferences};
+#[cfg(unix)]
+use serde_json::json;
 use serde_json::Value;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -239,7 +241,7 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool, scoped: bool) -> Re
                 .unwrap_or_default()
                 .rsplit('/')
                 .next(),
-            Some("rename" | "ui-preferences")
+            Some("rename" | "ui-preferences" | "reply")
         )
         && (!monitor_header || host.is_none())
     {
@@ -303,6 +305,13 @@ fn route(method: &str, target: &str, body: &[u8]) -> Response {
     }
     let value = match (method, action) {
         ("GET", "description") => task_info::description(id).map_err(monitor_error)?,
+        #[cfg(unix)]
+        ("POST", "reply") if id.starts_with("a2a-") => {
+            let input: Value = serde_json::from_slice(body).map_err(bad)?;
+            let args = json!({"call_id":id, "action":"reply",
+                "question_id": input["question_id"], "text":input["text"]});
+            crate::a2a::request("manage", &args).map_err(|e| (409, e))?
+        }
         ("POST", "rename") => {
             let patch: Value = serde_json::from_slice(body).map_err(bad)?;
             let key = patch["run_key"]
@@ -425,7 +434,12 @@ fn list_runs() -> io::Result<Value> {
             Reverse(run["updated_ms"].as_u64()),
         )
     });
-    Ok(object!("runs": runs))
+    let mut response = object!("runs":runs);
+    #[cfg(unix)]
+    if let Ok(mut tasks) = crate::a2a::request("list", &json!({})) {
+        response["broker"] = tasks["runs"].take();
+    }
+    Ok(response)
 }
 
 fn poll(id: &str, query: &str) -> Result<Value, Failure> {

@@ -115,6 +115,23 @@ pub(crate) const RUN_VIEW_MIME: &str = "text/html;profile=mcp-app";
 /// Add the view and its controls only for clients that negotiated MCP Apps.
 pub(crate) fn tools_for_client(ui: bool) -> Value {
     let mut tools = tools_schema();
+    #[cfg(unix)]
+    if crate::a2a::enabled() {
+        let properties = &mut tools[0]["inputSchema"]["properties"];
+        let extra = json!({"binding":{"type":"string"},"wake":{"type":"string"},"backup":{"type":"string"},"context_id":{"type":"string"},"failover_ms":{"type":"integer"},"message_id":{"type":"string"}});
+        for (key, value) in extra.as_object().unwrap() {
+            properties[key] = value.clone();
+        }
+        properties["targets"]["items"]["properties"]["binding"] = json!({"type":"string"});
+        let manage = &mut properties["manage_run"]["properties"];
+        manage["action"]["enum"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("reply"));
+        manage["scope"] = json!({"enum":["a2a"]});
+        manage["message_id"] = json!({"type":"string"});
+        manage["question_id"] = json!({"type":"string"});
+    }
     if ui {
         let tools = tools.as_array_mut().expect("tools schema is an array");
         tools[1].as_object_mut().unwrap().remove("_meta");

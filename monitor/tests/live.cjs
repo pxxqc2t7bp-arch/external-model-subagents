@@ -89,7 +89,7 @@ const deadline=setTimeout(()=>{proc.kill();process.exit(1)},30000);
  await panel.getByText('<b>检查记录</b>',{exact:true}).waitFor({timeout:3500});
  assert.equal(await panel.locator('article pre b').count(),0);
  fs.writeFileSync(dir+'/release','');
- await until(async()=> (await snap(second.group_id)).running===0);
+ await until(async()=> (await snap(second.group_id)).running===0 && (await snap(third.group_id)).running===0);
  const final=await snap(second.group_id);
  assert.ok(final.nodes.every(x=>x.status==='completed'));
  assert.ok(final.nodes[0].report_received);
