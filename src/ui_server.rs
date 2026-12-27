@@ -35,8 +35,8 @@ fn random_hex() -> String {
             std::process::id(),
             bytes.as_ptr() as usize,
         );
-        for (index, chunk) in bytes.chunks_exact_mut(8).enumerate() {
-            chunk.copy_from_slice(&seed.hash_one((mix, index)).to_ne_bytes());
+        for (index, chunk) in bytes.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+            *chunk = seed.hash_one((mix, index)).to_ne_bytes();
         }
     }
     let mut hex = String::with_capacity(32);

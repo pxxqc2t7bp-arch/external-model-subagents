@@ -55,7 +55,10 @@ fn open_file(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
 }
 
 fn private_dir(path: &Path) -> AdeResult<()> {
+    #[cfg(unix)]
     let mut builder = fs::DirBuilder::new();
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
