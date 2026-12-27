@@ -1,10 +1,15 @@
 //! Layer 1: cross-process CAS concurrency, SIGKILL JSONL tail healing,
 //! orphan worker reconciliation, and idempotent replay.
 
+#[cfg(unix)]
 use ade_core::{
-    store::{pid_alive, AdeStore},
-    workflow::{AdePlan, QuickTask, TodoItem, TodoStatus, WorkflowState, WORKFLOW_FILE},
+    store::pid_alive,
+    workflow::{AdePlan, QuickTask, TodoItem},
     ScopePolicy,
+};
+use ade_core::{
+    store::AdeStore,
+    workflow::{TodoStatus, WorkflowState, WORKFLOW_FILE},
 };
 use serde_json::{json, Value};
 use std::{
@@ -69,6 +74,7 @@ fn temp_git_repo(label: &str) -> TempDir {
     dir
 }
 
+#[cfg(unix)]
 fn scope(allowed: &[&str]) -> ScopePolicy {
     ScopePolicy {
         allowed_paths: allowed.iter().map(|s| (*s).to_owned()).collect(),
