@@ -2226,10 +2226,17 @@ struct WorkerSlot;
 impl WorkerSlot {
     fn acquire() -> AdeResult<Self> {
         use std::sync::atomic::Ordering::Relaxed;
-        WORKERS
-            .fetch_update(Relaxed, Relaxed, |count| (count < 8).then_some(count + 1))
-            .map(|_| Self)
-            .map_err(|_| AdeError::new(Kind::BudgetExceeded, "all ADE worker slots are in use"))
+        let mut count = WORKERS.load(Relaxed);
+        while count < 8 {
+            match WORKERS.compare_exchange_weak(count, count + 1, Relaxed, Relaxed) {
+                Ok(_) => return Ok(Self),
+                Err(actual) => count = actual,
+            }
+        }
+        Err(AdeError::new(
+            Kind::BudgetExceeded,
+            "all ADE worker slots are in use",
+        ))
     }
 }
 
