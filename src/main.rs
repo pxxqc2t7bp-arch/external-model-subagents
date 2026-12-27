@@ -48,6 +48,7 @@ fn main() {
         Some("status") => cmd_status(&args[1..]),
         Some("manage") => cmd_manage(&args[1..]),
         Some("ui") => cmd_ui(&args[1..]),
+        Some("ade") => ext_models_mcp::ade::cli(&args[1..]),
         Some("watch") => cmd_watch(&args[1..]),
         Some("preview") => ext_models_mcp::preview::run(&args[1..]),
         Some("stats") => cmd_stats(&args[1..]),
@@ -153,16 +154,23 @@ fn cmd_ui(args: &[String]) -> i32 {
         }
     };
 
-    let port = match args {
-        [] => env::var("ANTIGRAVITY_SIDECAR_WEB_PORT").ok(),
-        [flag, port] if flag == "--port" => Some(port.clone()),
-        _ => {
-            eprintln!("Usage: ext-models-mcp ui [--port <N>]");
-            return 2;
+    let mut port = env::var("ANTIGRAVITY_SIDECAR_WEB_PORT").ok();
+    let mut cwd = PathBuf::from(".");
+    let mut handshake = false;
+    let mut flags = args.iter();
+    while let Some(flag) = flags.next() {
+        match (flag.as_str(), flags.as_slice().first()) {
+            ("--port", Some(_)) => port = flags.next().cloned(),
+            ("--cwd", Some(_)) => cwd = PathBuf::from(flags.next().expect("UI cwd")),
+            ("--ade-handshake", _) => handshake = true,
+            _ => {
+                eprintln!("Usage: ext-models-mcp ui [--port <N>] [--cwd <dir>] [--ade-handshake]");
+                return 2;
+            }
         }
-    };
+    }
     match port.as_deref().unwrap_or("0").parse() {
-        Ok(port) => ext_models_mcp::ui_server::serve(port),
+        Ok(port) => ext_models_mcp::ui_server::serve_workspace(port, &cwd, handshake),
         Err(_) => {
             eprintln!("ui port must be an integer from 0 to 65535");
             2
@@ -461,7 +469,8 @@ fn print_help() {
          USAGE:\n  \
            ext-models-mcp [mcp]                                  Start stdio MCP server\n  \
            ext-models-mcp status [--probe] [--metrics] [--cwd D] Inspect harnesses, models, metrics & heap\n  \
-           ext-models-mcp ui [--port <N>] | watch <call_id>\n  \
+           ext-models-mcp ui [--port N] [--cwd D] [--ade-handshake] | watch <call_id>\n  \
+           ext-models-mcp ade <subcommand>                        Workspace ADE commands\n  \
            {STATS_HELP}\n  \
            {preview_help}\n  \
            ext-models-mcp run [OPTIONS] [PROMPT|-]               Run a task directly (reads stdin if '-')\n  \

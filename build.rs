@@ -62,6 +62,7 @@ fn pack(input: &[u8]) -> Vec<u8> {
 fn main() {
     let dest = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     for (name, path) in [
+        ("ade", "ui/ade.html"),
         ("run", "ui/run.html"),
         ("sidecar", "ui/sidecar.html"),
         ("subagents", "ui/subagents.html"),

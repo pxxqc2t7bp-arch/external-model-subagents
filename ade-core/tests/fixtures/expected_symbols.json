@@ -1,0 +1,56 @@
+{
+  "rust_sample.rs": {
+    "must_include": [
+      "ledger",
+      "LedgerEntry",
+      "EntryState",
+      "Ledger",
+      "settle_entries"
+    ],
+    "must_exclude": [
+      "fake_in_line_comment",
+      "FakeInNestedBlock",
+      "fake_in_nested_block_comment",
+      "fake_in_string",
+      "fake_in_raw_string"
+    ]
+  },
+  "ts_sample.ts": {
+    "must_include": [
+      "TaskRecord",
+      "TaskQueue",
+      "createTask"
+    ],
+    "must_exclude": [
+      "fakeInLineComment",
+      "FakeInBlockComment",
+      "fakeInString",
+      "fakeInTemplate",
+      "FakeInTemplateClass"
+    ]
+  },
+  "python_sample.py": {
+    "must_include": [
+      "LedgerStore",
+      "summarize"
+    ],
+    "must_exclude": [
+      "fake_in_docstring",
+      "fake_in_comment",
+      "fake_in_string",
+      "fake_in_raw_string"
+    ]
+  },
+  "go_sample.go": {
+    "must_include": [
+      "Record",
+      "Normalize"
+    ],
+    "must_exclude": [
+      "fakeInLineComment",
+      "FakeInBlockComment",
+      "fakeInString",
+      "FakeInRaw"
+    ]
+  }
+}

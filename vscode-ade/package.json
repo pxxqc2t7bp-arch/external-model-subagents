@@ -1,0 +1,117 @@
+{
+  "name": "embedded-ade",
+  "displayName": "Embedded ADE",
+  "description": "Workspace-local Embedded Agentic Development Environment powered by ext-models-mcp",
+  "version": "0.1.0",
+  "publisher": "ext-models",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "embeddedAde",
+          "title": "Embedded ADE",
+          "icon": "$(layers)"
+        }
+      ]
+    },
+    "views": {
+      "embeddedAde": [
+        {
+          "type": "webview",
+          "id": "embeddedAde.workbench",
+          "name": "ADE Workbench"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "embeddedAde.openPanel",
+        "title": "Embedded ADE: Open Workbench in Editor",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "embeddedAde.openPatchDiff",
+        "title": "Embedded ADE: Review Patch Diff",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "embeddedAde.applyPatch",
+        "title": "Embedded ADE: Apply Patch",
+        "icon": "$(check)"
+      },
+      {
+        "command": "embeddedAde.rollbackPatch",
+        "title": "Embedded ADE: Rollback Patch",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "embeddedAde.syncRepoMap",
+        "title": "Embedded ADE: Sync Repo Map",
+        "icon": "$(sync)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "embeddedAde.openPanel",
+          "when": "view == embeddedAde.workbench",
+          "group": "navigation@1"
+        },
+        {
+          "command": "embeddedAde.syncRepoMap",
+          "when": "view == embeddedAde.workbench",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "embeddedAde.applyPatch",
+          "when": "resourceScheme == ade-patch",
+          "group": "navigation@1"
+        },
+        {
+          "command": "embeddedAde.rollbackPatch",
+          "when": "resourceScheme == ade-patch",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Embedded ADE",
+      "properties": {
+        "embeddedAde.binaryPath": {
+          "type": "string",
+          "default": "ext-models-mcp",
+          "description": "Executable name or absolute path to the ext-models-mcp binary."
+        },
+        "embeddedAde.daemonPort": {
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 65535,
+          "description": "Local TCP port for the workspace ADE daemon (0 allocates an ephemeral port automatically)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0"
+  }
+}

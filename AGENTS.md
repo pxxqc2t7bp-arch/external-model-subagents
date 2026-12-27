@@ -2,7 +2,7 @@
 
 ## Core Architecture Invariants
 - **Pure `std` Rust**: Keep `Cargo.toml` minimal (`serde_json` + `#[cfg(unix)] libc` only). Never add `tokio`, `reqwest`, `dashmap`, `regex`, or async runtimes.
-- **Bounded Memory & Binary Size**: Respect `#[global_allocator]` (`src/alloc_cap.rs`, tested at `EXT_MODELS_MAX_HEAP_MB=4`) and `< 1 MB` stripped release binary. Use `256 KiB` worker thread stacks and `O(1)` streaming (`read_bounded_line`, `open_artifact_writer`).
+- **Bounded Memory & Binary Size**: Respect `#[global_allocator]` (`src/alloc_cap.rs`, tested at `EXT_MODELS_MAX_HEAP_MB=4`) and `scripts/release.py` stripped release binary gates (compact target `<= 1 MiB` warning threshold, hard cap `<= 5 MiB`). Use `256 KiB` worker thread stacks and `O(1)` streaming (`read_bounded_line`, `open_artifact_writer`). Keep `stdio` MCP stateless with zero resident full-repo caches.
 - **Two MCP Tools Only**: Expose only `dispatch` and `status` in `src/protocol.rs`.
 
 ## Anti-Over-Defensive Coding Rules (Mandatory)

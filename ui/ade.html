@@ -1,0 +1,3783 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-__ADE_NONCE__'; connect-src 'self'; img-src 'self' data:; font-src 'self' data:; base-uri 'none'; form-action 'none'">
+<title>Embedded ADE</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --bg-subtle: #f6f7f9;
+    --bg-elev: #ffffff;
+    --bg-hover: #eef0f4;
+    --bg-active: #e7f0fe;
+    --ink: #181a1f;
+    --ink-2: #4e5563;
+    --ink-3: #7c8493;
+    --line: #e5e7eb;
+    --line-strong: #d1d5db;
+    --accent: #0969da;
+    --accent-bg: rgba(9, 105, 218, 0.09);
+    --accent-ink: #ffffff;
+    --ok: #1a7f37;
+    --ok-bg: rgba(26, 127, 55, 0.11);
+    --err: #cf222e;
+    --err-bg: rgba(207, 34, 46, 0.1);
+    --warn: #9a6700;
+    --warn-bg: rgba(154, 103, 0, 0.12);
+    --lex: #4b6584;
+    --lex-bg: rgba(75, 101, 132, 0.13);
+    --mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", system-ui, sans-serif;
+    --radius: 8px;
+    --radius-sm: 5px;
+    font: 13px/1.5 var(--sans);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #141517;
+      --bg-subtle: #1b1d21;
+      --bg-elev: #22252b;
+      --bg-hover: #262930;
+      --bg-active: #1d2b3e;
+      --ink: #e6e8ec;
+      --ink-2: #9ca3af;
+      --ink-3: #6b7280;
+      --line: #2a2d34;
+      --line-strong: #383d47;
+      --accent: #58a6ff;
+      --accent-bg: rgba(88, 166, 255, 0.13);
+      --ok: #3fb950;
+      --ok-bg: rgba(63, 185, 80, 0.15);
+      --err: #f85149;
+      --err-bg: rgba(248, 81, 73, 0.15);
+      --warn: #d29922;
+      --warn-bg: rgba(210, 153, 34, 0.16);
+      --lex: #8aa4c8;
+      --lex-bg: rgba(138, 164, 200, 0.16);
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #141517;
+    --bg-subtle: #1b1d21;
+    --bg-elev: #22252b;
+    --bg-hover: #262930;
+    --bg-active: #1d2b3e;
+    --ink: #e6e8ec;
+    --ink-2: #9ca3af;
+    --ink-3: #6b7280;
+    --line: #2a2d34;
+    --line-strong: #383d47;
+    --accent: #58a6ff;
+    --accent-bg: rgba(88, 166, 255, 0.13);
+    --ok: #3fb950;
+    --ok-bg: rgba(63, 185, 80, 0.15);
+    --err: #f85149;
+    --err-bg: rgba(248, 81, 73, 0.15);
+    --warn: #d29922;
+    --warn-bg: rgba(210, 153, 34, 0.16);
+    --lex: #8aa4c8;
+    --lex-bg: rgba(138, 164, 200, 0.16);
+  }
+  :root[data-theme="light"] { color-scheme: light; }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0;
+    height: 100vh;
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--bg-elev);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color .12s ease, border-color .12s ease, opacity .12s ease;
+  }
+  button:enabled:hover { background: var(--bg-hover); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .btn-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 550;
+  }
+  .btn-primary:enabled:hover { opacity: .9; background: var(--accent); }
+  .btn-ok { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); font-weight: 550; }
+  .btn-warn { background: var(--warn-bg); border-color: var(--warn); color: var(--warn); font-weight: 550; }
+  .btn-danger { background: var(--err-bg); border-color: var(--err); color: var(--err); }
+  .btn-ghost { border-color: transparent; background: transparent; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  code, pre { font: 12px/1.5 var(--mono); }
+  pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+  /* Topbar */
+  .topbar {
+    flex: none;
+    min-height: 42px;
+    padding: 4px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-subtle);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 650;
+    font-size: 12.5px;
+  }
+  .brand-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .mode-seg {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 6px;
+    border: 1px solid var(--line-strong);
+    background: var(--bg);
+    gap: 2px;
+  }
+  .mode-seg button {
+    border: none;
+    background: transparent;
+    padding: 3px 10px;
+    font-size: 12px;
+    color: var(--ink-2);
+    border-radius: 4px;
+  }
+  .mode-seg button[aria-pressed="true"] {
+    background: var(--accent-bg);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 7px;
+    border-radius: 99px;
+    font-size: 11px;
+    line-height: 18px;
+    border: 1px solid var(--line-strong);
+    background: var(--bg);
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+  .badge-ok { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); }
+  .badge-warn { background: var(--warn-bg); border-color: var(--warn); color: var(--warn); }
+  .badge-err { background: var(--err-bg); border-color: var(--err); color: var(--err); }
+  .badge-accent { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
+  .badge-lex { background: var(--lex-bg); border-color: var(--lex); color: var(--lex); }
+  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .topbar-spacer { flex: 1; min-width: 4px; }
+  .topbar-right { display: flex; align-items: center; gap: 6px; }
+
+  /* Banners */
+  .banner {
+    flex: none;
+    padding: 6px 12px;
+    font-size: 12px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .banner-warn { background: var(--warn-bg); color: var(--warn); border-bottom-color: var(--warn); }
+  .banner-info { background: var(--accent-bg); color: var(--accent); }
+  .banner-err { background: var(--err-bg); color: var(--err); }
+
+  /* Three-zone workbench */
+  .workbench {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 240px minmax(280px, 1.25fr) minmax(300px, 1.1fr);
+    overflow: hidden;
+  }
+  @media (max-width: 900px) {
+    .workbench {
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+    }
+    .pane { min-height: 240px; border-right: none !important; border-bottom: 1px solid var(--line); }
+  }
+  .pane {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--line);
+    background: var(--bg);
+  }
+  .pane:last-child { border-right: none; }
+  .pane-subtle { background: var(--bg-subtle); }
+  .pane-head {
+    flex: none;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .pane-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 8px 10px;
+    scrollbar-width: thin;
+  }
+
+  /* Repo Map */
+  .search-box {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    gap: 5px;
+  }
+  .search-box input {
+    width: 100%;
+    padding: 4px 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+    font-size: 12px;
+  }
+  .map-item {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 6px 7px;
+    margin-bottom: 6px;
+    background: var(--bg);
+  }
+  .map-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+  .map-file-btn {
+    flex: 1;
+    min-width: 0;
+    justify-content: flex-start;
+    padding: 2px 4px;
+    border: none;
+    background: transparent;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: left;
+  }
+  .map-rank { font: 10.5px var(--mono); color: var(--ink-3); }
+  .sym-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 5px;
+    padding-left: 18px;
+  }
+  .sym-btn {
+    padding: 1px 6px;
+    font: 11px var(--mono);
+    border-radius: 4px;
+    border-color: var(--line);
+    background: var(--bg-subtle);
+    color: var(--ink-2);
+  }
+
+  /* Shared Room */
+  .roster-bar {
+    flex: none;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .roster-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .member-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px;
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    background: var(--bg-subtle);
+    font-size: 11.5px;
+  }
+  .budget-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+  .msg-card {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 8px 10px;
+    margin-bottom: 8px;
+    background: var(--bg-elev);
+  }
+  .msg-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 5px;
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+  .msg-author { font-weight: 600; color: var(--ink); }
+  .msg-body p { margin: 0 0 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg-body p:last-child { margin-bottom: 0; }
+  .file-jump-link {
+    display: inline-flex;
+    padding: 0 5px;
+    margin: 0 1px;
+    height: 20px;
+    font: 11.5px var(--mono);
+    color: var(--accent);
+    background: var(--accent-bg);
+    border-color: var(--accent);
+    border-radius: 4px;
+  }
+  .wakeup-bar {
+    margin-top: 7px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--line);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+
+  /* Mermaid blocks */
+  .mermaid-block {
+    margin: 7px 0;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 8px;
+    background: var(--bg-subtle);
+    overflow-x: auto;
+  }
+  .mermaid-pending { font-size: 11.5px; color: var(--ink-3); font-family: var(--mono); }
+  .mermaid-svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+  .mermaid-fallback {
+    border: 1px solid var(--warn);
+    border-radius: 5px;
+    background: var(--warn-bg);
+    padding: 7px 8px;
+  }
+  .mermaid-fallback-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+    font-size: 11.5px;
+  }
+  .mermaid-fallback-err { color: var(--ink-2); font-size: 11px; }
+  .mermaid-fallback-code {
+    padding: 6px;
+    border-radius: 4px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    color: var(--ink);
+  }
+
+  /* Task Board & Plan Gate */
+  .section-box {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 8px 10px;
+    margin-bottom: 9px;
+    background: var(--bg-elev);
+  }
+  .section-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-weight: 600;
+    font-size: 12px;
+    margin-bottom: 6px;
+  }
+  .plan-editor {
+    width: 100%;
+    min-height: 54px;
+    resize: vertical;
+    padding: 6px;
+    border: 1px solid var(--line-strong);
+    border-radius: 5px;
+    background: var(--bg);
+    font-size: 12px;
+    margin-bottom: 6px;
+  }
+  .todo-item {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 6px 8px;
+    margin-bottom: 5px;
+    background: var(--bg);
+    cursor: pointer;
+  }
+  .todo-item:hover { background: var(--bg-hover); }
+  .todo-item.selected { border-color: var(--accent); background: var(--bg-active); }
+  .todo-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+  }
+  .todo-meta {
+    margin-top: 4px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--ink-2);
+  }
+
+  /* 5-Element Evidence Card */
+  .evidence-card {
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    padding: 9px 10px;
+    background: var(--bg-elev);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .open-risks-banner {
+    border: 1.5px solid var(--warn);
+    border-radius: 6px;
+    padding: 8px 9px;
+    background: var(--warn-bg);
+  }
+  .open-risks-title {
+    font-weight: 700;
+    font-size: 12px;
+    color: var(--warn);
+    margin-bottom: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .open-risks-list {
+    margin: 0;
+    padding-left: 17px;
+    font-size: 12px;
+    color: var(--ink);
+  }
+  .ev-group {
+    border-top: 1px solid var(--line);
+    padding-top: 6px;
+    font-size: 12px;
+  }
+  .ev-label {
+    font-weight: 600;
+    font-size: 11.5px;
+    color: var(--ink-2);
+    margin-bottom: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .file-diff-row {
+    width: 100%;
+    justify-content: space-between;
+    margin-bottom: 3px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    padding: 3px 7px;
+  }
+  .diff-plus { color: var(--ok); font-weight: 600; }
+  .diff-minus { color: var(--err); font-weight: 600; }
+  .cmd-row {
+    padding: 4px 6px;
+    border-radius: 4px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--line);
+    margin-bottom: 4px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .log-box {
+    margin-top: 4px;
+    max-height: 150px;
+    overflow: auto;
+    padding: 6px;
+    border-radius: 5px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--line);
+    font-size: 11px;
+  }
+  .ev-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+  }
+  .blind-note { font-size: 11px; color: var(--ink-3); }
+  .blind-result {
+    padding: 7px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--accent);
+    background: var(--accent-bg);
+    font-size: 12px;
+  }
+  .empty-hint {
+    padding: 16px 10px;
+    text-align: center;
+    color: var(--ink-3);
+    font-size: 12px;
+  }
+
+  /* Dual-Tier Prompt Composer */
+  .composer-dock {
+    flex: none;
+    border-top: 1px solid var(--line-strong);
+    background: var(--bg-subtle);
+    padding: 7px 12px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .composer-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .ctx-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+  }
+  .composer-select {
+    padding: 3px 7px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+    font-size: 11.5px;
+    max-width: 190px;
+  }
+  .editor-wrap {
+    position: relative;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    background: var(--bg);
+  }
+  .editor-wrap:focus-within { border-color: var(--accent); }
+  .composer-mirror,
+  .composer-textarea {
+    width: 100%;
+    min-height: 64px;
+    max-height: 160px;
+    padding: 8px 10px;
+    margin: 0;
+    font: 13px/1.5 var(--sans);
+    letter-spacing: normal;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .composer-mirror {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    color: transparent;
+  }
+  .ghost-preview {
+    color: var(--ink-3);
+    opacity: 0.78;
+    font-style: italic;
+  }
+  .composer-textarea {
+    position: relative;
+    display: block;
+    border: none;
+    outline: none;
+    resize: vertical;
+    background: transparent;
+    color: var(--ink);
+  }
+  .ac-popup {
+    position: absolute;
+    left: 8px;
+    bottom: calc(100% + 4px);
+    min-width: 240px;
+    max-width: 420px;
+    max-height: 180px;
+    overflow-y: auto;
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    background: var(--bg-elev);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+    padding: 4px;
+    z-index: 20;
+  }
+  .ac-item {
+    width: 100%;
+    justify-content: space-between;
+    border: none;
+    background: transparent;
+    padding: 4px 8px;
+    font-size: 12px;
+    text-align: left;
+  }
+  .ac-item.active { background: var(--bg-active); color: var(--accent); }
+  .composer-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--ink-3);
+  }
+  .composer-foot-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* Modals */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    z-index: 50;
+  }
+  .modal {
+    width: min(760px, 100%);
+    max-height: 86vh;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    background: var(--bg-elev);
+    overflow: hidden;
+  }
+  .modal-head {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 650;
+  }
+  .modal-body {
+    padding: 12px 14px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .modal-foot {
+    padding: 9px 14px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .compare-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  @media (max-width: 640px) { .compare-grid { grid-template-columns: 1fr; } }
+  .compare-col {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 8px;
+    background: var(--bg-subtle);
+  }
+  .badge-gap-left { margin-left: 6px; }
+  .chip-rm-btn { padding: 0 3px; }
+  .diff-table {
+    width: 100%;
+    border-collapse: collapse;
+    font: 11.5px/1.45 var(--mono);
+  }
+  .diff-table td {
+    padding: 1px 6px;
+    vertical-align: top;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    border-bottom: 1px solid var(--line);
+  }
+  .diff-add { background: var(--ok-bg); }
+  .diff-del { background: var(--err-bg); }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-dot"></span>
+    <span>Embedded ADE</span>
+    <span class="badge mono" id="rev-badge">rev #0</span>
+  </div>
+
+  <div class="mode-seg" role="group" aria-label="渐进协作模式切换">
+    <button type="button" id="mode-quick-btn" data-testid="mode-toggle-quick" aria-pressed="true">⚡ Quick 快车道</button>
+    <button type="button" id="mode-plan-btn" data-testid="mode-toggle-plan" aria-pressed="false">🛡️ Plan 受控门禁</button>
+  </div>
+
+  <span class="badge" id="harness-count-badge" data-testid="harness-count-badge">可用 Harness: 0</span>
+  <span class="badge badge-ok" id="single-harness-badge" data-testid="single-harness-badge" hidden>单兵零配置模式</span>
+
+  <div class="topbar-spacer"></div>
+  <div class="topbar-right">
+    <span class="badge mono" id="host-mode-badge">Sidecar</span>
+    <button type="button" id="sync-ctx-btn" title="读取当前编辑器选区">同步选区</button>
+    <button type="button" id="refresh-all-btn" title="立即同步状态与 Repo Map">刷新</button>
+    <button type="button" id="theme-toggle-btn" title="切换明暗主题">主题</button>
+  </div>
+</header>
+
+<div class="banner banner-warn" id="plan-gate-banner" data-testid="plan-gate-banner" hidden>
+  <span id="plan-gate-text">Plan 受控门禁：当前 Plan 尚未批准，写执行已锁定。</span>
+  <button type="button" class="btn-warn" id="banner-approve-btn">立即批准当前 Plan</button>
+</div>
+<div class="banner banner-info" id="toast-banner" role="status" hidden>
+  <span id="toast-text"></span>
+  <button type="button" class="btn-ghost" id="toast-close-btn">关闭</button>
+</div>
+
+<main class="workbench">
+  <!-- Column 1: Repo Map -->
+  <aside class="pane pane-subtle" aria-label="Repo Map 仓库地图">
+    <div class="pane-head">
+      <span>Repo Map</span>
+      <span class="badge mono" id="repomap-count">0 文件</span>
+    </div>
+    <div class="search-box">
+      <input type="search" id="repomap-search" data-testid="repomap-search" placeholder="过滤文件或符号 (0-Token)…" autocomplete="off">
+    </div>
+    <div class="pane-body" id="repomap-list" data-testid="repomap-list"></div>
+  </aside>
+
+  <!-- Column 2: Shared Room -->
+  <section class="pane" aria-label="Shared Room 群聊协作室">
+    <div class="pane-head">
+      <span>Shared Room 群聊</span>
+      <div>
+        <button type="button" id="btn-open-attach-modal" data-testid="btn-open-attach-modal">挂载会话</button>
+        <button type="button" id="btn-clear-room" data-testid="btn-clear-session">/clear 清空续接</button>
+      </div>
+    </div>
+    <div class="roster-bar">
+      <div class="roster-list" id="roster-list"></div>
+      <div class="budget-bar" id="causation-budget" data-testid="causation-budget">
+        <span>CausationBudget · 剩余跳数: <strong class="mono" id="budget-hops">--/--</strong></span>
+        <span>总唤醒额度: <strong class="mono" id="budget-wakeups">--/--</strong></span>
+      </div>
+    </div>
+    <div class="pane-body" id="room-messages" role="log" aria-live="polite"></div>
+  </section>
+
+  <!-- Column 3: Task Board & 5-Element Evidence Card -->
+  <section class="pane" aria-label="任务看板与五要素证据卡审阅栏">
+    <div class="pane-head">
+      <span>任务看板 &amp; 证据审阅</span>
+      <span class="badge" id="task-summary-badge">0 任务</span>
+    </div>
+    <div class="pane-body" id="board-pane">
+      <!-- Plan Control Box -->
+      <div class="section-box" id="plan-box">
+        <div class="section-title">
+          <span>Plan 受控契约 <span class="badge mono" id="plan-rev-pill">rev #0</span></span>
+          <span class="badge" id="plan-approval-badge">未批准</span>
+        </div>
+        <textarea class="plan-editor" id="plan-editor" rows="2" placeholder="查看或编辑受控 Plan（编辑后需重新批准才解锁写执行）…"></textarea>
+        <div class="banner banner-err" id="plan-conflict-banner" data-testid="plan-conflict-banner" hidden>
+          <span id="plan-conflict-text">版本冲突：远端 Plan 已更新，请显式选择覆盖或放弃本地草稿。</span>
+          <div class="roster-list">
+            <button type="button" class="btn-warn" id="btn-plan-overwrite" data-testid="btn-plan-overwrite">覆盖远端新版本</button>
+            <button type="button" id="btn-plan-discard" data-testid="btn-plan-discard">放弃本地草稿</button>
+          </div>
+        </div>
+        <div class="todo-meta">
+          <button type="button" class="btn-ok" id="btn-approve-plan" data-testid="btn-approve-plan">批准 Plan (CAS)</button>
+          <span class="blind-note" id="plan-cas-hint">期望版本 expected_rev 校验保护</span>
+        </div>
+      </div>
+
+      <!-- Quick Tasks & Plan Todo DAG -->
+      <div class="section-box">
+        <div class="section-title">
+          <span>Quick 任务 &amp; Plan Todo DAG</span>
+          <button type="button" id="btn-verify-selected" data-testid="btn-zero-token-verify">0-Token 验收</button>
+        </div>
+        <div id="todo-dag-list"></div>
+      </div>
+
+      <!-- 5-Element Evidence Card -->
+      <div id="evidence-mount"></div>
+    </div>
+  </section>
+</main>
+
+<!-- Dual-Tier Controllable ADE Prompt Composer -->
+<footer class="composer-dock" aria-label="双档可控 ADE Prompt Composer">
+  <div class="composer-toolbar">
+    <button type="button" id="completion-mode-toggle" data-testid="completion-mode-toggle" aria-pressed="false">
+      Tab 补全：本地 0-Token
+    </button>
+
+    <select class="composer-select" id="completion-model-select" data-testid="completion-model-select" aria-label="AI 补全模型选择" hidden>
+      <option value="">跟随守护进程默认模型</option>
+    </select>
+
+    <select class="composer-select" id="enhance-strategy-select" aria-label="Prompt 优化模式">
+      <option value="local">本地结构化模板 (0-Token)</option>
+      <option value="remote">脱敏远端增强</option>
+    </select>
+
+    <button type="button" id="btn-enhance" data-testid="btn-enhance">✨ 优化</button>
+
+    <div class="ctx-chips" id="ctx-chips"></div>
+  </div>
+
+  <div class="editor-wrap">
+    <div class="ac-popup" id="ac-popup" role="listbox" hidden></div>
+    <div class="composer-mirror" id="composer-mirror" aria-hidden="true"><span id="mirror-before"></span><span class="ghost-preview" id="ghost-preview" data-testid="ghost-preview"></span><span id="mirror-after"></span></div>
+    <textarea class="composer-textarea" id="composer-input" data-testid="composer-input" rows="2" placeholder="输入协作指令… 支持 @文件/@目录/@符号/@角色 与 /clear 等本地指令（默认 0 远端补全请求）"></textarea>
+  </div>
+
+  <div class="composer-foot">
+    <span id="composer-hint">Tab 采纳补全 · Esc 放弃 · Enter 发送 · Shift+Enter 换行</span>
+    <div class="composer-foot-right">
+      <span class="badge mono" id="completion-status-badge" data-testid="completion-status-badge">本地 0-Token 就绪</span>
+      <button type="button" class="btn-primary" id="btn-send" data-testid="btn-send">发送执行</button>
+    </div>
+  </div>
+</footer>
+
+<!-- Modal 1: Explicit Session Attach -->
+<div class="modal-backdrop" id="attach-modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="attach-modal-title">
+    <div class="modal-head">
+      <span id="attach-modal-title">显式挂载外部会话 (拒绝隐式 last)</span>
+      <button type="button" class="btn-ghost" id="attach-close-btn">✕</button>
+    </div>
+    <div class="modal-body">
+      <label for="attach-role-input">目标参与者角色</label>
+      <input type="text" id="attach-role-input" placeholder="例如 coder / reviewer" autocomplete="off">
+      <label for="attach-session-input">显式 Session ID（严禁填 last）</label>
+      <input type="text" id="attach-session-input" data-testid="attach-session-input" placeholder="输入精确 session_id，例如 sess_2026_abc123" autocomplete="off">
+      <div class="banner banner-err" id="attach-session-error" data-testid="attach-session-error" hidden></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" id="attach-cancel-btn">取消</button>
+      <button type="button" class="btn-primary" id="attach-confirm-btn" data-testid="btn-confirm-attach">确认挂载</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal 2: Prompt Enhance Comparison Preview -->
+<div class="modal-backdrop" id="enhance-modal" data-testid="enhance-modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="enhance-modal-title">
+    <div class="modal-head">
+      <span id="enhance-modal-title">✨ Prompt 优化前后对比预览</span>
+      <button type="button" class="btn-ghost" id="enhance-close-btn">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="roster-list">
+        <span class="badge badge-warn" id="enhance-redacted-badge">脱敏命中: 0 处</span>
+        <span class="badge badge-err" id="enhance-excluded-badge">排除敏感文件: 0 个</span>
+        <span class="badge" id="enhance-mode-badge">模式: 本地模板</span>
+      </div>
+      <div class="compare-grid">
+        <div class="compare-col">
+          <div class="ev-label">优化前（原草稿）</div>
+          <pre id="enhance-before-pre"></pre>
+        </div>
+        <div class="compare-col">
+          <div class="ev-label">优化后（确认后替换）</div>
+          <textarea class="plan-editor" id="enhance-after-text" rows="7"></textarea>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" id="enhance-cancel-btn">取消保留原稿</button>
+      <button type="button" class="btn-primary" id="enhance-confirm-btn" data-testid="btn-confirm-enhance">确认替换草稿</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal 3: Sidecar/Browser Dual-Column Patch Diff Fallback -->
+<div class="modal-backdrop" id="diff-modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="diff-modal-title">
+    <div class="modal-head">
+      <span id="diff-modal-title">双栏 Patch Diff 预览</span>
+      <button type="button" class="btn-ghost" id="diff-close-btn">✕</button>
+    </div>
+    <div class="modal-body" id="diff-modal-body"></div>
+  </div>
+</div>
+
+<script nonce="__ADE_NONCE__">
+'use strict';
+
+/* ==== Constants & Bootstrap Security ==== */
+const MERMAID_DEBOUNCE_MS = 400;
+const AI_DEBOUNCE_MS = 600;
+const AI_TIMEOUT_MS = 1500;
+const POLL_INTERVAL_MS = 3000;
+
+const HOST_MODE_KEY = '__ADE_' + 'HOST_MODE__';
+const TOKEN_KEY = '__ADE_' + 'BOOTSTRAP_TOKEN__';
+const INJECTED_BOOTSTRAP_TOKEN = '__ADE_BOOTSTRAP_TOKEN__';
+if (!window[TOKEN_KEY] && !INJECTED_BOOTSTRAP_TOKEN.startsWith('__ADE_')) {
+  window[TOKEN_KEY] = INJECTED_BOOTSTRAP_TOKEN;
+}
+
+function getBootstrapToken() {
+  const winTok = window[TOKEN_KEY];
+  if (typeof winTok === 'string' && winTok && !winTok.startsWith('__ADE_')) return winTok;
+  if (INJECTED_BOOTSTRAP_TOKEN && !INJECTED_BOOTSTRAP_TOKEN.startsWith('__ADE_')) return INJECTED_BOOTSTRAP_TOKEN;
+  return '';
+}
+
+const $ = id => document.getElementById(id);
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+const SENSITIVE_BASENAMES = [
+  /^\.env(?:\..+)?$/i,
+  /^\.(?:npmrc|pypirc|netrc|dockercfg)$/i,
+  /^id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?$/i,
+  /\.(?:pem|key|p12|pfx|jks|keystore)$/i,
+  /(?:^|[._-])(?:credentials?|secrets?)\.(?:json|ya?ml|toml|ini|conf)$/i
+];
+function isSensitivePath(relPath) {
+  const norm = String(relPath || '').replace(/\\/g, '/').trim();
+  if (!norm) return false;
+  const segs = norm.split('/');
+  const base = segs[segs.length - 1] || '';
+  if (SENSITIVE_BASENAMES.some(re => re.test(base))) return true;
+  return segs.some(s => s === '.ssh' || s === '.aws' || s === '.gnupg');
+}
+
+/* ==== Dual-Host Communication Layer (HostBridge) ==== */
+const HostBridge = (() => {
+  let vscodeApi = null;
+  let seq = 0;
+  const pending = new Map();
+
+  function isVsCode() {
+    return window[HOST_MODE_KEY] === 'vscode' && typeof window.acquireVsCodeApi === 'function';
+  }
+
+  function ensureVsCode() {
+    if (!vscodeApi && isVsCode()) {
+      vscodeApi = window.acquireVsCodeApi();
+    }
+    return vscodeApi;
+  }
+
+  window.addEventListener('message', event => {
+    const msg = event.data;
+    if (!msg || typeof msg !== 'object' || !msg.reqId) return;
+    const entry = pending.get(msg.reqId);
+    if (!entry) return;
+    pending.delete(msg.reqId);
+    clearTimeout(entry.timer);
+    if (entry.cleanupAbort) entry.cleanupAbort();
+    if (msg.ok === false) {
+      const err = new Error(msg.error || ('Host error ' + (msg.status || '')));
+      err.status = msg.status || 500;
+      entry.reject(err);
+    } else {
+      entry.resolve(msg.data !== undefined ? msg.data : msg);
+    }
+  });
+
+  function postToVsCode(payload, opts = {}) {
+    const api = ensureVsCode();
+    const signal = opts.signal;
+    const timeoutMs = opts.timeoutMs || 15000;
+    if (signal && signal.aborted) {
+      return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    }
+    const reqId = 'ade_' + (++seq) + '_' + Date.now();
+    return new Promise((resolve, reject) => {
+      let cleanupAbort = null;
+      const timer = setTimeout(() => {
+        pending.delete(reqId);
+        if (cleanupAbort) cleanupAbort();
+        reject(new Error('Request timeout'));
+      }, timeoutMs);
+
+      if (signal) {
+        const onAbort = () => {
+          clearTimeout(timer);
+          pending.delete(reqId);
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        cleanupAbort = () => signal.removeEventListener('abort', onAbort);
+      }
+
+      pending.set(reqId, { resolve, reject, timer, cleanupAbort });
+      api.postMessage(Object.assign({}, payload, { reqId }));
+    });
+  }
+
+  async function api(method, apiPath, body, opts = {}) {
+    const upper = String(method || 'GET').toUpperCase();
+    if (isVsCode()) {
+      return postToVsCode({ type: 'ade:api', method: upper, path: apiPath, body }, opts);
+    }
+    const headers = { 'Accept': 'application/json' };
+    const isWrite = upper === 'POST' || upper === 'PUT' || upper === 'DELETE' || upper === 'PATCH';
+    if (isWrite) {
+      headers['Content-Type'] = 'application/json';
+      headers['X-Ext-Models-Action'] = 'ade';
+      const token = getBootstrapToken();
+      if (token) headers['X-Ext-Models-Token'] = token;
+    }
+    let timeoutId = null;
+    let ctrl = null;
+    let signal = opts.signal;
+    if (opts.timeoutMs && !signal) {
+      ctrl = new AbortController();
+      signal = ctrl.signal;
+      timeoutId = setTimeout(() => ctrl.abort(), opts.timeoutMs);
+    }
+    try {
+      const res = await fetch(apiPath, {
+        method: upper,
+        headers,
+        body: isWrite && body !== undefined ? JSON.stringify(body) : undefined,
+        signal,
+        cache: 'no-store'
+      });
+      const text = await res.text();
+      let data = null;
+      if (text) {
+        try { data = JSON.parse(text); } catch { data = { raw: text }; }
+      }
+      if (!res.ok) {
+        const err = new Error((data && (data.error || data.message)) || ('HTTP ' + res.status));
+        err.status = res.status;
+        throw err;
+      }
+      return data;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  }
+
+  async function openFile(filePath, line, column) {
+    if (!filePath) return;
+    if (isVsCode()) {
+      return postToVsCode({
+        type: 'ade:openFile',
+        path: filePath,
+        line: line ? Number(line) : undefined,
+        column: column ? Number(column) : undefined
+      });
+    }
+    const loc = filePath + (line ? ':' + line : '') + (column ? ':' + column : '');
+    window.dispatchEvent(new CustomEvent('ade:openFile', { detail: { path: filePath, line, column } }));
+    showToast('已定位源码引用: ' + loc);
+  }
+
+  async function openPatchDiff({ taskId, relPath, patchSha, patchText, wholePatch }) {
+    if (isVsCode()) {
+      return postToVsCode({
+        type: 'ade:openPatchDiff',
+        taskId: taskId || 'task',
+        relPath: relPath || '*',
+        patchSha: patchSha || 'uncommitted',
+        patchText
+      });
+    }
+    return openLocalDiffModal(taskId, relPath, patchSha, patchText, Boolean(wholePatch));
+  }
+
+  async function applyPatch({ taskId, patchSha }) {
+    if (isVsCode()) {
+      return postToVsCode({ type: 'ade:applyPatch', taskId, patchSha });
+    }
+    return api('POST', '/api/ade/patch/apply', {
+      task_id: taskId,
+      taskId,
+      patch_sha256: patchSha,
+      patchSha
+    });
+  }
+
+  async function rollbackPatch({ taskId, patchSha }) {
+    if (isVsCode()) {
+      return postToVsCode({ type: 'ade:rollbackPatch', taskId, patchSha });
+    }
+    return api('POST', '/api/ade/patch/rollback', {
+      task_id: taskId,
+      taskId,
+      patch_sha256: patchSha
+    });
+  }
+
+  async function getActiveContext() {
+    if (isVsCode()) {
+      return postToVsCode({ type: 'ade:getActiveContext' });
+    }
+    return state.activeContext || { path: null, selection: '', redacted: false, line: null };
+  }
+
+  return { isVsCode, api, openFile, openPatchDiff, applyPatch, rollbackPatch, getActiveContext };
+})();
+window.HostBridge = HostBridge;
+
+/* ==== Canonical Application State ==== */
+const state = {
+  rev: 0,
+  mode: 'quick',
+  singleHarnessMode: false,
+  harnesses: [],
+  models: [],
+  completionMode: 'local',
+  selectedModel: '',
+  enhanceStrategy: 'local',
+  participants: [],
+  messages: [],
+  budget: { remainingHops: null, maxHops: null, remainingWakeups: null, maxWakeups: null },
+  plan: {
+    id: 'default',
+    content: '',
+    serverContent: '',
+    rev: 0,
+    editingBaseRev: null,
+    planConflict: false,
+    approved: false,
+    serverApproved: false,
+    approvedRev: null,
+    dirtyLocal: false
+  },
+  editingBaseRev: null,
+  planConflict: false,
+  todos: [],
+  evidences: new Map(),
+  blindReviewJobs: new Map(),
+  selectedTaskId: null,
+  repoMap: [],
+  mapFilter: '',
+  contextFiles: new Set(),
+  activeContext: null,
+  lastKeystrokeAt: 0
+};
+
+const blindReviewTimers = new Map();
+
+function syncPlanStateAliases() {
+  state.editingBaseRev = state.plan.editingBaseRev;
+  state.planConflict = Boolean(state.plan.planConflict);
+}
+
+function clearBlindReviewTimer(taskId) {
+  const timer = blindReviewTimers.get(taskId);
+  if (timer) {
+    clearTimeout(timer);
+    blindReviewTimers.delete(taskId);
+  }
+}
+
+function normalizeBlindReviewPayload(br) {
+  if (!br || typeof br !== 'object') return null;
+  const st = String(br.state || br.status || '').trim().toLowerCase();
+  if (st === 'queued' || st === 'running' || st === 'pending') return null;
+  const hasContent = Boolean(br.review || br.summary || br.findings || br.content || br.verdict || br.error);
+  if (br.job_id && !hasContent) return null;
+  return br;
+}
+
+function showToast(msg, isErr = false) {
+  const banner = $('toast-banner');
+  banner.className = 'banner ' + (isErr ? 'banner-err' : 'banner-info');
+  $('toast-text').textContent = msg;
+  banner.hidden = false;
+}
+
+/* ==== Boundary Normalizers ==== */
+function toEntriesList(col, keyName = 'id') {
+  if (!col) return [];
+  if (Array.isArray(col)) return col;
+  if (typeof col === 'object') {
+    return Object.entries(col).map(([k, v]) =>
+      (v && typeof v === 'object') ? Object.assign({ [keyName]: k }, v) : { [keyName]: k, value: v }
+    );
+  }
+  return [];
+}
+
+function normalizeParticipant(p) {
+  const role = String(p.role || p.id || p.name || 'agent');
+  const bound = p.bound_session_id || p.session_id || '';
+  const attached = Boolean(p.attached_external || p.external);
+  const epoch = Number(p.session_epoch ?? p.epoch ?? 0);
+  return {
+    role,
+    harness: p.harness || '',
+    boundSessionId: bound ? String(bound) : '',
+    attachedExternal: attached,
+    sessionEpoch: epoch,
+    cleared: Boolean(p.cleared || p.reset || (!bound && epoch > 0))
+  };
+}
+
+function normalizeEvidence(ev, fallbackId) {
+  if (!ev || typeof ev !== 'object') return null;
+  const taskId = String(ev.task_id || ev.todo_id || ev.id || fallbackId || 'task-1');
+  const rawRisks = ev.open_risks_and_untested ?? ev.open_risks ?? ev.untested_boundaries ?? [];
+  const risks = Array.isArray(rawRisks)
+    ? rawRisks.map(String).filter(Boolean)
+    : (typeof rawRisks === 'string' && rawRisks.trim() ? [rawRisks.trim()] : []);
+  const rawFiles = toEntriesList(ev.changed_files_stat || ev.changed_files || ev.files_changed || ev.files, 'path');
+  const files = rawFiles.map(f => ({
+    path: String(f.path || f.rel_path || f.file || ''),
+    additions: Number(f.additions ?? f.added ?? f.added_lines ?? f.insertions ?? f.lines_added ?? f.plus ?? 0),
+    deletions: Number(f.deletions ?? f.deleted ?? f.deleted_lines ?? f.removed ?? f.lines_deleted ?? f.minus ?? 0),
+    patch: f.patch || ''
+  })).filter(f => f.path);
+  const rawCmds = ev.executed_command || ev.commands || ev.executed_commands || ev.commands_run || ev.verify_commands || [];
+  const commands = (Array.isArray(rawCmds) ? rawCmds : [rawCmds]).map(c =>
+    typeof c === 'string' ? { cmd: c, exitCode: ev.exit_code ?? 0 } : {
+      cmd: String(c.command || c.cmd || ''),
+      exitCode: c.exit_code ?? ev.exit_code ?? 0
+    }
+  ).filter(c => c.cmd);
+  const rawTail = ev.tail_log ?? ev.tail_logs ?? ev.log_tail ?? ev.output_tail ?? ev.stdout_tail ?? '';
+  const tailLog = Array.isArray(rawTail) ? rawTail.join('\n') : String(rawTail);
+  return {
+    taskId,
+    openRisks: risks,
+    changedFiles: files,
+    commands,
+    exitCode: Number(ev.exit_code ?? ev.status_code ?? (commands[0] ? commands[0].exitCode : 0)),
+    tailLog,
+    patchSha: String(ev.patch_sha256 ?? ev.patch_sha ?? ev.diff_sha256 ?? ''),
+    patchText: String(ev.patch_text ?? ev.diff ?? ''),
+    blindReview: normalizeBlindReviewPayload(ev.blind_review)
+  };
+}
+
+function applyIncomingPayload(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  if (raw.unchanged === true || raw.up_to_date === true) return false;
+
+  if (typeof raw.rev === 'number' || typeof raw.revision === 'number') {
+    state.rev = Number(raw.rev ?? raw.revision);
+  }
+  const prefs = raw.preferences || {};
+  const nextMode = raw.mode || raw.workflow_mode || prefs.active_tier || prefs.mode || prefs.workflow_mode;
+  if (nextMode === 'quick' || nextMode === 'plan') state.mode = nextMode;
+
+  const nextComp = prefs.completion_mode || raw.completion_mode;
+  if (nextComp === 'local' || nextComp === 'ai_assist') state.completionMode = nextComp;
+  if (prefs.ai_completion_model || raw.ai_completion_model) {
+    state.selectedModel = String(prefs.ai_completion_model || raw.ai_completion_model);
+  }
+
+  const harnesses = raw.harnesses || raw.available_harnesses;
+  if (harnesses) state.harnesses = toEntriesList(harnesses, 'id');
+  if (typeof raw.single_harness_mode === 'boolean') {
+    state.singleHarnessMode = raw.single_harness_mode;
+  } else if (harnesses) {
+    state.singleHarnessMode = state.harnesses.length === 1;
+  }
+
+  const models = raw.completion_models || raw.models || raw.available_models;
+  if (Array.isArray(models)) {
+    state.models = models.map(m => typeof m === 'string'
+      ? { id: m, label: m }
+      : { id: String(m.id || m.name || m.model || ''), label: String(m.label || m.name || m.id || '') }
+    ).filter(m => m.id);
+  }
+
+  const room = raw.room || raw;
+  const roster = room.participants || room.roster;
+  if (roster) state.participants = toEntriesList(roster, 'role').map(normalizeParticipant);
+
+  const msgs = room.messages;
+  if (Array.isArray(msgs)) {
+    state.messages = msgs.map((m, idx) => ({
+      id: String(m.id || ('msg_' + idx)),
+      rootId: String(m.root_id || m.root_message_id || m.id || ('msg_' + idx)),
+      role: String(m.role || m.sender || m.author || 'assistant'),
+      content: String(m.content ?? m.text ?? m.body ?? ''),
+      timestamp: m.created_at || m.timestamp || '',
+      streaming: Boolean(m.streaming),
+      suggestedMentions: Array.isArray(m.suggested_mentions)
+        ? m.suggested_mentions.map(x => typeof x === 'string' ? x : String(x.role || '')).filter(Boolean)
+        : []
+    }));
+  }
+
+  const b = room.causation_budget || raw.causation_budget;
+  if (b && typeof b === 'object') {
+    state.budget = {
+      remainingHops: b.remaining_hops ?? (b.max_hops != null && b.hops_used != null ? b.max_hops - b.hops_used : null),
+      maxHops: b.max_hops ?? null,
+      remainingWakeups: b.remaining_wakeups ?? (b.max_wakeups != null && b.wakeups_used != null ? b.max_wakeups - b.wakeups_used : null),
+      maxWakeups: b.max_wakeups ?? b.total_wakeups ?? null
+    };
+  }
+
+  if (raw.plan && typeof raw.plan === 'object') {
+    const p = raw.plan;
+    const srvContent = String(p.content ?? p.markdown ?? p.summary ?? state.plan.serverContent ?? '');
+    const srvRev = Number(p.rev ?? p.revision ?? state.plan.rev);
+    const approvedRev = p.approved_rev != null ? Number(p.approved_rev) : null;
+    const srvApproved = Boolean(p.approved) && !p.invalidated && (approvedRev === null || approvedRev === srvRev);
+    if (state.plan.dirtyLocal) {
+      const baseRev = state.plan.editingBaseRev !== null && state.plan.editingBaseRev !== undefined
+        ? state.plan.editingBaseRev
+        : state.plan.rev;
+      const hasConflict = Boolean(state.plan.planConflict) || (srvRev !== baseRev);
+      state.plan = {
+        id: String(p.id || state.plan.id || 'default'),
+        content: state.plan.content,
+        serverContent: srvContent,
+        rev: srvRev,
+        editingBaseRev: baseRev,
+        planConflict: hasConflict,
+        approved: false,
+        serverApproved: srvApproved,
+        approvedRev,
+        dirtyLocal: true
+      };
+    } else {
+      state.plan = {
+        id: String(p.id || 'default'),
+        content: srvContent,
+        serverContent: srvContent,
+        rev: srvRev,
+        editingBaseRev: null,
+        planConflict: false,
+        approved: srvApproved,
+        serverApproved: srvApproved,
+        approvedRev,
+        dirtyLocal: false
+      };
+    }
+    syncPlanStateAliases();
+  } else if (raw.plan === null && (raw.workflow !== undefined || Object.prototype.hasOwnProperty.call(raw, 'plan'))) {
+    if (state.plan.dirtyLocal) {
+      const baseRev = state.plan.editingBaseRev !== null && state.plan.editingBaseRev !== undefined
+        ? state.plan.editingBaseRev
+        : state.plan.rev;
+      state.plan = {
+        id: state.plan.id || 'default',
+        content: state.plan.content,
+        serverContent: '',
+        rev: 0,
+        editingBaseRev: baseRev,
+        planConflict: Boolean(state.plan.planConflict) || (baseRev !== 0),
+        approved: false,
+        serverApproved: false,
+        approvedRev: null,
+        dirtyLocal: true
+      };
+    } else {
+      state.plan = {
+        id: 'default',
+        content: '',
+        serverContent: '',
+        rev: 0,
+        editingBaseRev: null,
+        planConflict: false,
+        approved: false,
+        serverApproved: false,
+        approvedRev: null,
+        dirtyLocal: false
+      };
+    }
+    syncPlanStateAliases();
+  }
+
+  const rawTodosObj = raw.todos ?? raw.plan_todos ?? (raw.plan && raw.plan.todos);
+  const rawQuickObj = raw.quick_tasks ?? raw.tasks ?? (raw.workflow && raw.workflow.quick_tasks);
+  const hasFullTaskSnapshot = raw.workflow !== undefined ||
+    raw.todos !== undefined ||
+    raw.plan_todos !== undefined ||
+    raw.quick_tasks !== undefined ||
+    raw.tasks !== undefined ||
+    Boolean(raw.plan && Array.isArray(raw.plan.todos));
+
+  const evCol = raw.evidence_cards || raw.evidences;
+
+  if (hasFullTaskSnapshot) {
+    const prevEvidences = state.evidences;
+    const nextEvidences = new Map();
+    const validTaskIds = new Set();
+    const combined = [];
+
+    for (const q of toEntriesList(rawQuickObj, 'id')) {
+      const id = String(q.id || q.task_id || ('quick_' + combined.length));
+      validTaskIds.add(id);
+      combined.push({
+        id,
+        lane: 'Quick',
+        title: String(q.title || q.prompt || id),
+        status: normalizeTodoStatus(q.status),
+        deps: []
+      });
+      const ev = normalizeEvidence(q.evidence || q.evidence_card || q.last_evidence, id);
+      if (ev) {
+        const prev = prevEvidences.get(id);
+        if (!ev.patchText && prev && prev.patchSha && prev.patchSha === ev.patchSha && prev.patchText) {
+          ev.patchText = prev.patchText;
+        }
+        nextEvidences.set(id, ev);
+      }
+    }
+    for (const t of toEntriesList(rawTodosObj, 'id')) {
+      const id = String(t.id || t.todo_id || ('todo_' + combined.length));
+      validTaskIds.add(id);
+      combined.push({
+        id,
+        lane: 'Plan',
+        title: String(t.title || t.description || id),
+        status: normalizeTodoStatus(t.status),
+        role: t.role || t.assignee || '',
+        deps: Array.isArray(t.depends_on || t.deps) ? (t.depends_on || t.deps).map(String) : []
+      });
+      const ev = normalizeEvidence(t.evidence || t.evidence_card || t.last_evidence, id);
+      if (ev) {
+        const prev = prevEvidences.get(id);
+        if (!ev.patchText && prev && prev.patchSha && prev.patchSha === ev.patchSha && prev.patchText) {
+          ev.patchText = prev.patchText;
+        }
+        nextEvidences.set(id, ev);
+      }
+    }
+    if (evCol) {
+      for (const item of toEntriesList(evCol, 'task_id')) {
+        const ev = normalizeEvidence(item, item.task_id);
+        if (ev && validTaskIds.has(ev.taskId)) {
+          nextEvidences.set(ev.taskId, ev);
+        }
+      }
+    }
+    state.todos = combined;
+    state.evidences = nextEvidences;
+
+    for (const trackedId of Array.from(state.blindReviewJobs.keys())) {
+      if (!validTaskIds.has(trackedId)) {
+        clearBlindReviewTimer(trackedId);
+        state.blindReviewJobs.delete(trackedId);
+      }
+    }
+    if (state.selectedTaskId && !validTaskIds.has(state.selectedTaskId)) {
+      state.selectedTaskId = null;
+    }
+  } else if (evCol) {
+    for (const item of toEntriesList(evCol, 'task_id')) {
+      const ev = normalizeEvidence(item, item.task_id);
+      if (ev) state.evidences.set(ev.taskId, ev);
+    }
+  } else if (raw.evidence || raw.active_evidence || raw.evidence_card) {
+    const ev = normalizeEvidence(raw.evidence || raw.active_evidence || raw.evidence_card, raw.task_id || raw.todo_id);
+    if (ev) state.evidences.set(ev.taskId, ev);
+  }
+
+  if (!state.selectedTaskId) {
+    const firstWithEv = state.todos.find(t => state.evidences.has(t.id));
+    state.selectedTaskId = (firstWithEv && firstWithEv.id) ||
+      (state.todos[0] ? state.todos[0].id : (state.evidences.keys().next().value || null));
+  }
+
+  if (raw.state && typeof raw.state === 'object') {
+    applyIncomingPayload(raw.state);
+  }
+  return true;
+}
+
+const VALID_STATUSES = ['Pending', 'Ready', 'Claimed', 'Verifying', 'Done', 'Failed', 'Blocked', 'Interrupted'];
+function normalizeTodoStatus(raw) {
+  const s = String(raw || 'Pending').trim().toLowerCase();
+  for (const canonical of VALID_STATUSES) {
+    if (canonical.toLowerCase() === s) return canonical;
+  }
+  if (s === 'running' || s === 'in_progress') return 'Claimed';
+  if (s === 'completed' || s === 'ok') return 'Done';
+  return 'Pending';
+}
+
+function isPlanWriteLocked() {
+  if (state.mode !== 'plan') return false;
+  return !state.plan.approved || Boolean(state.plan.dirtyLocal) || Boolean(state.plan.planConflict);
+}
+
+/* ==== Mermaid 400ms Debounced Per-Block Fault-Tolerant Renderer ==== */
+const mermaidScheduleMap = new Map();
+let mermaidSeq = 0;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function svgEl(tag, attrs = {}, text) {
+  const n = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+  if (text !== undefined) n.textContent = String(text);
+  return n;
+}
+
+function checkBalancedDelimiters(line) {
+  const stack = [];
+  const pairs = { '[': ']', '(': ')', '{': '}' };
+  const closers = new Set([']', ')', '}']);
+  let inQuote = false;
+  let pipeCount = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"' && line[i - 1] !== '\\') {
+      inQuote = !inQuote;
+      continue;
+    }
+    if (inQuote) continue;
+    if (ch === '|' && stack.length === 0) {
+      pipeCount++;
+      continue;
+    }
+    if (pairs[ch]) {
+      stack.push(pairs[ch]);
+    } else if (closers.has(ch)) {
+      if (stack.length === 0 || stack.pop() !== ch) {
+        throw new Error('括号不匹配或未闭合: ' + line.trim());
+      }
+    }
+  }
+  if (inQuote) throw new Error('未闭合的引号: ' + line.trim());
+  if (stack.length > 0) throw new Error('未闭合的括号: ' + line.trim());
+  if (pipeCount % 2 !== 0) throw new Error('未闭合的边标签竖线 |: ' + line.trim());
+}
+
+function parseNodeToken(rawToken, nodesMap) {
+  const token = rawToken.trim();
+  if (!token) throw new Error('缺少节点标识符');
+  let openIdx = -1;
+  for (let i = 0; i < token.length; i++) {
+    const ch = token[i];
+    if (ch === '[' || ch === '(' || ch === '{') { openIdx = i; break; }
+  }
+  const idPart = (openIdx >= 0 ? token.slice(0, openIdx) : token).trim();
+  if (!/^[A-Za-z0-9_.\u4e00-\u9fa5-]+$/.test(idPart)) {
+    throw new Error('非法节点语法: ' + token);
+  }
+  if (openIdx < 0) {
+    if (!nodesMap.has(idPart)) nodesMap.set(idPart, { id: idPart, label: idPart, shape: 'rect' });
+    return idPart;
+  }
+  const rest = token.slice(openIdx).trim();
+  const pairs = { '[': ']', '(': ')', '{': '}' };
+  let depth = 0, inQuote = false, closeIdx = -1;
+  for (let i = 0; i < rest.length; i++) {
+    const ch = rest[i];
+    if (ch === '"' && rest[i - 1] !== '\\') { inQuote = !inQuote; continue; }
+    if (inQuote) continue;
+    if (pairs[ch]) depth++;
+    else if (ch === ']' || ch === ')' || ch === '}') {
+      depth--;
+      if (depth === 0) { closeIdx = i; break; }
+    }
+  }
+  if (closeIdx !== rest.length - 1) throw new Error('非法节点尾部语法: ' + token);
+  let shape = 'rect';
+  if (rest.startsWith('{')) shape = 'diamond';
+  else if (rest.startsWith('(')) shape = 'round';
+  let inner = rest.slice(1, -1).trim();
+  if ((inner.startsWith('(') && inner.endsWith(')')) ||
+      (inner.startsWith('[') && inner.endsWith(']')) ||
+      (inner.startsWith('{') && inner.endsWith('}'))) {
+    if (inner.startsWith('(')) shape = 'round';
+    inner = inner.slice(1, -1).trim();
+  }
+  const label = inner.replace(/^"(.*)"$/, '$1').trim() || idPart;
+  nodesMap.set(idPart, { id: idPart, label, shape });
+  return idPart;
+}
+
+function splitFlowchartChain(stmt) {
+  const nodesSegs = [];
+  const edgeLabels = [];
+  let depth = 0, inQuote = false, segStart = 0, i = 0;
+
+  while (i < stmt.length) {
+    const ch = stmt[i];
+    if (ch === '"' && stmt[i - 1] !== '\\') { inQuote = !inQuote; i++; continue; }
+    if (!inQuote) {
+      if (ch === '[' || ch === '(' || ch === '{') { depth++; i++; continue; }
+      if (ch === ']' || ch === ')' || ch === '}') { depth = Math.max(0, depth - 1); i++; continue; }
+      if (depth === 0) {
+        const tail = stmt.slice(i);
+        const stdMatch = tail.match(/^(<-->|-\.->|-->|==>|---)(?:\|([^|]*)\|)?/);
+        if (stdMatch) {
+          nodesSegs.push(stmt.slice(segStart, i).trim());
+          edgeLabels.push((stdMatch[2] || '').trim().replace(/^"(.*)"$/, '$1'));
+          i += stdMatch[0].length;
+          segStart = i;
+          continue;
+        }
+        const inlineMatch = tail.match(/^(?:--\s+(.+?)\s+-->|-\.\s+(.+?)\s+\.->|==\s+(.+?)\s+==>)/);
+        if (inlineMatch) {
+          nodesSegs.push(stmt.slice(segStart, i).trim());
+          edgeLabels.push((inlineMatch[1] || inlineMatch[2] || inlineMatch[3] || '').trim().replace(/^"(.*)"$/, '$1'));
+          i += inlineMatch[0].length;
+          segStart = i;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+  nodesSegs.push(stmt.slice(segStart).trim());
+  return { nodesSegs, edgeLabels };
+}
+
+function parseNodeGroup(seg, nodesMap) {
+  if (!seg) throw new Error('不完整的连线语法（缺少端点节点）');
+  const parts = [];
+  let depth = 0, inQuote = false, last = 0;
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i];
+    if (ch === '"' && seg[i - 1] !== '\\') inQuote = !inQuote;
+    else if (!inQuote) {
+      if (ch === '[' || ch === '(' || ch === '{') depth++;
+      else if (ch === ']' || ch === ')' || ch === '}') depth--;
+      else if (ch === '&' && depth === 0) {
+        parts.push(seg.slice(last, i).trim());
+        last = i + 1;
+      }
+    }
+  }
+  parts.push(seg.slice(last).trim());
+  return parts.map(p => parseNodeToken(p, nodesMap));
+}
+
+function renderFlowchartSvg(lines, dir) {
+  const nodes = new Map();
+  const edges = [];
+  let subgraphDepth = 0;
+
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    checkBalancedDelimiters(line);
+    if (/^subgraph\b/i.test(line)) {
+      subgraphDepth++;
+      continue;
+    }
+    if (/^end\s*$/i.test(line)) {
+      subgraphDepth--;
+      if (subgraphDepth < 0) throw new Error('多余的 end 关键字');
+      continue;
+    }
+    if (/^(?:style|classDef|class|click|linkStyle|direction)\b/i.test(line)) continue;
+
+    const stmts = line.split(';').map(s => s.trim()).filter(Boolean);
+    for (const stmt of stmts) {
+      const { nodesSegs, edgeLabels } = splitFlowchartChain(stmt);
+      if (edgeLabels.length === 0) {
+        parseNodeGroup(nodesSegs[0], nodes);
+      } else {
+        const groups = nodesSegs.map(seg => parseNodeGroup(seg, nodes));
+        for (let k = 0; k < edgeLabels.length; k++) {
+          for (const src of groups[k]) {
+            for (const dst of groups[k + 1]) {
+              edges.push({ from: src, to: dst, label: edgeLabels[k] });
+            }
+          }
+        }
+      }
+    }
+  }
+  if (subgraphDepth !== 0) throw new Error('未闭合的 subgraph 块');
+  if (nodes.size === 0) throw new Error('流程图未包含任何有效节点');
+
+  const horizontal = dir === 'LR' || dir === 'RL';
+  const indeg = new Map();
+  for (const id of nodes.keys()) indeg.set(id, 0);
+  for (const e of edges) indeg.set(e.to, (indeg.get(e.to) || 0) + 1);
+
+  const rank = new Map();
+  const queue = [];
+  for (const [id, d] of indeg.entries()) {
+    if (d === 0) { rank.set(id, 0); queue.push(id); }
+  }
+  if (queue.length === 0) {
+    const first = nodes.keys().next().value;
+    rank.set(first, 0);
+    queue.push(first);
+  }
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    const r = rank.get(cur) || 0;
+    for (const e of edges) {
+      if (e.from === cur && !rank.has(e.to)) {
+        rank.set(e.to, r + 1);
+        queue.push(e.to);
+      }
+    }
+  }
+  for (const id of nodes.keys()) {
+    if (!rank.has(id)) rank.set(id, 0);
+  }
+
+  const layers = new Map();
+  for (const [id, r] of rank.entries()) {
+    if (!layers.has(r)) layers.set(r, []);
+    layers.get(r).push(id);
+  }
+
+  const nodeW = 128, nodeH = 38, gapMain = 64, gapCross = 26, pad = 20;
+  const maxLayerCount = Math.max(...Array.from(layers.values(), arr => arr.length));
+  const totalLayers = Math.max(1, layers.size);
+  const pos = new Map();
+
+  for (const [r, ids] of layers.entries()) {
+    ids.forEach((id, idx) => {
+      const mainCoord = pad + r * ((horizontal ? nodeW : nodeH) + gapMain);
+      const crossCoord = pad + idx * ((horizontal ? nodeH : nodeW) + gapCross);
+      pos.set(id, horizontal ? { x: mainCoord, y: crossCoord } : { x: crossCoord, y: mainCoord });
+    });
+  }
+
+  const width = horizontal
+    ? pad * 2 + totalLayers * nodeW + (totalLayers - 1) * gapMain
+    : pad * 2 + maxLayerCount * nodeW + (maxLayerCount - 1) * gapCross;
+  const height = horizontal
+    ? pad * 2 + maxLayerCount * nodeH + (maxLayerCount - 1) * gapCross
+    : pad * 2 + totalLayers * nodeH + (totalLayers - 1) * gapMain;
+
+  const markerId = 'ade-arr-' + (++mermaidSeq);
+  const svg = svgEl('svg', { class: 'mermaid-svg', viewBox: `0 0 ${width} ${height}`, width, height, role: 'img' });
+  const defs = svgEl('defs');
+  const marker = svgEl('marker', { id: markerId, markerWidth: 8, markerHeight: 8, refX: 7, refY: 4, orient: 'auto' });
+  marker.append(svgEl('path', { d: 'M0,1 L7,4 L0,7 z', fill: 'currentColor' }));
+  defs.append(marker);
+  svg.append(defs);
+
+  for (const e of edges) {
+    const a = pos.get(e.from), b = pos.get(e.to);
+    if (!a || !b) continue;
+    const x1 = horizontal ? a.x + nodeW : a.x + nodeW / 2;
+    const y1 = horizontal ? a.y + nodeH / 2 : a.y + nodeH;
+    const x2 = horizontal ? b.x : b.x + nodeW / 2;
+    const y2 = horizontal ? b.y + nodeH / 2 : b.y;
+    svg.append(svgEl('line', {
+      x1, y1, x2, y2,
+      stroke: 'currentColor',
+      'stroke-width': 1.4,
+      'marker-end': `url(#${markerId})`
+    }));
+    if (e.label) {
+      svg.append(svgEl('text', {
+        x: (x1 + x2) / 2,
+        y: (y1 + y2) / 2 - 4,
+        'text-anchor': 'middle',
+        'font-size': 10.5,
+        fill: 'currentColor'
+      }, e.label));
+    }
+  }
+
+  for (const [id, info] of nodes.entries()) {
+    const p = pos.get(id);
+    const g = svgEl('g');
+    if (info.shape === 'diamond') {
+      const cx = p.x + nodeW / 2, cy = p.y + nodeH / 2;
+      const pts = `${cx},${p.y - 3} ${p.x + nodeW + 4},${cy} ${cx},${p.y + nodeH + 3} ${p.x - 4},${cy}`;
+      g.append(svgEl('polygon', { points: pts, fill: 'var(--bg-elev)', stroke: 'var(--accent)', 'stroke-width': 1.4 }));
+    } else {
+      g.append(svgEl('rect', {
+        x: p.x, y: p.y, width: nodeW, height: nodeH,
+        rx: info.shape === 'round' ? 18 : 6,
+        fill: 'var(--bg-elev)', stroke: 'var(--accent)', 'stroke-width': 1.4
+      }));
+    }
+    const labelText = info.label.length > 16 ? info.label.slice(0, 15) + '…' : info.label;
+    g.append(svgEl('text', {
+      x: p.x + nodeW / 2, y: p.y + nodeH / 2 + 4,
+      'text-anchor': 'middle', 'font-size': 11.5, fill: 'currentColor'
+    }, labelText));
+    svg.append(g);
+  }
+  return svg;
+}
+
+function renderSequenceSvg(lines) {
+  const actors = new Map();
+  const messages = [];
+  let blockDepth = 0;
+
+  function ensureActor(id, label) {
+    if (!actors.has(id)) actors.set(id, label || id);
+    else if (label) actors.set(id, label);
+  }
+
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    checkBalancedDelimiters(line);
+    if (/^autonumber\s*$/i.test(line)) continue;
+    if (/^(?:loop|alt|opt|par|critical|rect)\b/i.test(line)) { blockDepth++; continue; }
+    if (/^(?:else|and|option)\b/i.test(line)) {
+      if (blockDepth <= 0) throw new Error('非法的分支语句: ' + line);
+      continue;
+    }
+    if (/^end\s*$/i.test(line)) {
+      blockDepth--;
+      if (blockDepth < 0) throw new Error('多余的 end 语句');
+      continue;
+    }
+    if (/^Note\s+(?:left of|right of|over)\s+[^:]+:\s*.+$/i.test(line)) continue;
+
+    const pm = line.match(/^(?:participant|actor)\s+([A-Za-z0-9_.\u4e00-\u9fa5-]+)(?:\s+as\s+(.+))?$/i);
+    if (pm) {
+      ensureActor(pm[1], (pm[2] || pm[1]).trim().replace(/^"(.*)"$/, '$1'));
+      continue;
+    }
+    const mm = line.match(/^([A-Za-z0-9_.\u4e00-\u9fa5-]+)\s*(->>|-->>|->|-->|-x|--x)\+?-?\s*([A-Za-z0-9_.\u4e00-\u9fa5-]+)\s*:\s*(.+)$/);
+    if (mm) {
+      ensureActor(mm[1]);
+      ensureActor(mm[3]);
+      messages.push({ from: mm[1], arrow: mm[2], to: mm[3], text: mm[4].trim() });
+      continue;
+    }
+    throw new Error('非法的时序图语句: ' + line);
+  }
+  if (blockDepth !== 0) throw new Error('未闭合的时序图控制块');
+  if (actors.size === 0) throw new Error('时序图未定义任何参与者或消息');
+
+  const actorIds = Array.from(actors.keys());
+  const colW = 140, pad = 24, boxW = 104, boxH = 30, rowH = 38;
+  const width = Math.max(240, pad * 2 + (actorIds.length - 1) * colW + boxW);
+  const height = pad * 2 + boxH + Math.max(1, messages.length) * rowH + 20;
+  const markerId = 'ade-seq-' + (++mermaidSeq);
+
+  const svg = svgEl('svg', { class: 'mermaid-svg', viewBox: `0 0 ${width} ${height}`, width, height, role: 'img' });
+  const defs = svgEl('defs');
+  const marker = svgEl('marker', { id: markerId, markerWidth: 8, markerHeight: 8, refX: 7, refY: 4, orient: 'auto' });
+  marker.append(svgEl('path', { d: 'M0,1 L7,4 L0,7 z', fill: 'currentColor' }));
+  defs.append(marker);
+  svg.append(defs);
+
+  const cxMap = new Map();
+  actorIds.forEach((id, idx) => {
+    const x = pad + idx * colW;
+    const cx = x + boxW / 2;
+    cxMap.set(id, cx);
+    svg.append(svgEl('line', {
+      x1: cx, y1: pad + boxH, x2: cx, y2: height - pad,
+      stroke: 'var(--line-strong)', 'stroke-dasharray': '4 3'
+    }));
+    svg.append(svgEl('rect', {
+      x, y: pad, width: boxW, height: boxH, rx: 5,
+      fill: 'var(--bg-elev)', stroke: 'var(--accent)', 'stroke-width': 1.4
+    }));
+    const lbl = actors.get(id);
+    svg.append(svgEl('text', {
+      x: cx, y: pad + 19, 'text-anchor': 'middle', 'font-size': 11.5, fill: 'currentColor'
+    }, lbl.length > 13 ? lbl.slice(0, 12) + '…' : lbl));
+  });
+
+  messages.forEach((m, idx) => {
+    const y = pad + boxH + 28 + idx * rowH;
+    const x1 = cxMap.get(m.from), x2 = cxMap.get(m.to);
+    const dashed = m.arrow.startsWith('--');
+    if (x1 === x2) {
+      svg.append(svgEl('path', {
+        d: `M${x1},${y - 6} L${x1 + 28},${y - 6} L${x1 + 28},${y + 8} L${x1},${y + 8}`,
+        fill: 'none', stroke: 'currentColor', 'stroke-width': 1.3, 'marker-end': `url(#${markerId})`
+      }));
+    } else {
+      svg.append(svgEl('line', {
+        x1, y1: y, x2, y2: y,
+        stroke: 'currentColor', 'stroke-width': 1.4,
+        'stroke-dasharray': dashed ? '4 3' : '',
+        'marker-end': `url(#${markerId})`
+      }));
+    }
+    svg.append(svgEl('text', {
+      x: (x1 + x2) / 2, y: y - 6, 'text-anchor': 'middle', 'font-size': 11, fill: 'currentColor'
+    }, m.text.length > 28 ? m.text.slice(0, 27) + '…' : m.text));
+  });
+  return svg;
+}
+
+function renderMermaidBlock(code, unclosedFence) {
+  if (unclosedFence) throw new Error('未闭合的 Mermaid 代码块围栏');
+  const raw = String(code || '');
+  const lines = raw.replace(/\r\n?/g, '\n').split('\n')
+    .map(l => l.trim())
+    .filter(l => l && !l.startsWith('%%'));
+  if (lines.length === 0) throw new Error('空 Mermaid 图表');
+
+  if (window.mermaid && typeof window.mermaid.render === 'function') {
+    const uid = 'ade_ext_mmd_' + (++mermaidSeq);
+    if (typeof window.mermaid.parse === 'function') {
+      const parsed = window.mermaid.parse(raw);
+      if (parsed && typeof parsed.then === 'function') {
+        return parsed.then(() => window.mermaid.render(uid, raw)).then(out => parseSvgMarkup(out.svg || out));
+      }
+    }
+    const res = window.mermaid.render(uid, raw);
+    if (res && typeof res.then === 'function') {
+      return res.then(out => parseSvgMarkup(out.svg || out));
+    }
+    return parseSvgMarkup(res.svg || res);
+  }
+
+  const head = lines[0];
+  const flowMatch = head.match(/^(?:flowchart|graph)(?:\s+(TD|TB|BT|RL|LR))?$/i);
+  if (flowMatch) {
+    return renderFlowchartSvg(lines, (flowMatch[1] || 'TD').toUpperCase());
+  }
+  if (/^sequenceDiagram$/i.test(head)) {
+    return renderSequenceSvg(lines);
+  }
+  if (/^stateDiagram(?:-v2)?$/i.test(head)) {
+    const converted = ['flowchart TD'].concat(
+      lines.slice(1).map(l => l.replace(/\[\*\]/g, 'StartEnd([*])').replace(/:\s*(.+)$/, '|$1|'))
+    );
+    return renderFlowchartSvg(converted, 'TD');
+  }
+  throw new Error('不支持或非法的 Mermaid 图表头: ' + head);
+}
+
+function parseSvgMarkup(svgString) {
+  const doc = new DOMParser().parseFromString(String(svgString), 'image/svg+xml');
+  const parserErr = doc.querySelector('parsererror');
+  const svg = doc.querySelector('svg');
+  if (parserErr || !svg) throw new Error('SVG 解析失败');
+  svg.classList.add('mermaid-svg');
+  return document.importNode(svg, true);
+}
+
+function renderRawFallback(code, err, container) {
+  const wrap = el('div', 'mermaid-fallback');
+  wrap.dataset.testid = 'mermaid-fallback';
+  const head = el('div', 'mermaid-fallback-head');
+  head.append(
+    el('span', 'badge badge-warn', 'Mermaid 语法回退'),
+    el('span', 'mermaid-fallback-err', (err && err.message) ? err.message : '语法解析异常')
+  );
+  const pre = el('pre', 'mermaid-fallback-code');
+  pre.append(el('code', '', code));
+  wrap.append(head, pre);
+  container.replaceChildren(wrap);
+}
+
+function scheduleMermaidBlock(blockKey, code, unclosedFence, container) {
+  let rec = mermaidScheduleMap.get(blockKey);
+  if (rec && rec.code === code && rec.unclosed === unclosedFence) {
+    if (rec.settled && rec.node) {
+      container.replaceChildren(rec.node.cloneNode(true));
+      return;
+    }
+    if (!rec.settled && rec.timer) {
+      rec.container = container;
+      container.replaceChildren(el('div', 'mermaid-pending', 'Mermaid 图表渲染中 (400ms 防抖)…'));
+      return;
+    }
+  }
+  if (rec && rec.timer) clearTimeout(rec.timer);
+  container.replaceChildren(el('div', 'mermaid-pending', 'Mermaid 图表渲染中 (400ms 防抖)…'));
+
+  const nextRec = { code, unclosed: unclosedFence, settled: false, node: null, timer: null, container };
+  nextRec.timer = setTimeout(() => {
+    const targetBox = nextRec.container;
+    try {
+      const out = renderMermaidBlock(code, unclosedFence);
+      if (out && typeof out.then === 'function') {
+        out.then(svgNode => {
+          nextRec.settled = true;
+          nextRec.node = svgNode.cloneNode(true);
+          if (targetBox.isConnected) targetBox.replaceChildren(svgNode);
+        }).catch(err => {
+          renderRawFallback(code, err, targetBox);
+          nextRec.settled = true;
+          nextRec.node = targetBox.firstElementChild ? targetBox.firstElementChild.cloneNode(true) : null;
+        });
+      } else {
+        nextRec.settled = true;
+        nextRec.node = out.cloneNode(true);
+        targetBox.replaceChildren(out);
+      }
+    } catch (err) {
+      renderRawFallback(code, err, targetBox);
+      nextRec.settled = true;
+      nextRec.node = targetBox.firstElementChild ? targetBox.firstElementChild.cloneNode(true) : null;
+    }
+  }, MERMAID_DEBOUNCE_MS);
+  mermaidScheduleMap.set(blockKey, nextRec);
+}
+
+/* ==== Message Parser (Markdown + File Jumps + Mermaid Extraction) ==== */
+const FILE_LINK_RE = /((?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10}):(\d+)(?::(\d+))?/g;
+
+function renderTextWithFileLinks(text) {
+  const frag = document.createDocumentFragment();
+  let last = 0;
+  let m;
+  FILE_LINK_RE.lastIndex = 0;
+  while ((m = FILE_LINK_RE.exec(text)) !== null) {
+    const prevChar = m.index > 0 ? text[m.index - 1] : '';
+    if (prevChar === '/' || prevChar === ':') continue;
+    if (m.index > last) frag.append(document.createTextNode(text.slice(last, m.index)));
+    const btn = el('button', 'file-jump-link', m[0]);
+    btn.type = 'button';
+    btn.dataset.action = 'open-file';
+    btn.dataset.path = m[1];
+    btn.dataset.line = m[2];
+    if (m[3]) btn.dataset.col = m[3];
+    frag.append(btn);
+    last = FILE_LINK_RE.lastIndex;
+  }
+  if (last < text.length) frag.append(document.createTextNode(text.slice(last)));
+  return frag;
+}
+
+function splitMessageBlocks(source) {
+  const lines = String(source ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const blocks = [];
+  let buf = [];
+  let fence = '';
+  let fenceLang = '';
+
+  function flushText() {
+    if (buf.length) {
+      blocks.push({ type: 'text', content: buf.join('\n') });
+      buf = [];
+    }
+  }
+
+  for (const line of lines) {
+    const fm = line.match(/^\s*(`{3,})(.*)$/);
+    if (!fence) {
+      if (fm) {
+        flushText();
+        fence = fm[1];
+        fenceLang = fm[2].trim().toLowerCase();
+      } else {
+        buf.push(line);
+      }
+    } else {
+      if (fm && fm[1].length >= fence.length && !fm[2].trim()) {
+        blocks.push({
+          type: fenceLang === 'mermaid' ? 'mermaid' : 'code',
+          content: buf.join('\n'),
+          unclosed: false
+        });
+        buf = [];
+        fence = '';
+        fenceLang = '';
+      } else {
+        buf.push(line);
+      }
+    }
+  }
+  if (fence) {
+    blocks.push({
+      type: fenceLang === 'mermaid' ? 'mermaid' : 'code',
+      content: buf.join('\n'),
+      unclosed: true
+    });
+  } else {
+    flushText();
+  }
+  return blocks;
+}
+
+function renderMessageElement(msg) {
+  const card = el('article', 'msg-card');
+  card.dataset.msgId = msg.id;
+
+  const head = el('div', 'msg-head');
+  const authorWrap = el('span');
+  authorWrap.append(el('span', 'msg-author', '@' + msg.role));
+  if (msg.streaming) {
+    authorWrap.append(el('span', 'badge badge-accent badge-gap-left', '流式输出中'));
+  }
+  head.append(authorWrap, el('span', 'mono', msg.timestamp || ''));
+  card.append(head);
+
+  const body = el('div', 'msg-body');
+  const blocks = splitMessageBlocks(msg.content);
+  let mmdIdx = 0;
+  for (const blk of blocks) {
+    if (blk.type === 'mermaid') {
+      const box = el('div', 'mermaid-block');
+      box.dataset.testid = 'mermaid-block';
+      const key = msg.id + ':mmd:' + (mmdIdx++);
+      scheduleMermaidBlock(key, blk.content, blk.unclosed, box);
+      body.append(box);
+    } else if (blk.type === 'code') {
+      const pre = el('pre', 'mermaid-fallback-code');
+      pre.append(el('code', '', blk.content));
+      body.append(pre);
+    } else if (blk.content.trim()) {
+      for (const para of blk.content.split(/\n{2,}/)) {
+        const p = el('p');
+        p.append(renderTextWithFileLinks(para));
+        body.append(p);
+      }
+    }
+  }
+  card.append(body);
+
+  if (msg.suggestedMentions && msg.suggestedMentions.length > 0) {
+    const bar = el('div', 'wakeup-bar');
+    bar.append(el('span', '', '建议人工确认唤醒:'));
+    for (const role of msg.suggestedMentions) {
+      const cleanRole = role.replace(/^@/, '');
+      const btn = el('button', 'btn-warn', `[唤醒 @${cleanRole}?]`);
+      btn.type = 'button';
+      btn.dataset.action = 'wakeup-role';
+      btn.dataset.role = cleanRole;
+      btn.dataset.msgId = msg.id;
+      btn.dataset.rootId = msg.rootId;
+      bar.append(btn);
+    }
+    card.append(bar);
+  }
+  return card;
+}
+
+/* ==== UI Section Renderers ==== */
+function renderTopBarAndGate() {
+  $('rev-badge').textContent = 'rev #' + state.rev;
+  $('host-mode-badge').textContent = HostBridge.isVsCode() ? 'VS Code' : 'Sidecar';
+
+  const isQuick = state.mode === 'quick';
+  $('mode-quick-btn').setAttribute('aria-pressed', String(isQuick));
+  $('mode-plan-btn').setAttribute('aria-pressed', String(!isQuick));
+
+  const hCount = state.harnesses.length;
+  $('harness-count-badge').textContent = '可用 Harness: ' + hCount;
+  const names = state.harnesses.map(h => typeof h === 'string' ? h : (h.name || h.id || '')).filter(Boolean);
+  $('harness-count-badge').title = names.length ? ('已发现: ' + names.join(', ')) : '动态探测本机可用模型执行器';
+  $('single-harness-badge').hidden = !state.singleHarnessMode;
+
+  const locked = isPlanWriteLocked();
+  const conflict = Boolean(state.plan.planConflict);
+  $('plan-gate-banner').hidden = !locked;
+  $('banner-approve-btn').disabled = conflict;
+  if (locked) {
+    if (conflict) {
+      $('plan-gate-text').textContent = `Plan 版本冲突：本地基于 rev #${state.plan.editingBaseRev} 编辑中，远端已更新至 rev #${state.plan.rev}，请先处理冲突。`;
+    } else if (state.plan.dirtyLocal) {
+      $('plan-gate-text').textContent = 'Plan 受控门禁：Plan 编辑后原审批已失效，写执行按钮已锁定，请重新批准当前修订。';
+    } else {
+      $('plan-gate-text').textContent = 'Plan 受控门禁：当前 Plan 尚未批准，写执行按钮保持禁用，请先点击「批准 Plan」。';
+    }
+  }
+  const inputVal = $('composer-input') ? $('composer-input').value : '';
+  const allowLocalCmd = Boolean(parseLocalSlashCommand(inputVal));
+  $('btn-send').disabled = locked && !allowLocalCmd;
+  $('btn-send').title = (locked && !allowLocalCmd) ? 'Plan 模式下需先批准最新 Plan 才允许派发写执行' : '发送并执行';
+}
+
+function renderRoom() {
+  const rosterEl = $('roster-list');
+  rosterEl.replaceChildren();
+  const list = state.participants.length
+    ? state.participants
+    : [{ role: 'orchestrator', boundSessionId: '', attachedExternal: false, sessionEpoch: 0, cleared: false }];
+
+  for (const p of list) {
+    const chip = el('div', 'member-chip');
+    chip.append(el('strong', '', '@' + p.role));
+    let badgeCls = 'badge';
+    let badgeTxt = '未绑定';
+    if (p.boundSessionId && p.attachedExternal) {
+      badgeCls = 'badge badge-warn';
+      badgeTxt = '外部挂载';
+    } else if (p.boundSessionId) {
+      badgeCls = 'badge badge-ok';
+      badgeTxt = 'Cache 续接';
+    } else if (p.cleared || p.sessionEpoch > 0) {
+      badgeCls = 'badge badge-accent';
+      badgeTxt = '已重置';
+    }
+    const b = el('span', badgeCls, badgeTxt);
+    if (p.boundSessionId) b.title = 'session_id: ' + p.boundSessionId;
+    chip.append(b);
+    rosterEl.append(chip);
+  }
+
+  const bh = state.budget.remainingHops != null
+    ? `${state.budget.remainingHops}/${state.budget.maxHops ?? state.budget.remainingHops}`
+    : '--/--';
+  const bw = state.budget.remainingWakeups != null
+    ? `${state.budget.remainingWakeups}/${state.budget.maxWakeups ?? state.budget.remainingWakeups}`
+    : '--/--';
+  $('budget-hops').textContent = bh;
+  $('budget-wakeups').textContent = bw;
+
+  const box = $('room-messages');
+  if (state.messages.length === 0) {
+    box.replaceChildren(el('div', 'empty-hint', '群聊就绪。支持渲染文件跳转 path/to/file.rs:42、人工唤醒确认与 400ms 防抖单块容错 Mermaid 图表。'));
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const m of state.messages) frag.append(renderMessageElement(m));
+  box.replaceChildren(frag);
+}
+
+function statusBadgeClass(status) {
+  if (status === 'Done') return 'badge badge-ok';
+  if (status === 'Failed' || status === 'Blocked' || status === 'Interrupted') return 'badge badge-err';
+  if (status === 'Claimed' || status === 'Verifying') return 'badge badge-accent';
+  if (status === 'Ready') return 'badge badge-warn';
+  return 'badge';
+}
+
+function renderTaskBoard() {
+  $('plan-rev-pill').textContent = 'rev #' + state.plan.rev;
+  if (document.activeElement !== $('plan-editor')) {
+    $('plan-editor').value = state.plan.content || '';
+  }
+  const conflict = Boolean(state.plan.planConflict);
+  const conflictBanner = $('plan-conflict-banner');
+  if (conflictBanner) {
+    conflictBanner.hidden = !conflict;
+    if (conflict) {
+      $('plan-conflict-text').textContent = `版本冲突：本地草稿基于 rev #${state.plan.editingBaseRev}，远端已更新至 rev #${state.plan.rev}。请显式选择覆盖或放弃本地草稿。`;
+    }
+  }
+  $('btn-approve-plan').disabled = conflict;
+  $('banner-approve-btn').disabled = conflict;
+
+  const expectedRev = state.plan.dirtyLocal && state.plan.editingBaseRev !== null && state.plan.editingBaseRev !== undefined
+    ? state.plan.editingBaseRev
+    : state.plan.rev;
+  $('plan-cas-hint').textContent = conflict
+    ? `冲突已锁定：待提交 expected_rev=#${expectedRev} 与远端 rev=#${state.plan.rev} 不一致`
+    : `期望版本 expected_rev=#${expectedRev} 校验保护`;
+
+  const appBadge = $('plan-approval-badge');
+  if (conflict) {
+    appBadge.className = 'badge badge-err';
+    appBadge.textContent = '版本冲突 (需处理)';
+  } else if (state.plan.dirtyLocal) {
+    appBadge.className = 'badge badge-warn';
+    appBadge.textContent = '编辑后审批已失效';
+  } else if (state.plan.approved) {
+    appBadge.className = 'badge badge-ok';
+    appBadge.textContent = '已批准';
+  } else {
+    appBadge.className = 'badge';
+    appBadge.textContent = '未批准';
+  }
+
+  $('task-summary-badge').textContent = state.todos.length + ' 任务';
+  const listEl = $('todo-dag-list');
+  listEl.replaceChildren();
+  if (state.todos.length === 0) {
+    listEl.append(el('div', 'empty-hint', '暂无 Quick 任务或 Plan Todo DAG 节点'));
+  } else {
+    for (const t of state.todos) {
+      const item = el('div', 'todo-item' + (t.id === state.selectedTaskId ? ' selected' : ''));
+      item.dataset.action = 'select-task';
+      item.dataset.taskId = t.id;
+      const top = el('div', 'todo-top');
+      top.append(el('strong', '', `[${t.lane}] ${t.title}`), el('span', statusBadgeClass(t.status), t.status));
+      const meta = el('div', 'todo-meta');
+      meta.append(el('span', 'mono', '#' + t.id));
+      if (t.role) meta.append(el('span', 'badge', '@' + t.role));
+      if (t.deps.length) meta.append(el('span', '', '依赖: ' + t.deps.join(', ')));
+      if (state.evidences.has(t.id)) meta.append(el('span', 'badge badge-accent', '含五要素证据卡'));
+      item.append(top, meta);
+      listEl.append(item);
+    }
+  }
+  renderEvidenceCard();
+}
+
+function renderMissingEvidenceState(selectedId) {
+  const box = el('section', 'evidence-card');
+  box.dataset.testid = 'evidence-empty';
+  if (selectedId) box.dataset.taskId = selectedId;
+
+  const msg = selectedId
+    ? `当前选中任务尚无验收证据 (#${selectedId})`
+    : '当前选中任务尚无验收证据';
+  box.append(el('div', 'empty-hint', msg));
+
+  const actions = el('div', 'ev-actions');
+  const btnDiff = el('button', '', '打开 IDE 原生双栏 Diff');
+  btnDiff.type = 'button';
+  btnDiff.dataset.testid = 'btn-open-diff';
+  btnDiff.disabled = true;
+
+  const btnApply = el('button', 'btn-ok', '一键合入 (Apply)');
+  btnApply.type = 'button';
+  btnApply.dataset.testid = 'btn-apply-patch';
+  btnApply.disabled = true;
+
+  const btnRollback = el('button', 'btn-danger', '回滚 (Rollback)');
+  btnRollback.type = 'button';
+  btnRollback.dataset.testid = 'btn-rollback-patch';
+  btnRollback.disabled = true;
+
+  const btnBlind = el('button', 'btn-warn', '🔍 呼叫独立 AI 盲审');
+  btnBlind.type = 'button';
+  btnBlind.dataset.testid = 'btn-blind-review';
+  btnBlind.disabled = true;
+
+  actions.append(btnDiff, btnApply, btnRollback, btnBlind);
+  box.append(actions);
+  return box;
+}
+
+function renderEvidenceCard() {
+  const mount = $('evidence-mount');
+  mount.replaceChildren();
+  const ev = state.selectedTaskId ? state.evidences.get(state.selectedTaskId) : null;
+  if (!ev) {
+    mount.append(renderMissingEvidenceState(state.selectedTaskId));
+    return;
+  }
+
+  const card = el('section', 'evidence-card');
+  card.dataset.testid = 'evidence-card';
+  card.dataset.taskId = ev.taskId;
+
+  /* Element 5 TOP-PINNED: open_risks_and_untested */
+  const riskBanner = el('div', 'open-risks-banner');
+  riskBanner.dataset.testid = 'open-risks-banner';
+  const riskHead = el('div', 'open-risks-title');
+  riskHead.append(
+    el('span', '', '⑤ 未决问题与未覆盖边界 (open_risks_and_untested)'),
+    el('span', 'badge badge-warn', ev.openRisks.length + ' 项需关注')
+  );
+  const riskList = el('ul', 'open-risks-list');
+  if (ev.openRisks.length === 0) {
+    riskList.append(el('li', '', '执行者未申报未决风险（请人工复核异常分支与边界输入）'));
+  } else {
+    for (const r of ev.openRisks) riskList.append(el('li', '', r));
+  }
+  riskBanner.append(riskHead, riskList);
+  card.append(riskBanner);
+
+  /* Element 1: Changed files +/- lines */
+  const g1 = el('div', 'ev-group');
+  g1.append(el('div', 'ev-label', `① 改动文件 (${ev.changedFiles.length}) — 点击打开单文件原生 Diff`));
+  if (ev.changedFiles.length === 0) {
+    g1.append(el('div', 'blind-note', '无文件改动记录'));
+  } else {
+    for (const f of ev.changedFiles) {
+      const btn = el('button', 'file-diff-row');
+      btn.type = 'button';
+      btn.dataset.action = 'open-file-diff';
+      btn.dataset.taskId = ev.taskId;
+      btn.dataset.relPath = f.path;
+      btn.dataset.patchSha = ev.patchSha;
+      const stats = el('span');
+      stats.append(el('span', 'diff-plus', '+' + f.additions), document.createTextNode(' / '), el('span', 'diff-minus', '-' + f.deletions));
+      btn.append(el('span', '', f.path), stats);
+      g1.append(btn);
+    }
+  }
+  card.append(g1);
+
+  /* Element 2: Executed commands (0 LLM Token) */
+  const g2 = el('div', 'ev-group');
+  const l2 = el('div', 'ev-label');
+  l2.append(el('span', '', '② 实际执行验证命令'), el('span', 'badge badge-ok', '0 LLM Token'));
+  g2.append(l2);
+  if (ev.commands.length === 0) {
+    g2.append(el('div', 'blind-note', '尚未记录验证命令'));
+  } else {
+    for (const c of ev.commands) {
+      const row = el('div', 'cmd-row');
+      row.append(el('code', '', c.cmd), el('span', 'badge badge-ok', '0 LLM Token'));
+      g2.append(row);
+    }
+  }
+  card.append(g2);
+
+  /* Element 3: Exit code & tail log collapsible */
+  const g3 = el('div', 'ev-group');
+  const l3 = el('div', 'ev-label');
+  l3.append(
+    el('span', '', '③ 退出码与尾部日志'),
+    el('span', ev.exitCode === 0 ? 'badge badge-ok mono' : 'badge badge-err mono', 'Exit ' + ev.exitCode)
+  );
+  g3.append(l3);
+  const details = el('details');
+  details.append(el('summary', 'blind-note', '展开/折叠尾部输出日志'));
+  details.append(el('pre', 'log-box', ev.tailLog || '(无日志输出)'));
+  g3.append(details);
+  g3.dataset.taskId = ev.taskId;
+  card.append(g3);
+
+  /* Element 4: Patch SHA-256 */
+  const g4 = el('div', 'ev-group');
+  const l4 = el('div', 'ev-label');
+  l4.append(el('span', '', '④ Patch SHA-256'), el('code', 'mono', ev.patchSha || 'N/A'));
+  g4.append(l4);
+  card.append(g4);
+
+  /* Action Bar */
+  const actions = el('div', 'ev-actions');
+  const firstRelPath = ev.changedFiles[0] ? ev.changedFiles[0].path : '*';
+  const hasPatchSha = Boolean(ev.patchSha);
+  const blindJob = state.blindReviewJobs.get(ev.taskId);
+  const blindPending = Boolean(blindJob && (blindJob.state === 'queued' || blindJob.state === 'running'));
+
+  const btnDiff = el('button', '', '打开 IDE 原生双栏 Diff');
+  btnDiff.type = 'button';
+  btnDiff.dataset.testid = 'btn-open-diff';
+  btnDiff.dataset.action = 'open-file-diff';
+  btnDiff.dataset.taskId = ev.taskId;
+  btnDiff.dataset.relPath = firstRelPath;
+  btnDiff.dataset.patchSha = ev.patchSha;
+  btnDiff.dataset.wholePatch = '1';
+  btnDiff.disabled = !hasPatchSha && !ev.patchText;
+
+  const btnApply = el('button', 'btn-ok', '一键合入 (Apply)');
+  btnApply.type = 'button';
+  btnApply.dataset.testid = 'btn-apply-patch';
+  btnApply.dataset.action = 'apply-patch';
+  btnApply.dataset.taskId = ev.taskId;
+  btnApply.dataset.patchSha = ev.patchSha;
+  btnApply.disabled = !hasPatchSha || isPlanWriteLocked();
+
+  const btnRollback = el('button', 'btn-danger', '回滚 (Rollback)');
+  btnRollback.type = 'button';
+  btnRollback.dataset.testid = 'btn-rollback-patch';
+  btnRollback.dataset.action = 'rollback-patch';
+  btnRollback.dataset.taskId = ev.taskId;
+  btnRollback.dataset.patchSha = ev.patchSha;
+  btnRollback.disabled = !hasPatchSha;
+
+  const btnBlind = el('button', 'btn-warn', blindPending ? '🔍 独立盲审排队/运行中…' : '🔍 呼叫独立 AI 盲审');
+  btnBlind.type = 'button';
+  btnBlind.dataset.testid = 'btn-blind-review';
+  btnBlind.dataset.action = 'blind-review';
+  btnBlind.dataset.taskId = ev.taskId;
+  btnBlind.dataset.patchSha = ev.patchSha;
+  btnBlind.disabled = !hasPatchSha || blindPending;
+
+  actions.append(btnDiff, btnApply, btnRollback, btnBlind);
+  card.append(actions);
+  card.append(el('div', 'blind-note', '盲审隔离契约：仅向独立审阅模型传递冻结需求 + Diff + 五要素证据卡，强制剥离执行者自辩上下文。'));
+
+  if (blindPending) {
+    const pendingBox = el('div', 'blind-result');
+    pendingBox.dataset.testid = 'blind-review-pending';
+    pendingBox.append(
+      el('strong', '', '独立 AI 盲审排队/运行中'),
+      el('span', 'badge-gap-left mono', `(${blindJob.state}${blindJob.jobId ? ' · ' + blindJob.jobId : ''})`)
+    );
+    card.append(pendingBox);
+  } else if (blindJob && blindJob.state === 'failed') {
+    const errBox = el('div', 'banner banner-err');
+    errBox.dataset.testid = 'blind-review-error';
+    errBox.append(el('span', '', '独立 AI 盲审失败: ' + (blindJob.error || '未知错误')));
+    card.append(errBox);
+  } else if (ev.blindReview) {
+    const brErr = ev.blindReview.error;
+    const brSt = String(ev.blindReview.state || ev.blindReview.status || '').toLowerCase();
+    if (brErr || brSt === 'failed' || brSt === 'interrupted') {
+      const errMsg = typeof brErr === 'string' ? brErr : ((brErr && (brErr.message || brErr.reason)) || '审查作业失败');
+      const errBox = el('div', 'banner banner-err');
+      errBox.dataset.testid = 'blind-review-error';
+      errBox.append(el('span', '', '独立 AI 盲审失败: ' + errMsg));
+      card.append(errBox);
+    } else {
+      const reviewText = ev.blindReview.review ?? ev.blindReview.summary ?? ev.blindReview.findings ?? ev.blindReview.content ?? '';
+      if (reviewText || ev.blindReview.verdict) {
+        const br = el('div', 'blind-result');
+        br.dataset.testid = 'blind-review-result';
+        const verdict = ev.blindReview.verdict || ev.blindReview.status || '已完成';
+        br.append(
+          el('strong', '', '独立盲审结论 [' + verdict + ']: '),
+          el('span', '', String(reviewText || verdict))
+        );
+        card.append(br);
+      }
+    }
+  }
+  mount.append(card);
+}
+
+function renderRepoMap() {
+  const q = state.mapFilter.trim().toLowerCase();
+  const sorted = state.repoMap.slice().sort((a, b) => b.pagerank - a.pagerank);
+  const filtered = q
+    ? sorted.filter(f => f.path.toLowerCase().includes(q) || f.symbols.some(s => s.name.toLowerCase().includes(q)))
+    : sorted;
+
+  $('repomap-count').textContent = filtered.length + ' 文件';
+  const container = $('repomap-list');
+  container.replaceChildren();
+  if (filtered.length === 0) {
+    container.append(el('div', 'empty-hint', state.repoMap.length ? '无匹配文件或符号' : 'Repo Map 为空'));
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const item of filtered) {
+    const card = el('div', 'map-item');
+    const row = el('div', 'map-row');
+
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = state.contextFiles.has(item.path);
+    chk.dataset.action = 'toggle-ctx-file';
+    chk.dataset.path = item.path;
+    chk.setAttribute('aria-label', '加入上下文 ' + item.path);
+
+    const fileBtn = el('button', 'map-file-btn', item.path);
+    fileBtn.type = 'button';
+    fileBtn.dataset.action = 'open-file';
+    fileBtn.dataset.path = item.path;
+    fileBtn.dataset.line = '1';
+    fileBtn.title = item.path;
+
+    const isLsp = String(item.precision).toLowerCase() === 'lsp';
+    const precBadge = el('span', isLsp ? 'badge badge-ok' : 'badge badge-lex', isLsp ? 'LSP' : 'Lex');
+    const rankEl = el('span', 'map-rank', item.pagerank.toFixed(3));
+
+    row.append(chk, fileBtn, precBadge, rankEl);
+    card.append(row);
+
+    if (item.symbols.length > 0) {
+      const symWrap = el('div', 'sym-list');
+      for (const s of item.symbols.slice(0, 12)) {
+        const sb = el('button', 'sym-btn', s.name);
+        sb.type = 'button';
+        sb.dataset.action = 'open-file';
+        sb.dataset.path = item.path;
+        sb.dataset.line = String(s.line || 1);
+        if (s.column) sb.dataset.col = String(s.column);
+        symWrap.append(sb);
+      }
+      card.append(symWrap);
+    }
+    frag.append(card);
+  }
+  container.replaceChildren(frag);
+}
+
+function renderContextChips() {
+  const wrap = $('ctx-chips');
+  wrap.replaceChildren();
+  for (const path of state.contextFiles) {
+    const sensitive = isSensitivePath(path);
+    const chip = el('span', sensitive ? 'badge badge-err' : 'badge badge-accent');
+    chip.append(el('span', 'mono', (sensitive ? '已隔离敏感: ' : '@') + path));
+    const rm = el('button', 'btn-ghost chip-rm-btn', '×');
+    rm.type = 'button';
+    rm.dataset.action = 'remove-ctx-file';
+    rm.dataset.path = path;
+    chip.append(rm);
+    wrap.append(chip);
+  }
+  if (state.activeContext && state.activeContext.path) {
+    const ac = state.activeContext;
+    const label = ac.redacted ? `选区已脱敏 (${ac.path})` : `选区: ${ac.path}:${ac.line || 1}`;
+    wrap.append(el('span', ac.redacted ? 'badge badge-warn' : 'badge', label));
+  }
+}
+
+/* ==== Dual-Tier Controllable Prompt Composer (Zero Hidden Token Tax) ==== */
+let aiDebounceTimer = null;
+let activeAiAbortCtrl = null;
+let currentGhostText = '';
+let acCandidates = [];
+let acSelectedIndex = 0;
+
+const LOCAL_COMMANDS = [
+  { token: '/clear ', desc: '清空会话续接并递增 session_epoch' },
+  { token: '/quick ', desc: '切换至 Quick 快车道模式' },
+  { token: '/plan ', desc: '切换至 Plan 受控门禁模式' },
+  { token: '/verify ', desc: '触发当前任务 0-Token 命令验收' },
+  { token: '/attach ', desc: '打开显式 session_id 挂载窗口' },
+  { token: '/enhance ', desc: '打开 Prompt 优化前后对比预览' },
+  { token: '/map ', desc: '刷新 0-Token Repo Map 仓库地图' }
+];
+
+const LOCAL_SLASH_SET = new Set(['clear', 'verify', 'quick', 'plan', 'attach', 'enhance', 'map']);
+
+function parseLocalSlashCommand(rawText) {
+  const trimmed = String(rawText || '').trim();
+  const m = trimmed.match(/^\/([A-Za-z0-9_-]+)(?:\s+([\s\S]*))?$/);
+  if (!m) return null;
+  const cmd = m[1].toLowerCase();
+  if (!LOCAL_SLASH_SET.has(cmd)) return null;
+  return { cmd, arg: (m[2] || '').trim() };
+}
+
+let clientMsgSeq = 0;
+let pendingClientMsg = null;
+let sendingRoomMsg = false;
+
+function generateClientMsgId() {
+  let rand = '';
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const buf = new Uint32Array(2);
+    crypto.getRandomValues(buf);
+    rand = buf[0].toString(36) + buf[1].toString(36);
+  } else {
+    rand = Math.random().toString(36).slice(2, 10) + (++clientMsgSeq).toString(36);
+  }
+  return `msg_${Date.now()}_${rand}`;
+}
+
+const LOCAL_PHRASE_TEMPLATES = [
+  ['请帮我', '分析根因并给出最小改动方案与验证命令'],
+  ['修复', '该问题，保持外部契约不变并补充回归边界测试'],
+  ['重构', '当前模块，消除冗余分支并通过 0-Token 验收'],
+  ['审查', '主流程逻辑漏洞、触发输入与未覆盖边界'],
+  ['实现', '最小清晰方案，避免过度防御型样板代码'],
+  ['fix ', 'the root cause with minimal changes and verify edge cases'],
+  ['review ', 'for logic bugs, concrete trigger inputs, and untested risks'],
+  ['implement ', 'a concise idiomatic solution with end-to-end verification'],
+  ['refactor ', 'to keep behavior unchanged while simplifying control flow']
+];
+
+function abortInFlightAiCompletion() {
+  if (aiDebounceTimer) {
+    clearTimeout(aiDebounceTimer);
+    aiDebounceTimer = null;
+  }
+  if (activeAiAbortCtrl) {
+    activeAiAbortCtrl.abort();
+    activeAiAbortCtrl = null;
+  }
+}
+
+function renderComposerControls() {
+  const isAi = state.completionMode === 'ai_assist';
+  const toggle = $('completion-mode-toggle');
+  toggle.setAttribute('aria-pressed', String(isAi));
+  toggle.className = isAi ? 'btn-primary' : '';
+  toggle.textContent = isAi ? 'Tab 补全：AI 项目理解' : 'Tab 补全：本地 0-Token';
+
+  const sel = $('completion-model-select');
+  sel.hidden = !isAi;
+  const prevVal = state.selectedModel || sel.value;
+  sel.replaceChildren();
+  const defOpt = el('option', '', '默认补全模型 (Daemon)');
+  defOpt.value = '';
+  sel.append(defOpt);
+  for (const m of state.models) {
+    const opt = el('option', '', m.label);
+    opt.value = m.id;
+    sel.append(opt);
+  }
+  if (prevVal && state.models.some(m => m.id === prevVal)) {
+    sel.value = prevVal;
+  } else {
+    sel.value = state.models[0] ? state.models[0].id : '';
+    if (isAi && !state.selectedModel && sel.value) state.selectedModel = sel.value;
+  }
+
+  updateCompletionStatusBadge(isAi ? 'AI 项目理解待命' : '本地 0-Token 就绪');
+}
+
+function updateCompletionStatusBadge(statusText) {
+  const badge = $('completion-status-badge');
+  if (state.completionMode === 'ai_assist') {
+    const modelTag = state.selectedModel || 'daemon-default';
+    badge.className = 'badge badge-accent mono';
+    badge.textContent = `${statusText} · ${modelTag}`;
+  } else {
+    badge.className = 'badge badge-ok mono';
+    badge.textContent = '本地 0-Token 就绪';
+  }
+}
+
+function syncGhostOverlay() {
+  const ta = $('composer-input');
+  const pos = ta.selectionStart ?? ta.value.length;
+  $('mirror-before').textContent = ta.value.slice(0, pos);
+  $('ghost-preview').textContent = currentGhostText;
+  $('mirror-after').textContent = ta.value.slice(pos);
+  $('composer-mirror').scrollTop = ta.scrollTop;
+}
+
+function setGhostText(text) {
+  currentGhostText = String(text || '');
+  syncGhostOverlay();
+}
+
+function computeLocalCompletions(beforeCursor) {
+  const items = [];
+  if (!beforeCursor) return { ghost: '', popup: [] };
+
+  /* 1. Slash commands at start */
+  const slashMatch = beforeCursor.match(/^(\/[A-Za-z0-9_-]*)$/);
+  if (slashMatch) {
+    const prefix = slashMatch[1].toLowerCase();
+    for (const cmd of LOCAL_COMMANDS) {
+      if (cmd.token.startsWith(prefix) && cmd.token.trim() !== prefix) {
+        items.push({ insert: cmd.token.slice(prefix.length), label: cmd.token.trim(), meta: cmd.desc });
+      }
+    }
+    return { ghost: items[0] ? items[0].insert : '', popup: items };
+  }
+
+  /* 2. @file / @dir / @symbol / @role */
+  const atMatch = beforeCursor.match(/(?:^|\s)@([A-Za-z0-9_./-]*)$/);
+  if (atMatch) {
+    const q = atMatch[1].toLowerCase();
+    for (const p of state.participants) {
+      if (p.role.toLowerCase().startsWith(q)) {
+        items.push({ insert: p.role.slice(q.length) + ' ', label: '@' + p.role, meta: '角色' });
+      }
+    }
+    const seenDirs = new Set();
+    for (const f of state.repoMap) {
+      if (f.path.toLowerCase().startsWith(q)) {
+        items.push({ insert: f.path.slice(q.length) + ' ', label: '@' + f.path, meta: f.precision.toUpperCase() });
+      }
+      const slashIdx = f.path.lastIndexOf('/');
+      if (slashIdx > 0) {
+        const dir = f.path.slice(0, slashIdx + 1);
+        if (!seenDirs.has(dir) && dir.toLowerCase().startsWith(q)) {
+          seenDirs.add(dir);
+          items.push({ insert: dir.slice(q.length), label: '@' + dir, meta: '目录' });
+        }
+      }
+      for (const s of f.symbols) {
+        if (s.name.toLowerCase().startsWith(q)) {
+          items.push({ insert: s.name.slice(q.length) + ' ', label: '@' + s.name, meta: '符号 · ' + f.path });
+        }
+      }
+      if (items.length >= 12) break;
+    }
+    return { ghost: items[0] ? items[0].insert : '', popup: items.slice(0, 10) };
+  }
+
+  /* 3. Local symbol prefix (>= 3 chars) */
+  const wordMatch = beforeCursor.match(/([A-Za-z_][A-Za-z0-9_]{2,})$/);
+  if (wordMatch) {
+    const w = wordMatch[1];
+    for (const f of state.repoMap) {
+      for (const s of f.symbols) {
+        if (s.name.startsWith(w) && s.name.length > w.length) {
+          return { ghost: s.name.slice(w.length), popup: [] };
+        }
+      }
+    }
+  }
+
+  /* 4. Pure local phrase templates */
+  for (const [starter, continuation] of LOCAL_PHRASE_TEMPLATES) {
+    if (beforeCursor.endsWith(starter)) {
+      return { ghost: continuation, popup: [] };
+    }
+  }
+  return { ghost: '', popup: [] };
+}
+
+function renderAutocompletePopup(list) {
+  acCandidates = list;
+  acSelectedIndex = 0;
+  const pop = $('ac-popup');
+  if (!list || list.length === 0) {
+    pop.hidden = true;
+    pop.replaceChildren();
+    return;
+  }
+  pop.replaceChildren();
+  list.forEach((item, idx) => {
+    const btn = el('button', 'ac-item' + (idx === 0 ? ' active' : ''));
+    btn.type = 'button';
+    btn.dataset.action = 'pick-ac';
+    btn.dataset.idx = String(idx);
+    btn.append(el('span', 'mono', item.label), el('span', 'blind-note', item.meta));
+    pop.append(btn);
+  });
+  pop.hidden = false;
+}
+
+function acceptCompletion(insertStr) {
+  const textToInsert = insertStr !== undefined ? insertStr : currentGhostText;
+  if (!textToInsert) return false;
+  const ta = $('composer-input');
+  const pos = ta.selectionStart ?? ta.value.length;
+  ta.value = ta.value.slice(0, pos) + textToInsert + ta.value.slice(pos);
+  const nextPos = pos + textToInsert.length;
+  ta.setSelectionRange(nextPos, nextPos);
+  setGhostText('');
+  renderAutocompletePopup([]);
+  return true;
+}
+
+function getSafeContextFiles() {
+  return Array.from(state.contextFiles).filter(p => !isSensitivePath(p));
+}
+
+function handleComposerInput() {
+  state.lastKeystrokeAt = Date.now();
+  /* Immediate cancellation of any pending debounce or in-flight remote request */
+  abortInFlightAiCompletion();
+
+  const ta = $('composer-input');
+  if (pendingClientMsg && ta.value.trim() !== pendingClientMsg.text) {
+    pendingClientMsg = null;
+  }
+  renderTopBarAndGate();
+
+  const pos = ta.selectionStart ?? ta.value.length;
+  const before = ta.value.slice(0, pos);
+  const after = ta.value.slice(pos);
+
+  const localRes = computeLocalCompletions(before);
+  renderAutocompletePopup(localRes.popup);
+
+  /* Mode A (local): STRICT 0 remote AI requests */
+  if (state.completionMode !== 'ai_assist') {
+    setGhostText(localRes.ghost);
+    updateCompletionStatusBadge('本地 0-Token 就绪');
+    return;
+  }
+
+  /* Mode B (ai_assist): instant local @ or / popup or recognized local slash command takes priority */
+  if (!before.trim()) {
+    setGhostText('');
+    updateCompletionStatusBadge('AI 项目理解待命');
+    return;
+  }
+  if (localRes.popup.length > 0 || parseLocalSlashCommand(ta.value)) {
+    setGhostText(localRes.ghost);
+    updateCompletionStatusBadge('本地符号命中');
+    return;
+  }
+
+  setGhostText('');
+  updateCompletionStatusBadge('防抖等待 600ms');
+  const snapshotValue = ta.value;
+  const snapshotPos = pos;
+
+  aiDebounceTimer = setTimeout(async () => {
+    aiDebounceTimer = null;
+    const ctrl = new AbortController();
+    activeAiAbortCtrl = ctrl;
+    let timedOut = false;
+    const timeoutGuard = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, AI_TIMEOUT_MS);
+
+    updateCompletionStatusBadge('AI 续写请求中');
+    try {
+      const data = await HostBridge.api('POST', '/api/ade/prompt/complete', {
+        prompt: snapshotValue,
+        prefix: before,
+        suffix: after,
+        model: state.selectedModel || undefined,
+        mode: state.mode,
+        context_files: getSafeContextFiles()
+      }, { signal: ctrl.signal });
+
+      clearTimeout(timeoutGuard);
+      if (activeAiAbortCtrl === ctrl) activeAiAbortCtrl = null;
+      if (ta.value !== snapshotValue || (ta.selectionStart ?? ta.value.length) !== snapshotPos) return;
+
+      const suggestion = (data && (data.completion ?? data.suggestion ?? data.ghost_text ?? data.text)) || '';
+      setGhostText(suggestion || localRes.ghost || ' — 请补充预期验收标准');
+      updateCompletionStatusBadge('Tab 采纳续写');
+    } catch (err) {
+      clearTimeout(timeoutGuard);
+      if (activeAiAbortCtrl === ctrl) activeAiAbortCtrl = null;
+      if (timedOut) {
+        if (ta.value === snapshotValue) {
+          setGhostText(localRes.ghost || '（请说明目标文件与验证命令）');
+        }
+        updateCompletionStatusBadge('超时回退本地');
+      } else if (err && err.name === 'AbortError') {
+        updateCompletionStatusBadge('已取消旧请求');
+      } else {
+        if (ta.value === snapshotValue) setGhostText(localRes.ghost);
+        updateCompletionStatusBadge('静默回退本地');
+      }
+    }
+  }, AI_DEBOUNCE_MS);
+}
+
+/* ==== Actions & API Workflows ==== */
+async function persistPreferences(patch) {
+  try {
+    await HostBridge.api('POST', '/api/ade/preferences', Object.assign({
+      mode: state.mode,
+      workflow_mode: state.mode,
+      completion_mode: state.completionMode,
+      ai_completion_model: state.selectedModel || undefined
+    }, patch));
+  } catch (err) {
+    showToast('偏好持久化提示: ' + err.message, true);
+  }
+}
+
+async function switchWorkflowMode(nextMode) {
+  if (nextMode !== 'quick' && nextMode !== 'plan') return;
+  state.mode = nextMode;
+  renderTopBarAndGate();
+  renderEvidenceCard();
+  await persistPreferences({ mode: nextMode, workflow_mode: nextMode });
+}
+
+async function toggleCompletionMode() {
+  abortInFlightAiCompletion();
+  state.completionMode = state.completionMode === 'local' ? 'ai_assist' : 'local';
+  setGhostText('');
+  renderComposerControls();
+  await persistPreferences({ completion_mode: state.completionMode });
+}
+
+async function refreshRepoMap() {
+  try {
+    const raw = await HostBridge.api('GET', '/api/ade/map');
+    const arr = toEntriesList(Array.isArray(raw) ? raw : (raw && (raw.files || raw.entries || raw.nodes)), 'path');
+    state.repoMap = arr.map(f => ({
+      path: String(f.path || f.rel_path || ''),
+      precision: String(f.precision || f.source || f.tier || 'lex').toLowerCase() === 'lsp' ? 'lsp' : 'lex',
+      pagerank: Number(f.pagerank ?? f.score ?? f.rank ?? 0),
+      symbols: (f.symbols || []).map(s => typeof s === 'string'
+        ? { name: s, line: 1 }
+        : { name: String(s.name || ''), line: Number(s.line || 1), column: s.column ? Number(s.column) : undefined }
+      ).filter(s => s.name)
+    })).filter(f => f.path);
+    renderRepoMap();
+  } catch {
+    renderRepoMap();
+  }
+}
+
+async function syncIncrementalState(forceZero = false) {
+  const since = forceZero ? 0 : state.rev;
+  try {
+    const data = await HostBridge.api('GET', `/api/ade/state?since_rev=${encodeURIComponent(since)}`);
+    if (applyIncomingPayload(data)) {
+      renderAll();
+    }
+  } catch {
+    /* Quiet background poll failure */
+  }
+}
+
+async function bootstrapWorkbench() {
+  renderAll();
+  try {
+    const boot = await HostBridge.api('GET', '/api/ade/bootstrap');
+    applyIncomingPayload(boot);
+    renderAll();
+  } catch {
+    /* Offline or standalone test harness */
+  }
+  await Promise.all([syncIncrementalState(false), refreshRepoMap()]);
+}
+
+function renderAll() {
+  renderTopBarAndGate();
+  renderRoom();
+  renderTaskBoard();
+  renderRepoMap();
+  renderContextChips();
+  renderComposerControls();
+}
+
+function normalizeEnhanceMode(rawVal) {
+  const v = String(rawVal || '').trim().toLowerCase();
+  return (v === 'remote' || v === 'remote_redacted') ? 'remote' : 'local';
+}
+
+async function triggerManualEnhance() {
+  const draft = $('composer-input').value;
+  if (!draft.trim()) {
+    showToast('请先输入草稿内容再点击 ✨ 优化');
+    return;
+  }
+  const enhanceMode = normalizeEnhanceMode($('enhance-strategy-select').value);
+  state.enhanceStrategy = enhanceMode;
+  const allCtx = Array.from(state.contextFiles);
+  const localExcludedPaths = allCtx.filter(isSensitivePath);
+  const safeCtx = allCtx.filter(p => !isSensitivePath(p));
+
+  $('btn-enhance').disabled = true;
+  try {
+    const res = await HostBridge.api('POST', '/api/ade/prompt/enhance', {
+      draft,
+      prompt: draft,
+      mode: enhanceMode,
+      model: state.selectedModel || undefined,
+      active_file: (state.activeContext && state.activeContext.path) || undefined,
+      selection: (state.activeContext && state.activeContext.selection) || undefined,
+      context_files: safeCtx
+    });
+    const enhanced = (res && (res.enhanced ?? res.enhanced_prompt ?? res.prompt ?? res.text)) || draft;
+    const redactedHits = Number(
+      res?.redactions_applied ??
+      res?.redacted_count ??
+      res?.redaction_hits ??
+      (Array.isArray(res?.redactions) ? res.redactions.length : 0)
+    );
+    const srvExcludedPaths = Array.isArray(res?.excluded_paths)
+      ? res.excluded_paths.map(String).filter(Boolean)
+      : (Array.isArray(res?.excluded_sensitive_files) ? res.excluded_sensitive_files.map(String).filter(Boolean) : []);
+    const mergedExcluded = new Set([...localExcludedPaths, ...srvExcludedPaths]);
+    const excludedCount = Math.max(
+      mergedExcluded.size,
+      Number(res?.excluded_sensitive_files_count ?? res?.excluded_files_count ?? 0)
+    );
+    const actualMode = (res && res.mode === 'remote') ? 'remote' : enhanceMode;
+
+    $('enhance-redacted-badge').textContent = `脱敏命中: ${redactedHits} 处`;
+    $('enhance-excluded-badge').textContent = mergedExcluded.size > 0
+      ? `排除敏感文件: ${excludedCount} 个 (${Array.from(mergedExcluded).join(', ')})`
+      : `排除敏感文件: ${excludedCount} 个`;
+    $('enhance-mode-badge').textContent = actualMode === 'remote'
+      ? (res && res.fallback_used ? '模式: 远端增强 (回退本地)' : '模式: 脱敏远端增强')
+      : '模式: 纯本地模板';
+    $('enhance-before-pre').textContent = draft;
+    $('enhance-after-text').value = enhanced;
+    $('enhance-modal').hidden = false;
+  } catch (err) {
+    showToast('Prompt 优化请求失败: ' + err.message, true);
+  } finally {
+    $('btn-enhance').disabled = false;
+  }
+}
+
+function openAttachModal(prefillArg = '') {
+  $('attach-session-error').hidden = true;
+  const parts = String(prefillArg || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    $('attach-role-input').value = parts[0].replace(/^@/, '');
+    $('attach-session-input').value = parts[1];
+  } else if (parts.length === 1) {
+    if (!($('attach-role-input').value) && state.participants[0]) {
+      $('attach-role-input').value = state.participants[0].role;
+    }
+    $('attach-session-input').value = parts[0];
+  } else if (!($('attach-role-input').value) && state.participants[0]) {
+    $('attach-role-input').value = state.participants[0].role;
+  }
+  $('attach-modal').hidden = false;
+  $('attach-session-input').focus();
+}
+
+async function runZeroTokenVerify(explicitTaskId) {
+  const id = explicitTaskId || state.selectedTaskId || (state.todos[0] && state.todos[0].id);
+  if (!id) {
+    showToast('请先选择一个待验收任务');
+    return;
+  }
+  try {
+    const res = await HostBridge.api('POST', '/api/ade/todo/verify', { todo_id: id, task_id: id });
+    if (!applyIncomingPayload(res)) await syncIncrementalState(false);
+    else renderAll();
+    showToast('已执行 0-Token 命令验收: #' + id);
+  } catch (err) {
+    showToast('0-Token 验收失败: ' + err.message, true);
+  }
+}
+
+async function dispatchLocalSlashCommand(parsed) {
+  const ta = $('composer-input');
+  abortInFlightAiCompletion();
+  setGhostText('');
+  renderAutocompletePopup([]);
+  pendingClientMsg = null;
+
+  const { cmd, arg } = parsed;
+  if (cmd === 'clear') {
+    ta.value = '';
+    syncGhostOverlay();
+    renderTopBarAndGate();
+    await clearRoomSession();
+    return;
+  }
+  if (cmd === 'quick') {
+    ta.value = '';
+    syncGhostOverlay();
+    await switchWorkflowMode('quick');
+    showToast('已切换至 Quick 快车道模式');
+    return;
+  }
+  if (cmd === 'plan') {
+    ta.value = '';
+    syncGhostOverlay();
+    await switchWorkflowMode('plan');
+    showToast('已切换至 Plan 受控门禁模式');
+    return;
+  }
+  if (cmd === 'verify') {
+    ta.value = '';
+    syncGhostOverlay();
+    renderTopBarAndGate();
+    await runZeroTokenVerify(arg || undefined);
+    return;
+  }
+  if (cmd === 'attach') {
+    ta.value = '';
+    syncGhostOverlay();
+    renderTopBarAndGate();
+    openAttachModal(arg);
+    return;
+  }
+  if (cmd === 'map') {
+    ta.value = '';
+    syncGhostOverlay();
+    if (arg) {
+      state.mapFilter = arg;
+      $('repomap-search').value = arg;
+    }
+    renderTopBarAndGate();
+    await refreshRepoMap();
+    showToast('已刷新 Repo Map 仓库地图');
+    return;
+  }
+  if (cmd === 'enhance') {
+    if (arg) {
+      ta.value = arg;
+      syncGhostOverlay();
+      renderTopBarAndGate();
+      await triggerManualEnhance();
+    } else {
+      ta.value = '';
+      syncGhostOverlay();
+      renderTopBarAndGate();
+      const enhanceMode = normalizeEnhanceMode($('enhance-strategy-select').value);
+      $('enhance-redacted-badge').textContent = '脱敏命中: 0 处';
+      $('enhance-excluded-badge').textContent = '排除敏感文件: 0 个';
+      $('enhance-mode-badge').textContent = enhanceMode === 'remote' ? '模式: 脱敏远端增强' : '模式: 纯本地模板';
+      $('enhance-before-pre').textContent = '';
+      $('enhance-after-text').value = '';
+      $('enhance-modal').hidden = false;
+      $('enhance-after-text').focus();
+    }
+  }
+}
+
+async function sendPromptMessage() {
+  const ta = $('composer-input');
+  const text = ta.value.trim();
+  if (!text) return;
+
+  const localCmd = parseLocalSlashCommand(text);
+  if (localCmd) {
+    await dispatchLocalSlashCommand(localCmd);
+    return;
+  }
+  if (isPlanWriteLocked()) {
+    showToast('Plan 尚未批准或存在版本冲突/编辑失效，写执行已拦截', true);
+    return;
+  }
+  if (sendingRoomMsg) return;
+
+  const clientMsgId = (pendingClientMsg && pendingClientMsg.text === text)
+    ? pendingClientMsg.id
+    : generateClientMsgId();
+  pendingClientMsg = { text, id: clientMsgId };
+
+  abortInFlightAiCompletion();
+  setGhostText('');
+  renderAutocompletePopup([]);
+  sendingRoomMsg = true;
+  $('btn-send').disabled = true;
+  try {
+    const res = await HostBridge.api('POST', '/api/ade/room/message', {
+      client_msg_id: clientMsgId,
+      content: text,
+      text,
+      mode: state.mode,
+      expected_plan_rev: state.plan.rev,
+      context_files: getSafeContextFiles(),
+      active_context: state.activeContext
+    });
+    pendingClientMsg = null;
+    ta.value = '';
+    syncGhostOverlay();
+    if (!applyIncomingPayload(res)) {
+      await syncIncrementalState(false);
+    } else {
+      renderAll();
+    }
+  } catch (err) {
+    showToast('发送失败: ' + err.message, true);
+  } finally {
+    sendingRoomMsg = false;
+    renderTopBarAndGate();
+  }
+}
+
+async function clearRoomSession() {
+  try {
+    const res = await HostBridge.api('POST', '/api/ade/room/clear', {});
+    if (!applyIncomingPayload(res)) {
+      state.participants = (state.participants.length ? state.participants : [{ role: 'orchestrator', sessionEpoch: 0 }])
+        .map(p => Object.assign({}, p, { boundSessionId: '', attachedExternal: false, sessionEpoch: (p.sessionEpoch || 0) + 1, cleared: true }));
+    }
+    renderRoom();
+    showToast('已清空会话续接并重置 session_epoch');
+  } catch (err) {
+    showToast('清空续接失败: ' + err.message, true);
+  }
+}
+
+async function confirmAttachSession() {
+  const role = ($('attach-role-input').value || 'coder').trim();
+  const sessId = $('attach-session-input').value.trim();
+  const errBox = $('attach-session-error');
+
+  if (!sessId) {
+    errBox.textContent = '请输入显式 session_id';
+    errBox.hidden = false;
+    return;
+  }
+  if (sessId.toLowerCase() === 'last') {
+    errBox.textContent = '拒绝挂载隐式 "last" 会话：必须指定精确 session_id 以防跨任务串台！';
+    errBox.hidden = false;
+    return;
+  }
+  errBox.hidden = true;
+  try {
+    const res = await HostBridge.api('POST', '/api/ade/room/attach', { role, session_id: sessId });
+    if (!applyIncomingPayload(res)) {
+      const idx = state.participants.findIndex(p => p.role === role);
+      const entry = { role, harness: '', boundSessionId: sessId, attachedExternal: true, sessionEpoch: 1, cleared: false };
+      if (idx >= 0) state.participants[idx] = entry;
+      else state.participants.push(entry);
+    }
+    $('attach-modal').hidden = true;
+    $('attach-session-input').value = '';
+    renderRoom();
+    showToast(`已显式挂载外部会话 @${role} -> ${sessId}`);
+  } catch (err) {
+    errBox.textContent = '挂载失败: ' + err.message;
+    errBox.hidden = false;
+  }
+}
+
+function resolvePlanConflictOverwrite() {
+  state.plan.editingBaseRev = state.plan.rev;
+  state.plan.planConflict = false;
+  state.plan.dirtyLocal = state.plan.content !== (state.plan.serverContent ?? '');
+  state.plan.approved = state.plan.dirtyLocal ? false : Boolean(state.plan.serverApproved);
+  syncPlanStateAliases();
+  renderAll();
+  showToast(`已基于远端 rev #${state.plan.rev} 保留本地草稿，可点击「批准 Plan」提交覆盖`);
+}
+
+function resolvePlanConflictDiscard() {
+  state.plan.content = state.plan.serverContent ?? '';
+  $('plan-editor').value = state.plan.content;
+  state.plan.dirtyLocal = false;
+  state.plan.editingBaseRev = null;
+  state.plan.planConflict = false;
+  state.plan.approved = Boolean(state.plan.serverApproved);
+  syncPlanStateAliases();
+  renderAll();
+  showToast(`已放弃本地草稿并恢复至远端 rev #${state.plan.rev}`);
+}
+
+async function approveCurrentPlan() {
+  if (state.plan.planConflict) {
+    showToast('远端 Plan 已更新产生版本冲突，请先显式选择覆盖或放弃本地草稿', true);
+    return;
+  }
+  const submittedContent = $('plan-editor').value;
+  const expectedRev = state.plan.dirtyLocal && state.plan.editingBaseRev !== null && state.plan.editingBaseRev !== undefined
+    ? state.plan.editingBaseRev
+    : state.plan.rev;
+  try {
+    const res = await HostBridge.api('POST', '/api/ade/plan/approve', {
+      plan_id: state.plan.id,
+      expected_rev: expectedRev,
+      expected_plan_rev: expectedRev,
+      content: submittedContent
+    });
+    state.plan.dirtyLocal = false;
+    state.plan.editingBaseRev = null;
+    state.plan.planConflict = false;
+    state.plan.approved = true;
+    state.plan.serverApproved = true;
+    state.plan.content = submittedContent;
+    state.plan.serverContent = submittedContent;
+    syncPlanStateAliases();
+    applyIncomingPayload(res);
+    renderAll();
+    showToast('Plan 已批准 (CAS 校验通过)，写执行门禁已解锁');
+  } catch (err) {
+    if (err && err.status === 409) {
+      await syncIncrementalState(true);
+    }
+    showToast('批准 Plan 失败: ' + err.message, true);
+  }
+}
+
+function slicePatchForFile(fullPatch, relPath) {
+  if (!fullPatch || !relPath || relPath === '*') return fullPatch;
+  const lines = fullPatch.split('\n');
+  const out = [];
+  let capturing = false;
+  const targetA = 'a/' + relPath;
+  const targetB = 'b/' + relPath;
+  for (const line of lines) {
+    if (line.startsWith('diff --git ')) {
+      capturing = line.includes(targetA) || line.includes(targetB);
+    }
+    if (capturing) out.push(line);
+  }
+  return out.length > 0 ? out.join('\n') : fullPatch;
+}
+
+function renderDiffTableInto(container, patchSource) {
+  const table = el('table', 'diff-table');
+  const tbody = el('tbody');
+  for (const line of patchSource.split('\n')) {
+    const tr = el('tr');
+    const left = el('td'), right = el('td');
+    if (line.startsWith('+') && !line.startsWith('+++')) {
+      right.className = 'diff-add';
+      right.textContent = line;
+    } else if (line.startsWith('-') && !line.startsWith('---')) {
+      left.className = 'diff-del';
+      left.textContent = line;
+    } else {
+      left.textContent = line;
+      right.textContent = line;
+    }
+    tr.append(left, right);
+    tbody.append(tr);
+  }
+  table.append(tbody);
+  container.replaceChildren(table);
+}
+
+async function openLocalDiffModal(taskId, relPath, patchSha, patchText, wholePatch = false) {
+  const titleTarget = wholePatch ? '全部改动' : (relPath || '全部改动');
+  $('diff-modal-title').textContent = `双栏 Patch Diff · ${titleTarget} (${(patchSha || '').slice(0, 12) || 'preview'})`;
+  const body = $('diff-modal-body');
+  body.replaceChildren();
+
+  const ev = taskId ? state.evidences.get(taskId) : null;
+  let rawPatch = patchText || (ev && ev.patchText) || '';
+
+  if (!rawPatch && taskId && patchSha) {
+    body.append(el('div', 'empty-hint', '正在加载 Patch 统一补丁预览…'));
+    $('diff-modal').hidden = false;
+    try {
+      const todo = state.todos.find(t => t.id === taskId);
+      let url = `/api/ade/patch/preview?task_id=${encodeURIComponent(taskId)}&patch_sha256=${encodeURIComponent(patchSha)}`;
+      if (todo && todo.lane === 'Quick' && !taskId.startsWith('quick-')) {
+        url += '&is_quick=true';
+      }
+      const res = await HostBridge.api('GET', url);
+      rawPatch = String((res && (res.patch ?? res.diff ?? res.patch_text)) || '');
+      if (rawPatch && ev && ev.patchSha === patchSha) {
+        ev.patchText = rawPatch;
+      }
+    } catch (err) {
+      body.replaceChildren(el('div', 'banner banner-err', '加载 Patch 预览失败: ' + err.message));
+      showToast('加载 Patch 预览失败: ' + err.message, true);
+      return;
+    }
+  }
+
+  if (!rawPatch) {
+    body.replaceChildren(el('div', 'empty-hint', '当前任务暂无可预览的 unified diff 补丁内容。'));
+    $('diff-modal').hidden = false;
+    return;
+  }
+
+  const displayPatch = wholePatch ? rawPatch : slicePatchForFile(rawPatch, relPath);
+  renderDiffTableInto(body, displayPatch);
+  $('diff-modal').hidden = false;
+}
+
+const BLIND_REVIEW_POLL_MS = 350;
+
+function pollBlindReviewUntilTerminal(taskId, jobId, patchSha) {
+  clearBlindReviewTimer(taskId);
+  const tick = async () => {
+    blindReviewTimers.delete(taskId);
+    const tracked = state.blindReviewJobs.get(taskId);
+    if (!tracked || tracked.jobId !== jobId) return;
+
+    try {
+      const jobRes = await HostBridge.api('GET', `/api/ade/job?job_id=${encodeURIComponent(jobId)}`);
+      const st = String((jobRes && (jobRes.state || jobRes.status)) || 'running').trim().toLowerCase();
+
+      if (st === 'queued' || st === 'running' || st === 'pending') {
+        tracked.state = st === 'queued' ? 'queued' : 'running';
+        renderEvidenceCard();
+        blindReviewTimers.set(taskId, setTimeout(tick, BLIND_REVIEW_POLL_MS));
+        return;
+      }
+
+      if (st === 'done' || st === 'completed') {
+        state.blindReviewJobs.delete(taskId);
+        const resultPayload = (jobRes && (jobRes.result || jobRes.blind_review)) || {
+          task_id: taskId,
+          patch_sha256: patchSha,
+          review: String((jobRes && jobRes.review) || '独立盲审已完成')
+        };
+        await syncIncrementalState(true);
+        const curEv = state.evidences.get(taskId);
+        if (curEv && !curEv.blindReview) {
+          curEv.blindReview = normalizeBlindReviewPayload(resultPayload) || { review: '独立盲审已完成' };
+        }
+        renderEvidenceCard();
+        showToast('独立 AI 盲审完成');
+        return;
+      }
+
+      const rawErr = jobRes && jobRes.error;
+      const errMsg = typeof rawErr === 'string'
+        ? rawErr
+        : ((rawErr && (rawErr.message || rawErr.reason || rawErr.kind)) || `作业终态异常 (${st})`);
+      state.blindReviewJobs.set(taskId, { jobId, patchSha, state: 'failed', error: errMsg });
+      renderEvidenceCard();
+      showToast('独立 AI 盲审失败: ' + errMsg, true);
+    } catch (err) {
+      if (err && err.status === 404) {
+        await syncIncrementalState(true);
+        const curEv = state.evidences.get(taskId);
+        if (curEv && curEv.blindReview) {
+          state.blindReviewJobs.delete(taskId);
+          renderEvidenceCard();
+          showToast('独立 AI 盲审完成');
+          return;
+        }
+      }
+      blindReviewTimers.set(taskId, setTimeout(tick, BLIND_REVIEW_POLL_MS));
+    }
+  };
+  blindReviewTimers.set(taskId, setTimeout(tick, BLIND_REVIEW_POLL_MS));
+}
+
+/* ==== CSP-Safe Event Listener Bindings (Zero Inline onclick) ==== */
+$('mode-quick-btn').addEventListener('click', () => switchWorkflowMode('quick'));
+$('mode-plan-btn').addEventListener('click', () => switchWorkflowMode('plan'));
+$('banner-approve-btn').addEventListener('click', approveCurrentPlan);
+$('btn-approve-plan').addEventListener('click', approveCurrentPlan);
+$('btn-plan-overwrite').addEventListener('click', resolvePlanConflictOverwrite);
+$('btn-plan-discard').addEventListener('click', resolvePlanConflictDiscard);
+$('toast-close-btn').addEventListener('click', () => { $('toast-banner').hidden = true; });
+
+$('theme-toggle-btn').addEventListener('click', () => {
+  const root = document.documentElement;
+  const curDark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  root.dataset.theme = curDark ? 'light' : 'dark';
+});
+
+$('refresh-all-btn').addEventListener('click', () => {
+  syncIncrementalState(false);
+  refreshRepoMap();
+});
+
+$('sync-ctx-btn').addEventListener('click', async () => {
+  try {
+    state.activeContext = await HostBridge.getActiveContext();
+    renderContextChips();
+    showToast(state.activeContext && state.activeContext.path
+      ? '已同步活动编辑器上下文: ' + state.activeContext.path
+      : '当前无活动文件编辑器选区');
+  } catch (err) {
+    showToast('读取活动选区失败: ' + err.message, true);
+  }
+});
+
+$('repomap-search').addEventListener('input', e => {
+  state.mapFilter = e.target.value;
+  renderRepoMap();
+});
+
+$('plan-editor').addEventListener('input', e => {
+  const val = e.target.value;
+  if (!state.plan.dirtyLocal && (state.plan.editingBaseRev === null || state.plan.editingBaseRev === undefined)) {
+    state.plan.editingBaseRev = state.plan.rev;
+  }
+  state.plan.content = val;
+  if (val !== (state.plan.serverContent ?? '')) {
+    if (state.plan.editingBaseRev === null || state.plan.editingBaseRev === undefined) {
+      state.plan.editingBaseRev = state.plan.rev;
+    }
+    state.plan.dirtyLocal = true;
+    state.plan.approved = false;
+  } else if (!state.plan.planConflict) {
+    state.plan.dirtyLocal = false;
+    state.plan.editingBaseRev = null;
+    state.plan.approved = Boolean(state.plan.serverApproved);
+  }
+  syncPlanStateAliases();
+  renderTopBarAndGate();
+  renderTaskBoard();
+});
+
+$('btn-verify-selected').addEventListener('click', () => runZeroTokenVerify());
+
+$('btn-clear-room').addEventListener('click', clearRoomSession);
+$('btn-open-attach-modal').addEventListener('click', () => openAttachModal());
+$('attach-close-btn').addEventListener('click', () => { $('attach-modal').hidden = true; });
+$('attach-cancel-btn').addEventListener('click', () => { $('attach-modal').hidden = true; });
+$('attach-confirm-btn').addEventListener('click', confirmAttachSession);
+
+$('completion-mode-toggle').addEventListener('click', toggleCompletionMode);
+$('completion-model-select').addEventListener('change', e => {
+  state.selectedModel = e.target.value;
+  updateCompletionStatusBadge('已切换模型');
+  persistPreferences({ ai_completion_model: state.selectedModel });
+});
+
+$('btn-enhance').addEventListener('click', triggerManualEnhance);
+$('enhance-close-btn').addEventListener('click', () => { $('enhance-modal').hidden = true; });
+$('enhance-cancel-btn').addEventListener('click', () => { $('enhance-modal').hidden = true; });
+$('enhance-confirm-btn').addEventListener('click', () => {
+  $('composer-input').value = $('enhance-after-text').value;
+  setGhostText('');
+  $('enhance-modal').hidden = true;
+  $('composer-input').focus();
+});
+
+$('diff-close-btn').addEventListener('click', () => { $('diff-modal').hidden = true; });
+$('btn-send').addEventListener('click', sendPromptMessage);
+
+$('composer-input').addEventListener('input', handleComposerInput);
+$('composer-input').addEventListener('scroll', syncGhostOverlay);
+$('composer-input').addEventListener('click', syncGhostOverlay);
+$('composer-input').addEventListener('keydown', e => {
+  if (e.key === 'Tab') {
+    if (acCandidates.length > 0) {
+      e.preventDefault();
+      acceptCompletion(acCandidates[acSelectedIndex]?.insert || currentGhostText);
+      return;
+    }
+    if (currentGhostText) {
+      e.preventDefault();
+      acceptCompletion(currentGhostText);
+      return;
+    }
+  } else if (e.key === 'Escape') {
+    if (currentGhostText || acCandidates.length > 0 || activeAiAbortCtrl) {
+      e.preventDefault();
+      abortInFlightAiCompletion();
+      setGhostText('');
+      renderAutocompletePopup([]);
+      updateCompletionStatusBadge(state.completionMode === 'ai_assist' ? '已放弃补全' : '本地 0-Token 就绪');
+      return;
+    }
+  } else if (e.key === 'ArrowDown' && acCandidates.length > 0) {
+    e.preventDefault();
+    acSelectedIndex = (acSelectedIndex + 1) % acCandidates.length;
+    setGhostText(acCandidates[acSelectedIndex].insert);
+    Array.from($('ac-popup').children).forEach((c, i) => c.classList.toggle('active', i === acSelectedIndex));
+    return;
+  } else if (e.key === 'ArrowUp' && acCandidates.length > 0) {
+    e.preventDefault();
+    acSelectedIndex = (acSelectedIndex - 1 + acCandidates.length) % acCandidates.length;
+    setGhostText(acCandidates[acSelectedIndex].insert);
+    Array.from($('ac-popup').children).forEach((c, i) => c.classList.toggle('active', i === acSelectedIndex));
+    return;
+  } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    sendPromptMessage();
+  }
+});
+
+/* Delegated click & change handlers for dynamic lists */
+document.addEventListener('click', async e => {
+  const base = e.target instanceof Element ? e.target : (e.target && e.target.parentElement);
+  const target = base ? base.closest('[data-action]') : null;
+  if (!target) return;
+  const action = target.dataset.action;
+
+  if (action === 'open-file') {
+    await HostBridge.openFile(target.dataset.path, target.dataset.line, target.dataset.col);
+  } else if (action === 'wakeup-role') {
+    const role = target.dataset.role;
+    target.disabled = true;
+    try {
+      const res = await HostBridge.api('POST', '/api/ade/room/wakeup', {
+        role,
+        target_role: role,
+        message_id: target.dataset.msgId,
+        root_message_id: target.dataset.rootId
+      });
+      target.textContent = `[已唤醒 @${role}]`;
+      if (applyIncomingPayload(res)) renderAll();
+    } catch (err) {
+      target.disabled = false;
+      showToast('唤醒失败: ' + err.message, true);
+    }
+  } else if (action === 'select-task') {
+    state.selectedTaskId = target.dataset.taskId;
+    renderTaskBoard();
+  } else if (action === 'open-file-diff') {
+    const taskId = target.dataset.taskId;
+    if (!taskId || taskId !== state.selectedTaskId) return;
+    const ev = state.evidences.get(taskId);
+    if (!ev) return;
+    await HostBridge.openPatchDiff({
+      taskId,
+      relPath: target.dataset.relPath,
+      patchSha: target.dataset.patchSha || ev.patchSha,
+      patchText: ev.patchText || undefined,
+      wholePatch: target.dataset.wholePatch === '1'
+    });
+  } else if (action === 'apply-patch') {
+    const taskId = target.dataset.taskId;
+    if (!taskId || taskId !== state.selectedTaskId || !state.evidences.has(taskId)) return;
+    target.disabled = true;
+    try {
+      await HostBridge.applyPatch({ taskId, patchSha: target.dataset.patchSha });
+      showToast('Patch 已合入工作区');
+      await syncIncrementalState(false);
+    } catch (err) {
+      showToast('合入失败: ' + err.message, true);
+    } finally {
+      renderEvidenceCard();
+    }
+  } else if (action === 'rollback-patch') {
+    const taskId = target.dataset.taskId;
+    if (!taskId || taskId !== state.selectedTaskId || !state.evidences.has(taskId)) return;
+    target.disabled = true;
+    try {
+      await HostBridge.rollbackPatch({ taskId, patchSha: target.dataset.patchSha });
+      showToast('Patch 已回滚');
+      await syncIncrementalState(false);
+    } catch (err) {
+      showToast('回滚失败: ' + err.message, true);
+    } finally {
+      renderEvidenceCard();
+    }
+  } else if (action === 'blind-review') {
+    const taskId = target.dataset.taskId;
+    const patchSha = target.dataset.patchSha;
+    if (!taskId || taskId !== state.selectedTaskId || !state.evidences.has(taskId)) return;
+    target.disabled = true;
+    target.textContent = '🔍 独立盲审排队/运行中…';
+    try {
+      const res = await HostBridge.api('POST', '/api/ade/todo/blind-review', {
+        todo_id: taskId,
+        task_id: taskId,
+        patch_sha256: patchSha,
+        strip_self_justification: true
+      });
+      const completedReview = normalizeBlindReviewPayload(res && (res.blind_review || res.result || res));
+      if (completedReview) {
+        clearBlindReviewTimer(taskId);
+        state.blindReviewJobs.delete(taskId);
+        const ev = state.evidences.get(taskId);
+        if (ev) ev.blindReview = completedReview;
+        renderEvidenceCard();
+        showToast('独立 AI 盲审完成');
+      } else if (res && res.job_id) {
+        const jobId = String(res.job_id);
+        const initSt = String(res.state || res.status || 'queued').toLowerCase() === 'running' ? 'running' : 'queued';
+        state.blindReviewJobs.set(taskId, { jobId, patchSha, state: initSt, error: null });
+        const ev = state.evidences.get(taskId);
+        if (ev && ev.blindReview && ev.blindReview.job_id) ev.blindReview = null;
+        renderEvidenceCard();
+        showToast('独立 AI 盲审排队/运行中…');
+        pollBlindReviewUntilTerminal(taskId, jobId, patchSha);
+      } else {
+        renderEvidenceCard();
+      }
+    } catch (err) {
+      clearBlindReviewTimer(taskId);
+      state.blindReviewJobs.set(taskId, { jobId: '', patchSha, state: 'failed', error: err.message });
+      renderEvidenceCard();
+      showToast('盲审请求失败: ' + err.message, true);
+    }
+  } else if (action === 'remove-ctx-file') {
+    state.contextFiles.delete(target.dataset.path);
+    renderRepoMap();
+    renderContextChips();
+  } else if (action === 'pick-ac') {
+    const idx = Number(target.dataset.idx || 0);
+    if (acCandidates[idx]) acceptCompletion(acCandidates[idx].insert);
+    $('composer-input').focus();
+  }
+});
+
+document.addEventListener('change', e => {
+  const target = e.target.closest('[data-action="toggle-ctx-file"]');
+  if (!target) return;
+  const path = target.dataset.path;
+  if (target.checked) state.contextFiles.add(path);
+  else state.contextFiles.delete(path);
+  renderContextChips();
+});
+
+/* Periodic Incremental Sync (paused during active typing to avoid churn/noise) */
+setInterval(() => {
+  if (document.hidden) return;
+  if (Date.now() - state.lastKeystrokeAt < 1800) return;
+  syncIncrementalState(false);
+}, POLL_INTERVAL_MS);
+
+bootstrapWorkbench();
+</script>
+</body>
+</html>

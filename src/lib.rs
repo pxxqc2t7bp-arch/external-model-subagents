@@ -15,6 +15,7 @@ macro_rules! object {
 
 #[cfg(unix)]
 pub mod a2a;
+pub mod ade;
 pub mod alloc_cap;
 pub mod control;
 pub mod debug_cli;

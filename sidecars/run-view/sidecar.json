@@ -18,6 +18,11 @@
         "title": "Subagent Monitor",
         "path": "/",
         "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE"
+      },
+      {
+        "title": "Embedded ADE",
+        "path": "/ade",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE"
       }
     ]
   }

@@ -1,10 +1,11 @@
 [
   {
-    "description": "Dispatch tasks or pass only manage_run.",
+    "description": "Dispatch, manage runs, or act on the ADE.",
     "inputSchema": {
+      "not":{"allOf":[{"required":["ade"]},{"anyOf":[{"required":["manage_run"]},{"required":["swarm"]},{"required":["targets"]}]}]},
       "properties": {
+        "ade": {"type":"object","required":["action"],"properties":{"action":{"enum":["quick","plan_upsert","plan_approve","todo_claim","todo_verify","room_post","room_handoff","room_clear","room_attach","blind_review","patch_apply","patch_rollback"]},"task_id":{"type":"string"},"prompt":{"type":"string"},"plan":{"type":"object"},"patch_sha256":{"type":"string"},"session_id":{"type":"string"}}},
         "allowed_paths": {
-          "description": "Repo-relative paths.",
           "items": {
             "type": "string"
           },
@@ -42,15 +43,13 @@
           "type": "string"
         },
         "context_files": {
-          "description": "Attach local files.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "cwd": {
-          "type": "string",
-          "description": "Workspace directory."
+          "type": "string"
         },
         "effort": {
           "enum": [
@@ -71,7 +70,7 @@
         },
         "harness": {
           "type": "string",
-          "description": "auto or installed CLI (codex, claude, freehand, trae, zcode)."
+          "description": "auto or installed harness."
         },
         "idle_timeout_ms": {
           "description": "Default 600000, 0 disables.",
@@ -157,8 +156,7 @@
           "type": "string"
         },
         "model": {
-          "type": "string",
-          "description": "Model ID or shorthand."
+          "type": "string"
         },
         "project_rules": {
           "description": "AGENTS.md / CLAUDE.md. Default smart.",
@@ -174,11 +172,9 @@
           "type": "string"
         },
         "provider": {
-          "type": "string",
-          "description": "Optional provider override."
+          "type": "string"
         },
         "review_base": {
-          "description": "Git ref or uncommitted.",
           "type": "string"
         },
         "scope_mode": {
@@ -192,16 +188,13 @@
           "type": "string"
         },
         "session_id": {
-          "description": "Native resume ID.",
           "type": "string"
         },
         "swarm": {
-          "description": "Panel, pipeline, debate or DAG.",
           "type": "object"
         },
         "task_name": {"type": "string", "maxLength": 80},
         "targets": {
-          "description": "Up to 4 parallel harness/model/effort/provider/prompt/task_name sets.",
           "items": {
             "properties": {
               "allowed_paths": {
@@ -269,25 +262,21 @@
           "type": "string"
         },
         "include_metrics": {
-          "type": "boolean",
-          "description": "Include latency and token counts."
+          "type": "boolean"
         },
         "probe_models": {
-          "type": "boolean",
-          "description": "Refresh CLI models."
+          "type": "boolean"
         },
         "since_rev": {
-          "type": "integer",
-          "description": "Revision cursor."
+          "type": "integer"
         },
         "turn_id": {
-          "type": "string",
-          "description": "Conversation ID (t...)."
+          "type": "string"
         },
         "view": {
           "enum": [
             "turns",
-            "turn"
+            "turn","ade_map","ade_room","ade_plan"
           ],
           "type": "string"
         }

@@ -23,7 +23,8 @@ PLATFORMS = {
 }
 FILES = (
     "plugin.json", "mcp_config.json", "sidecars/run-view/sidecar.json",
-    "skills/external-model-subagents/SKILL.md", "harnesses.example.json",
+    "skills/external-model-subagents/SKILL.md", "skills/ade-workspace/SKILL.md",
+    "harnesses.example.json",
     "models.example.json", "http-harnesses.example.json", "README.md",
     "README.zh-CN.md", "ARCHITECTURE.md", "CHANGELOG.md", "LICENSE",
 )

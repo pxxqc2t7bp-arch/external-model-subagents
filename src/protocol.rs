@@ -109,6 +109,13 @@ pub const UI_MIME: &str = "text/html;profile=mcp-app";
 pub fn tools_schema() -> Value {
     serde_json::from_str(&crate::ui_assets::tools()).expect("static tools schema")
 }
+pub(crate) fn ade_status_view(args: &Value) -> bool {
+    matches!(
+        args["view"].as_str(),
+        Some("ade_map" | "ade_room" | "ade_plan")
+    )
+}
+
 pub(crate) const RUN_VIEW_URI: &str = "ui://ext-models/run.html";
 pub(crate) const RUN_VIEW_MIME: &str = "text/html;profile=mcp-app";
 

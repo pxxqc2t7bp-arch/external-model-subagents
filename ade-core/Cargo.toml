@@ -1,0 +1,13 @@
+[package]
+name = "ade-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cross-process store, Quick/Plan workflow, Shared Room, Repo Map, and dual-mode prompt engine for Embedded ADE"
+license = "MIT"
+
+[dependencies]
+serde_json = "1.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

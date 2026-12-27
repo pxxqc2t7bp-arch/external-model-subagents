@@ -8,3 +8,5 @@ harnesses.json
 models.json
 
 /dist/
+vscode-ade/node_modules/
+vscode-ade/out/

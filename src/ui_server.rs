@@ -1,12 +1,11 @@
 use crate::{control, events, stream, task_info, telemetry, ui_preferences};
-#[cfg(unix)]
-use serde_json::json;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -16,6 +15,89 @@ const HEADER_BYTES: u64 = 8192;
 const BODY_BYTES: usize = 64 * 1024;
 const JSON: &str = "application/json; charset=utf-8";
 const HTML: &str = "text/html; charset=utf-8";
+
+struct AdeGateway {
+    cwd: PathBuf,
+    token: String,
+}
+
+fn random_hex() -> String {
+    let mut bytes = [0u8; 16];
+    #[cfg(unix)]
+    let random = File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes));
+    #[cfg(not(unix))]
+    let random: io::Result<()> = Err(io::Error::other("using the standard library random seed"));
+    if random.is_err() {
+        use std::hash::{BuildHasher, RandomState};
+        let seed = RandomState::new();
+        let mix = (
+            ade_core::now_ms(),
+            std::process::id(),
+            bytes.as_ptr() as usize,
+        );
+        for (index, chunk) in bytes.chunks_exact_mut(8).enumerate() {
+            chunk.copy_from_slice(&seed.hash_one((mix, index)).to_ne_bytes());
+        }
+    }
+    let mut hex = String::with_capacity(32);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        write!(hex, "{byte:02x}").expect("writing to a string");
+    }
+    hex
+}
+
+fn is_valid_port(port: &str) -> bool {
+    !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
+}
+
+fn local_ade_host(host: &str) -> bool {
+    ["127.0.0.1", "localhost", "[::1]"].iter().any(|name| {
+        host == *name
+            || host
+                .strip_prefix(name)
+                .and_then(|suffix| suffix.strip_prefix(':'))
+                .is_some_and(is_valid_port)
+    })
+}
+
+fn local_ade_origin(origin: &str) -> bool {
+    origin.strip_prefix("http://").is_some_and(|authority| {
+        authority
+            .rsplit_once(':')
+            .is_some_and(|(host, port)| {
+                matches!(host, "127.0.0.1" | "localhost" | "[::1]") && is_valid_port(port)
+            })
+    }) || origin.starts_with("vscode-webview://")
+}
+
+fn token_matches(expected: &str, supplied: &str) -> bool {
+    let supplied = supplied.as_bytes();
+    let mut mismatch = expected.len() ^ supplied.len();
+    for (index, byte) in expected.bytes().enumerate() {
+        mismatch |= usize::from(byte ^ supplied.get(index).copied().unwrap_or(0));
+    }
+    std::hint::black_box(mismatch) == 0
+}
+
+impl AdeGateway {
+    fn page(&self) -> Body {
+        let nonce = random_hex();
+        let mut html = crate::ui_assets::ade().replace("__ADE_NONCE__", &nonce);
+        if html.contains("__ADE_BOOTSTRAP_TOKEN__") {
+            html = html.replace("__ADE_BOOTSTRAP_TOKEN__", &self.token);
+        } else {
+            let script = format!(
+                "<script nonce=\"{nonce}\">window.__ADE_BOOTSTRAP_TOKEN__=\"{}\";</script>",
+                self.token
+            );
+            let offset = html.find("</head>").unwrap_or(0);
+            html.insert_str(offset, &script);
+        }
+        let csp = format!("default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'nonce-{nonce}'; connect-src 'self' http://127.0.0.1:* http://localhost:*; frame-ancestors 'self' vscode-webview:;");
+        Body::AdeHtml(html, csp)
+    }
+}
 
 pub struct UiServer(TcpListener);
 
@@ -29,9 +111,21 @@ impl UiServer {
     }
 
     pub fn serve(self) -> io::Result<()> {
-        self.serve_mode(false)
+        let gateway = AdeGateway {
+            cwd: std::env::current_dir()?,
+            token: random_hex(),
+        };
+        self.serve_with(Some(Arc::new(gateway)), false)
     }
     pub(crate) fn serve_mode(self, scoped: bool) -> io::Result<()> {
+        if scoped {
+            self.serve_with(None, true)
+        } else {
+            self.serve()
+        }
+    }
+
+    fn serve_with(self, gateway: Option<Arc<AdeGateway>>, scoped: bool) -> io::Result<()> {
         let connections = Arc::new(AtomicUsize::new(0));
         for stream in self.0.incoming() {
             let stream = stream?;
@@ -46,10 +140,11 @@ impl UiServer {
             stream.set_read_timeout(Some(Duration::from_secs(5)))?;
             connections.fetch_add(1, Ordering::Relaxed);
             let active = connections.clone();
+            let gateway = gateway.clone();
             if let Err(err) = thread::Builder::new()
                 .stack_size(control::THREAD_STACK)
                 .spawn(move || {
-                    let (head_only, result) = request(&stream, scoped);
+                    let (head_only, result) = request(&stream, scoped, gateway.as_deref());
                     if let Err(err) = respond(stream, head_only, result) {
                         eprintln!("ui response: {err}");
                     }
@@ -65,12 +160,31 @@ impl UiServer {
 }
 
 pub fn serve(port: u16) -> i32 {
+    serve_workspace(port, Path::new("."), false)
+}
+
+pub fn serve_workspace(port: u16, cwd: &Path, handshake: bool) -> i32 {
     let result = bind(port).and_then(|server| {
-        eprintln!(
-            "ext-models-mcp ui listening on http://{}",
-            server.local_addr()?
-        );
-        server.serve()
+        let addr = server.local_addr()?;
+        let gateway = Arc::new(AdeGateway {
+            cwd: cwd.canonicalize()?,
+            token: random_hex(),
+        });
+        if handshake {
+            let mut stdout = io::stdout().lock();
+            writeln!(
+                stdout,
+                "{}",
+                json!({"port":addr.port(),"token":gateway.token,
+                "url":format!("http://127.0.0.1:{}/ade",addr.port())})
+            )?;
+            stdout.flush()?;
+            if let Err(err) = crate::ade::reconcile_workspace(&gateway.cwd) {
+                eprintln!("ADE startup reconciliation: {err}");
+            }
+        }
+        eprintln!("ext-models-mcp ui listening on http://{addr}");
+        server.serve_with(Some(gateway), false)
     });
     if let Err(err) = result {
         eprintln!("ext-models-mcp ui: {err}");
@@ -82,6 +196,7 @@ pub fn serve(port: u16) -> i32 {
 enum Body {
     Json(Value),
     Html(String),
+    AdeHtml(String, String),
     File(File),
 }
 type Failure = (u16, String);
@@ -90,6 +205,9 @@ type Response = Result<Body, Failure>;
 fn respond(stream: TcpStream, head_only: bool, result: Response) -> io::Result<()> {
     let (status, body) = match result {
         Ok(body) => (200, body),
+        Err((403, reason)) if reason == "forbidden" => {
+            (403, Body::Json(json!({"error":"forbidden"})))
+        }
         Err((status, reason)) => (status, Body::Json(object!("ok":false,"reason":reason))),
     };
     let phrase = match status {
@@ -104,11 +222,13 @@ fn respond(stream: TcpStream, head_only: bool, result: Response) -> io::Result<(
         _ => "Internal Server Error",
     };
     let mut out = BufWriter::new(stream);
-    let (data, content_type) = match body {
-        Body::Json(value) => (serde_json::to_vec(&value)?, JSON),
-        Body::Html(html) => (html.into_bytes(), HTML),
+    let (data, content_type, csp) = match body {
+        Body::Json(value) => (serde_json::to_vec(&value)?, JSON, None),
+        Body::Html(html) => (html.into_bytes(), HTML, None),
+        Body::AdeHtml(html, csp) => (html.into_bytes(), HTML, Some(csp)),
         Body::File(mut file) => {
             headers(&mut out, status, phrase, HTML, file.metadata()?.len())?;
+            out.write_all(b"\r\n")?;
             if !head_only {
                 io::copy(&mut file, &mut out)?;
             }
@@ -116,6 +236,10 @@ fn respond(stream: TcpStream, head_only: bool, result: Response) -> io::Result<(
         }
     };
     headers(&mut out, status, phrase, content_type, data.len() as u64)?;
+    if let Some(csp) = csp {
+        write!(out, "Content-Security-Policy: {csp}\r\n")?;
+    }
+    out.write_all(b"\r\n")?;
     if !head_only {
         out.write_all(&data)?;
     }
@@ -129,20 +253,25 @@ fn headers(
     content_type: &str,
     len: u64,
 ) -> io::Result<()> {
-    write!(out, "HTTP/1.1 {status} {phrase}\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+    write!(out, "HTTP/1.1 {status} {phrase}\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nConnection: close\r\n")
 }
 
 fn bad(err: impl std::fmt::Display) -> Failure {
     (400, err.to_string())
 }
 
-fn request(stream: &TcpStream, scoped: bool) -> (bool, Response) {
+fn request(stream: &TcpStream, scoped: bool, gateway: Option<&AdeGateway>) -> (bool, Response) {
     let mut head_only = false;
-    let res = parse_and_route(stream, &mut head_only, scoped);
+    let res = parse_and_route(stream, &mut head_only, scoped, gateway);
     (head_only, res)
 }
 
-fn parse_and_route(stream: &TcpStream, head_only: &mut bool, scoped: bool) -> Response {
+fn parse_and_route(
+    stream: &TcpStream,
+    head_only: &mut bool,
+    scoped: bool,
+    gateway: Option<&AdeGateway>,
+) -> Response {
     let mut reader = BufReader::new(stream);
     let mut header = Vec::new();
     let mut limited = (&mut reader).take(HEADER_BYTES);
@@ -166,9 +295,15 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool, scoped: bool) -> Re
         return Err(bad("invalid request line"));
     };
     *head_only = method == "HEAD";
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let ade_route = path.strip_prefix("/api/ade/");
+    let ade_request = gateway.is_some() && (ade_route.is_some() || path == "/ade");
+    let forbidden = || (403, "forbidden".into());
     let mut length = None;
     let mut host = None;
     let mut origin = None;
+    let mut action = None;
+    let mut token = None;
     let mut monitor_header = false;
     let mut resume_header = false;
     for line in lines.take_while(|line| !line.is_empty()) {
@@ -183,20 +318,63 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool, scoped: bool) -> Re
             return Err(bad("Transfer-Encoding not supported"));
         } else if key.eq_ignore_ascii_case("Host") {
             if host.replace(value).is_some() {
-                return Err((403, "duplicate Host".into()));
+                return Err(if ade_request {
+                    forbidden()
+                } else {
+                    (403, "duplicate Host".into())
+                });
             }
-        } else if key.eq_ignore_ascii_case("Origin") && origin.replace(value).is_some() {
-            return Err((403, "duplicate Origin".into()));
+        } else if key.eq_ignore_ascii_case("Origin") {
+            if origin.replace(value).is_some() {
+                return Err(if ade_request {
+                    forbidden()
+                } else {
+                    (403, "duplicate Origin".into())
+                });
+            }
         } else if key.eq_ignore_ascii_case("X-Ext-Models-Action") {
+            if action.replace(value).is_some() && ade_request {
+                return Err(forbidden());
+            }
             monitor_header = value == "monitor";
             resume_header = value == "resume";
+        } else if key.eq_ignore_ascii_case("X-Ext-Models-Token")
+            && token.replace(value).is_some()
+            && ade_request
+        {
+            return Err(forbidden());
         }
+    }
+    if let Some(gateway) = gateway.filter(|_| ade_request) {
+        if !host.is_some_and(local_ade_host)
+            || origin.is_some_and(|origin| !local_ade_origin(origin))
+        {
+            return Err(forbidden());
+        }
+        let reading = matches!(method, "GET" | "HEAD");
+        if let Some(route) = ade_route {
+            if !reading
+                && (action != Some("ade")
+                    || !token.is_some_and(|token| token_matches(&gateway.token, token)))
+            {
+                return Err(forbidden());
+            }
+            let body = read_body(&mut reader, length)?;
+            return crate::ade::http(&gateway.cwd, method, route, query, &body)
+                .map(Body::Json)
+                .map_err(ade_error);
+        }
+        return if reading {
+            Ok(gateway.page())
+        } else {
+            Err((404, "route not found".into()))
+        };
     }
     let local_host = host.is_none_or(|h| {
         let (name, port) = h
             .split_once(':')
             .map_or((h, None), |(name, port)| (name, Some(port)));
-        matches!(name, "127.0.0.1" | "localhost") && port.is_none_or(|p| p.parse::<u16>().is_ok())
+        matches!(name, "127.0.0.1" | "localhost") && port.is_none_or(is_valid_port)
     });
     let allowed_origin = |orig: &str| {
         orig.starts_with("plugin://")
@@ -247,13 +425,31 @@ fn parse_and_route(stream: &TcpStream, head_only: &mut bool, scoped: bool) -> Re
     {
         return Err((403, "missing monitor action header".into()));
     }
+    let body = read_body(&mut reader, length)?;
+    route(method, target, &body)
+}
+
+fn read_body(reader: &mut impl Read, length: Option<usize>) -> Result<Vec<u8>, Failure> {
     let length = length.unwrap_or(0);
     if length > BODY_BYTES {
         return Err((413, "body exceeds 64 KiB".into()));
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).map_err(bad)?;
-    route(method, target, &body)
+    Ok(body)
+}
+
+fn ade_error(err: ade_core::AdeError) -> Failure {
+    use ade_core::AdeErrorKind;
+    let status = match err.kind {
+        AdeErrorKind::InvalidInput => 400,
+        AdeErrorKind::Forbidden | AdeErrorKind::ScopeViolation => 403,
+        AdeErrorKind::NotFound => 404,
+        AdeErrorKind::Conflict => 409,
+        AdeErrorKind::BudgetExceeded => 413,
+        AdeErrorKind::Io | AdeErrorKind::Internal => 500,
+    };
+    (status, err.to_string())
 }
 
 fn monitor_error(err: io::Error) -> Failure {

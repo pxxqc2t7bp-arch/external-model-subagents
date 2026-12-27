@@ -251,12 +251,17 @@ fn spawn_tool_call(
         && tool_name == "dispatch"
         && args.is_object()
         && args.get("manage_run").is_none()
+        && args.get("ade").is_none()
         && args.get("background").is_none()
         && crate::observation::background(&args)
     {
         args["background"] = true.into();
     }
-    if tool_name == "dispatch" && args.is_object() && args.get("manage_run").is_none() {
+    if tool_name == "dispatch"
+        && args.is_object()
+        && args.get("manage_run").is_none()
+        && args.get("ade").is_none()
+    {
         args.as_object_mut().unwrap().remove("parent_call_id");
         if !broker {
             crate::delegation::configure(&mut args);
@@ -315,6 +320,20 @@ fn spawn_tool_call(
             let outcome =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     match tool_name.as_str() {
+                        tool if (tool == "dispatch" && args.get("ade").is_some())
+                            || (tool == "status" && crate::protocol::ade_status_view(&args)) =>
+                        {
+                            let result = if tool == "dispatch" {
+                                crate::ade::mcp_dispatch(&args)
+                            } else {
+                                crate::ade::mcp_status(&args)
+                            };
+                            let error = result.is_err();
+                            let data = result.unwrap_or_else(|err| json!({"error":err.to_json()}));
+                            let text = data.to_string();
+                            structured = Some(data);
+                            (error, text)
+                        }
                         #[cfg(unix)]
                         "dispatch" if args.get("manage_run").is_none() && broker => {
                             let _guard = match try_admit_dispatch(&args) {
