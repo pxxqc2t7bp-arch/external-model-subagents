@@ -65,7 +65,59 @@ const html = require('node:fs').readFileSync(process.argv[2] || 'ui/run.html', '
     assert.deepEqual(log[0].params.appCapabilities.availableDisplayModes, ['inline', 'fullscreen']);
     assert.equal(log.filter(m => m.method === 'ui/notifications/initialized').length, 1);
     assert.equal(log.find(m => m.method === 'ui/request-display-mode').params.mode, 'fullscreen');
-    console.log('Handshake and display modes passed');
+    const layoutPage = await browser.newPage();
+    await layoutPage.evaluate(html => {
+      const frame = document.createElement('iframe');
+      frame.sandbox = 'allow-scripts';
+      window.messages = [];
+      window.send = payload => frame.contentWindow.postMessage({ jsonrpc: '2.0', ...payload }, '*');
+      window.onmessage = ({ source, data }) => {
+        if (source !== frame.contentWindow) return;
+        messages.push(data);
+        if (data.method === 'ui/initialize') {
+          send({ id: data.id, result: { hostContext: { displayMode: 'inline' } } });
+        }
+      };
+      frame.srcdoc = html;
+      document.body.append(frame);
+    }, html);
+    await layoutPage.waitForFunction(() => messages.some(m => m.method === 'ui/notifications/initialized'), null, { timeout: 5000 });
+    const layoutFrame = layoutPage.frames()[1];
+    await layoutPage.evaluate(() => {
+      send({ method: 'ui/notifications/tool-input', params: { arguments: { prompt: '检查运行记录' } } });
+    });
+    await layoutFrame.getByText('正在等待运行目标…').waitFor({ timeout: 2000 });
+    const resize = (width, height) => layoutPage.locator('iframe').evaluate((el, size) => {
+      [el.width, el.height] = size;
+    }, [width, height]);
+    for (const [w, h] of [[320, 150], [736, 224]]) {
+      await resize(w, h);
+      assert.equal(await layoutFrame.locator('#composer').isHidden(), true);
+      assert.equal(await layoutFrame.locator('#waiting').evaluate(el =>
+        el.scrollHeight <= el.clientHeight && el.getBoundingClientRect().bottom <= innerHeight), true);
+    }
+    async function respond(name, structuredContent) {
+      await layoutPage.waitForFunction(name => messages.some(m => m.params?.name === name), name, { timeout: 2000 });
+      await layoutPage.evaluate(({ name, structuredContent }) =>
+        send({ id: messages.find(m => m.params?.name === name).id, result: { structuredContent } }),
+      { name, structuredContent });
+    }
+    await respond('run_attach', { runs: [{ call_id: 'c123_1', status: 'running' }] });
+    await respond('run_events', { events: [
+      { type: 'started', seq: 1, t: 0, harness: 'codex', steering: 'live' },
+      { type: 'message', seq: 2, t: 500, text: '正在检查' }
+    ], done: false });
+    await layoutFrame.locator('#draft').fill('第一行\n第二行\n第三行', { timeout: 2000 });
+    for (const [w, h] of [[736, 224], [320, 224], [320, 150], [720, 520]]) {
+      await resize(w, h);
+      assert.equal(await layoutFrame.locator('.transcript').evaluate(el => {
+        const log = el.getBoundingClientRect();
+        const footer = document.querySelector('footer').getBoundingClientRect();
+        return log.height >= (innerHeight === 150 ? 48 : 64) && log.bottom <= footer.top && footer.bottom <= innerHeight &&
+          document.documentElement.scrollWidth <= innerWidth;
+      }), true, `timeline and composer must fit at ${w}×${h}`);
+    }
+    console.log('Handshake, display modes and inline card layout passed');
   } finally {
     await browser.close();
   }

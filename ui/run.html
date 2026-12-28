@@ -86,11 +86,15 @@
   .section-heading { flex: none; gap: 7px; padding-block: 11px 6px; }
   .section-heading h2 { font-size: 12px; font-weight: 600; margin: 0; }
   #count { color: var(--muted); font: 10px/15px var(--mono); background: var(--chrome); border: 1px solid var(--line); border-radius: 5px; padding-inline: 5px; }
-  main { position: relative; flex: 1; min-height: 0; }
+  /* A small host can scroll the card, but must never collapse the event log. */
+  main { position: relative; flex: 1; min-height: 64px; }
   .transcript, #waiting { height: 100%; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
   .transcript:focus-visible { outline-offset: -2px; }
   .transcript > [role="log"] { padding-block: 4px 10px; }
-  #waiting { padding-block: 12px; color: var(--muted); }
+  body:has(#waiting:not([hidden])) :is(.overview, .section-heading, footer:has(#notice:empty)) { display: none; }
+  #waiting { display: flex; flex-direction: column; padding-block: 10px; overflow-wrap: anywhere; }
+  #waiting .identity { flex: none; margin-block: auto; justify-content: center; }
+  #waiting-text { color: var(--muted); }
   #report, .guide, pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   #report:not(:empty) { margin-block-start: 10px; color: var(--ink); }
   .entry { display: grid; grid-template-columns: 37px 18px minmax(0, 1fr); column-gap: 9px; position: relative; align-items: start; }
@@ -166,9 +170,40 @@
     .section-heading { padding-block: 7px 4px; }
   }
   @media (max-width: 360px) {
-    .agent-mark { display: none; }
+    .overview .agent-mark { display: none; }
     .shortcut { visibility: hidden; }
     .tool-preview { display: none; }
+  }
+  @media (max-height: 320px) {
+    .overview-inner { padding-block: 6px; }
+    .meta { flex-wrap: nowrap; }
+    #call-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .section-heading, .shortcut { display: none; }
+    .footer-inner { padding-block: 6px; }
+    #composer { display: flex; align-items: center; gap: 8px; padding-block: 4px; }
+    textarea { min-width: 0; max-height: 20dvh; }
+    .composer-tools { flex: none; margin: 0; }
+  }
+  @media (max-width: 560px) and (max-height: 320px) {
+    .workbench:has(#tabs:not([hidden])) .view-name { display: none; }
+    #tabs { order: 0; width: auto; min-width: 0; flex: 1; margin-inline: -12px 6px; border-top: 0; }
+  }
+  /* Some hosts initially give the inline view only 150px. Share the header row. */
+  @media (max-height: 204px) {
+    body:has(#waiting[hidden]):has(#tabs[hidden]) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-rows: auto 1fr auto;
+      grid-template-areas: "overview actions" "log log" "footer footer";
+    }
+    .workbench { grid-area: actions; }
+    body:has(#waiting[hidden]) .workbench:has(#tabs[hidden]) { padding-inline-start: 0; background: var(--editor); }
+    body:has(#waiting[hidden]) .view-name { display: none; }
+    .overview { grid-area: overview; }
+    .overview-inner, .footer-inner { padding-block: 4px; }
+    main { grid-area: log; min-height: 48px; }
+    footer { grid-area: footer; }
+    textarea { max-height: 23px; }
   }
   @media (forced-colors: active) {
     #tabs [aria-selected="true"] { border-top: 2px solid Highlight; }
@@ -188,7 +223,7 @@
     <div class="identity">
       <span class="agent-mark"><span data-icon="agent"></span></span>
       <div class="identity-copy">
-        <h1 id="task">子代理调度</h1>
+        <h1 id="task"></h1>
         <div class="meta"><span id="harness"></span><span id="model"></span><span id="call-id" title="调用 ID"></span></div>
       </div>
     </div>
@@ -206,13 +241,22 @@
 </section>
 <div class="section-heading measure"><h2 id="timeline-title">事件时间线</h2><span id="count" title="时间线条目数" hidden></span></div>
 <main id="timeline" aria-labelledby="timeline-title">
-  <div id="waiting" class="measure"><span id="waiting-text" role="status">正在连接主机…</span><div id="report"></div></div>
+  <div id="waiting" class="measure">
+    <div class="identity">
+      <span class="agent-mark"><span data-icon="agent"></span></span>
+      <div class="identity-copy">
+        <h1>子代理调度</h1>
+        <span id="waiting-text" role="status">正在连接主机…</span>
+      </div>
+    </div>
+    <div id="report"></div>
+  </div>
   <button id="new" hidden><span data-icon="down"></span>新消息</button>
 </main>
 <footer>
   <div class="footer-inner measure">
     <div id="connection" role="status"></div><div id="notice" role="status"></div>
-    <form id="composer">
+    <form id="composer" hidden>
       <textarea id="draft" rows="1" aria-label="引导子代理" title="Enter 发送，Shift+Enter 换行" placeholder="等待目标连接…" disabled></textarea>
       <div class="composer-tools">
         <span class="delivery"><span data-icon="route"></span><span id="delivery">等待连接</span></span>
@@ -672,6 +716,10 @@ function newRun(summary, index, multi) {
   runs.set(run.id, run);
   return run;
 }
+function showCallId(id) {
+  $('call-id').textContent = id;
+  $('call-id').title = '调用 ID · ' + id;
+}
 function select(run) {
   if (active === run) return;
   if (active) {
@@ -684,7 +732,7 @@ function select(run) {
   active = run;
   $('task').textContent = run.task;
   $('task').title = run.task;
-  $('call-id').textContent = run.id;
+  showCallId(run.id);
   run.panel.hidden = false;
   if (run.tab) {
     run.tab.tabIndex = 0;
@@ -693,8 +741,8 @@ function select(run) {
   if (run.follow) run.panel.scrollTop = run.panel.scrollHeight;
   $('confirm').hidden = true;
   $('draft').value = run.draft;
-  sizeDraft();
   refresh();
+  sizeDraft();
 }
 $('tabs').addEventListener('keydown', event => {
   const all = [...runs.values()];
@@ -872,7 +920,7 @@ function refresh() {
   $('cancel').disabled = !running || run.cancelRequested;
   if ($('cancel').disabled) $('confirm').hidden = true;
   $('new').hidden = !run?.unread;
-  $('composer').hidden = !!run?.done;
+  $('composer').hidden = !run || run.done;
   $('handoff').hidden = !run?.done;
   showSession(run?.session);
   $('continue-session').hidden = !run?.session?.canContinue || !['timeout', 'failed'].includes(state);
@@ -1004,7 +1052,7 @@ $('continue-session').onclick = async () => {
     runs.set(run.id, run);
     Object.assign(run, {seq: 0, start: performance.now(), duration: undefined, done: false,
       status: 'running', session: null, cancelRequested: false, lastMessage: '', group: null});
-    if (run === active) $('call-id').textContent = call_id;
+    if (run === active) showCallId(call_id);
     poll(run);
   } catch (error) {
     run.notice = '无法继续执行。' + error.message;
