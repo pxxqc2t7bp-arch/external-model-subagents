@@ -34,14 +34,16 @@
 
 ## 让执行器自行调用下级
 
-在 Unix 本地 stdio 插件的单目标新任务中选择一种方式。显式指定 `mode=plan`、`capabilities=code` 时，插件优先读取宿主 `capabilities.experimental.subagentMonitor.crossProcessDelegation`。未声明时参考跟踪与收取能力或已识别的客户端名。自动路由按本机可用的 Claude 和 Freehand 交替选择。未知宿主且没有能力声明时不自动开启。可用 `EXT_MODELS_DELEGATION=off` 关闭自动路由。显式路由和原生 reader 优先。只要 Claude 流中出现明确的 Agent 或 Task 事件，插件就会跟踪。异步启动回执只表示已启动，实际结束以关联的 task_notification 为准。
+在 Unix 本地 stdio 插件的单目标新任务（或 `swarm.type="orchestrator"` 的 `executor` 阶段）中选择一种方式。父级任务现已支持 `codex`、`claude`、`freehand` 三种执行器，并支持 `mode="plan" | "write"`（可同时搭配 `worktree: true`、`allowed_paths`、`verify_profile` 交付门禁）及 `capabilities="code"`。显式指定 `mode="plan"`、`capabilities="code"` 且未传路由时，插件优先读取宿主 `capabilities.experimental.subagentMonitor.crossProcessDelegation`；未声明时参考跟踪与收取能力或已识别的客户端名，自动路由仅在本机已安装的 Claude 与 Freehand 之间交替。显式 `delegate_to` 支持 `codex`、`claude` 和 `freehand`。未知宿主且没有能力声明时不自动开启，可用 `EXT_MODELS_DELEGATION=off` 关闭自动路由；显式 `delegate_to` 路由和 `native_reader` 优先。
+
+所有经受控 Unix Socket 派生的子代理均由插件强制锁定为只读 `mode="plan"`（其中 `codex` 与 `claude` 子节点自动强制 `keep_session=false` 即弃会话，不污染本地历史会话列表）。若配置了 `leaf_mcps`（如浏览器调试、网页抓取或文档检索 MCP，禁止递归传入 `ext-models-mcp` 或 `hub`），外部窄 MCP **仅挂载在末级叶子节点**，中间层与编码父节点保持零外部 MCP；叶子输出优先提取 `LEAF_SUMMARY:` 并经首尾有界蒸馏（附带 `[leaf_id=... | artifact=...]` 指针）后再回传父级，避免冗长 DOM / Fetch 流撑爆父级上下文。只要 Claude 流中出现明确的 Agent 或 Task 事件，插件就会跟踪；异步启动回执只表示已启动，实际结束以关联的 task_notification 为准。
 
 - Claude 原生只读示例 `{"harness":"claude","mode":"plan","capabilities":"code","native_reader":true,"prompt":"请让 reader 读取 README.md 第一段并总结。"}`。Claude 可用 Agent 和 Read，专用 reader 只配置 Read。
-- 跨进程示例 `{"harness":"freehand","mode":"plan","capabilities":"code","delegate_to":["claude","claude"],"timeout_ms":180000,"prompt":"请委派给下一级，并让它再委派一次，由末级读取 README.md 第一段并返回摘要。"}`。调用方只发一次 dispatch。列表指定允许的执行器顺序，实际是否委派取决于模型。Claude 通过专用 MCP 工具请求下级，Freehand 通过 Bash 启动插件的 delegate 命令。末级 Claude 限定 Read。Freehand 沿用其 plan 模式和原有沙箱。
+- 跨进程与写模式父级委派示例 `{"harness":"codex","mode":"write","worktree":true,"allowed_paths":["src"],"delegate_to":["claude","codex"],"leaf_mcps":["chrome-devtools"],"timeout_ms":180000,"prompt":"先派只读子代理核对接口与页面状态，再在当前隔离工作树内完成最小修复。"}`。调用方只发一次 dispatch；`delegate_to` 列表指定每跳允许的执行器顺序，实际是否委派取决于模型。Claude 通过专用 MCP 工具 `mcp__subagents__delegate` 请求下级，Codex 与 Freehand 通过 Bash 调用 `"$EXT_MODELS_CHILD_BIN" delegate --batch` 启动下级。末级未挂载 `leaf_mcps` 的 Claude 限定 Read；Freehand 子节点沿用其 `plan` 模式和原有沙箱。
 
 ## 动态调度
 
-Claude 的 delegate 接受任务字符串或字符串数组，Freehand 可用 `delegate --batch "任务一" "任务二"`。同一父节点可根据上批结果再次调用。批内结果按提交顺序返回，任一子任务失败会标记该批失败。所有分支共享整树预算，申请一批时一次扣除全部名额，失败不退回。
+Claude 的 `delegate` MCP 工具接受单个任务字符串或字符串数组；Codex 与 Freehand 可用 `"$EXT_MODELS_CHILD_BIN" delegate --batch "任务一" "任务二"` 并行派发只读子批次。同一父节点可根据上批蒸馏结果再次调用。批内结果按提交顺序返回，任一子任务失败会标记该批失败。所有分支共享整树预算，申请一批时一次扣除全部名额，失败不退回。
 
 | 环境变量 | 默认 | 作用 |
 |---|---|---|

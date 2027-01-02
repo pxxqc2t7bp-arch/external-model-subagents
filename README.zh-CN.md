@@ -10,6 +10,8 @@
   - **`panel`（评审团）**：多模型并行审查/分析，基于置信度加权的 `SWARM_VOTE` 共识裁决，容忍单节点局部失败。
   - **`pipeline`（流水线）**：多阶段串行工作流（`analyze -> refine -> verify`），支持单遍有界模板变量展开（`{task}`、`{prev_output}`、`{context.<stage>}`）与输出校验器（`non_empty`、`json_valid`、`contains`、`min_chars`）。
   - **`debate`（对抗辩论）**：多轮 `proposer`（正方）与 `challenger`（反方）交叉质询，最后由独立 `judge`（裁判）模型给出裁决。
+  - **`dag`（有向无环图）**：1–8 节点依赖图并发调度，多写节点自动隔离 Worktree，父边输出 `1 KiB` 有界蒸馏摘要并按分支精准剪枝失败后代。
+  - **`orchestrator`（三级双模型编排）**：回合内闭环状态机——第 1 级只读 `planner` 探路（纯问答/审查通过 `ORCHESTRATOR_DIRECT_ANSWER:` 零成本短路，编码任务生成结构化计划并单调收窄 `allowed_paths`）↔ 第 2 级隔离 Worktree `executor` 编码与 0-Token `verify_profile` 门禁验收 ↔ 可选第 3 级 Unix 只读即弃 `leaf` 原子子任务委派（支持 `leaf.mcps` 仅在末级挂载窄 MCP）；遇摩擦或验收失败时仅携带五要素有界证据卡 `DistilledReceipt` 自动回退重规划（`max_replans` `0..=3`，支持 `carry_patch`）。
 - **丰富的 CLI + 零凭据泄露 HTTP 生态**：
   - 内置 `codex`、`claude`、`trae`、`zcode`、`deepseek`（CLI + R1 推理 HTTP 回退）、`kimi`（CLI + Moonshot HTTP 回退）及 `pi`（HTTP SSE）适配器。
   - 支持声明式扩展 `harnesses.json`（自定义 CLI）与 `http-harnesses.json`（`openai_sse` / `anthropic_sse`，通过 `curl -K -` 标准输入传递鉴权头——进程 `argv` 与子进程环境变量中零 API Key 暴露）。
@@ -32,8 +34,8 @@
 ```mermaid
 flowchart TD
     Host["主代理 (Master Orchestrator) / CLI 用户"] -->|"stdio JSON-RPC (dispatch, status) / CLI 参数"| Entry["1. 入口与协议层 (main.rs, mcp_server.rs, protocol.rs)"]
-    Entry -->|"边界一次性校验请求 + cancel / deadline"| Orch["2. 编排、Swarm 与路由层 (harness/mod.rs, harness/catalog.rs, swarm/*)"]
-    Orch -->|"Panel / Pipeline / Debate 进程内协作"| Orch
+    Entry -->|"边界一次性校验请求 + cancel / deadline"| Orch["2. 编排、Swarm 与路由层 (harness/mod.rs, harness/catalog.rs, swarm/*, delegation.rs)"]
+    Orch -->|"Panel / Pipeline / Debate / DAG / Orchestrator"| Orch
     Orch -->|"四阶段正交流水线"| Adapters["3. 适配器层 (codex, claude, trae, zcode, deepseek, kimi, pi, custom, http_client)"]
     Adapters -->|"CommandSpec (argv, stdin, env_remove, temp_files)"| Infra["4. 沙箱、流控与内存底座 (sandbox.rs, stream.rs, alloc_cap.rs, error.rs, metrics.rs, observability.rs)"]
 ```
@@ -43,7 +45,7 @@ flowchart TD
 | 层级 | 核心模块 | 关键职责 |
 | :--- | :--- | :--- |
 | **1. 入口与协议层** | `src/main.rs`, `src/mcp_server.rs`, `src/protocol.rs`, `src/debug_cli.rs` | 解析 CLI 参数与有界 JSON-RPC 2.0 请求帧（`<= 512 KiB`），严格只暴露 `dispatch` 与 `status` 两个 MCP 工具；通过 `Condvar` 管理可即时唤醒回收的 `5s` 进度心跳线程，并在收到 `notifications/cancelled` 或 `stdin` EOF 时终止全部在途子进程组。 |
-| **2. 编排、Swarm 与路由层** | `src/harness/mod.rs`, `src/harness/catalog.rs`, `src/swarm/*` | 在入口处一次性完成入参校验（`SwarmSpec`、`DispatchEnv`）；执行严格保版本的 `(harness, provider, model)` 路由（拒绝静默降级模型版本）；编排进程内 `panel`（`thread::scope` + 加权共识）、`pipeline`（`128 KiB` 有界单遍模板 + 校验器）与 `debate`（正反方对抗 + 裁判）。 |
+| **2. 编排、Swarm 与路由层** | `src/harness/mod.rs`, `src/harness/catalog.rs`, `src/swarm/*`, `src/delegation.rs` | 在入口处一次性完成入参校验（`SwarmSpec`、`DispatchEnv`）；执行严格保版本的 `(harness, provider, model)` 路由（拒绝静默降级模型版本）；编排进程内 `panel`、`pipeline`、`debate`、`dag` 与 `orchestrator`（规划/执行双模型状态机、跨层结构化蒸馏与 Unix 受控只读叶子委派）。 |
 | **3. 正交适配器层** | `src/harness/{codex,claude,trae,zcode,deepseek,kimi,pi,custom,http_client}.rs` | 所有 CLI 与 HTTP SSE 通道统一实现四阶段 `CommandSpec` 流水线：`build_base` → `apply_headless_guard`（剔除钩子、弹窗与自递归 MCP）→ `apply_project_rules`（`smart` \| `on` \| `off`）→ `apply_capabilities`（`code` \| `mcps` \| `full`），并按行有界解析流式输出。 |
 | **4. 沙箱、流控与内存底座** | `src/sandbox.rs`, `src/stream.rs`, `src/alloc_cap.rs`, `src/error.rs`, `src/metrics.rs`, `src/usage.rs`, `src/observability.rs` | 强制执行 `#[global_allocator]` 硬堆内存上限（`EXT_MODELS_MAX_HEAP_MB`，常驻按 `4 MiB` 门禁测试）、`JobPermit` 并发信号量、`-SIGTERM -> -SIGKILL` 进程组看门狗（`ChildGuard`）、不触碰原仓库 `.git/index` 的脏工作区感知 `WorktreeSession` 与 `O(1)` 流式 `.patch` 导出、`0o600` + `O_NOFOLLOW` 安全文件写入、扁平 `RichError`（6 种错误类型）及无锁指标统计。 |
 
@@ -78,9 +80,13 @@ flowchart TD
 
 用 `ext-models-mcp ui [--port N]` 启动仅监听本机的 Sidecar（宿主也可通过 `ANTIGRAVITY_SIDECAR_WEB_PORT` 指定端口），用 `ext-models-mcp watch <call_id>` 在终端跟踪单个 worker。非 Unix 平台的 Sidecar 仅读取磁盘事件日志，不提供控制操作。子进程不继承 `ANTIGRAVITY_*` 和 `AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP`；默认禁止递归派发，可用 `EXT_MODELS_MAX_DEPTH` 显式放开有限层数。
 
-并行目标用 `--targets <json|file>`，评审团、流水线、辩论或 DAG 用 `--swarm <json|file>`。通过 **+ → Subagents** 可重开最新会话，`status({view:"turns", cwd:"/项目路径"})` 可查看该工作区最近八次会话。`t…` 标识整次会话，`c…` 用于单个 worker 的产物和交接。
+并行目标用 `--targets <json|file>`，评审团、流水线、辩论、DAG 或三级编排（`orchestrator`）用 `--swarm <json|file>`。通过 **+ → Subagents** 可重开最新会话，`status({view:"turns", cwd:"/项目路径"})` 可查看该工作区最近八次会话。`t…` 标识整次会话，`c…` 用于单个 worker 的产物和交接。
 
-示例：`{"type":"dag","nodes":[{"id":"design","harness":"codex"},{"id":"review","depends_on":["design"],"agent":{"harness":"claude"},"prompt":"评审 {task}"}]}`。支持 1–8 个节点，ID 须匹配 `[a-z0-9_-]{1,32}`。仅就绪节点参与调度，并发受 `EXT_MODELS_MAX_JOBS` 限制。执行、`output_validation` 或交付门禁失败只剪枝后代，独立分支继续。节点可覆盖 `mode`、`worktree`、`allowed_paths`、`scope_mode`、`verify_profile`；多节点图中的 write/full 节点使用隔离工作树。每个直接父节点仅提供最多 1 KiB 的正文、截断的 diff stat、交付状态和供查询产物的 call ID。`{context.ID}`、`{prev_output}` 引用摘要，不展开完整产物；**上游补丁尚未自动合入当前工作区**。
+DAG 示例：`{"type":"dag","nodes":[{"id":"design","harness":"codex"},{"id":"review","depends_on":["design"],"agent":{"harness":"claude"},"prompt":"评审 {task}"}]}`。支持 1–8 个节点，ID 须匹配 `[a-z0-9_-]{1,32}`。仅就绪节点参与调度，并发受 `EXT_MODELS_MAX_JOBS` 限制。执行、`output_validation` 或交付门禁失败只剪枝后代，独立分支继续。节点可覆盖 `mode`、`worktree`、`allowed_paths`、`scope_mode`、`verify_profile`；多节点图中的 write/full 节点使用隔离工作树。每个直接父节点仅提供最多 1 KiB 的蒸馏正文、截断的 diff stat、交付状态和供查询产物的 call ID。`{context.ID}`、`{prev_output}` 引用摘要，不展开完整产物；**上游补丁尚未自动合入当前工作区**。
+
+Orchestrator 示例：`{"type":"orchestrator","planner":{"harness":"claude","role":"architect"},"executor":{"harness":"codex","role":"implementer"},"leaf":{"route":["claude","codex"],"mcps":["chrome-devtools"]},"max_replans":2,"carry_patch":false}`。Phase 1 由只读 `planner` 探路（纯问答以 `ORCHESTRATOR_DIRECT_ANSWER:` 直接返回且不启动 `executor`；编码任务输出 `ORCHESTRATOR_PLAN:` JSON，并对 `allowed_paths` 执行相对父策略的单调收窄校验）；Phase 2 由 `executor` 在隔离 Worktree（`mode="write", worktree=true`）中执行并运行 `verify_profile` 门禁；若发生摩擦或门禁拦截，Phase 3 仅将有界五要素证据卡 `DistilledReceipt`（产物指针、改动统计、0-Token 验收摘要、`ORCHESTRATOR_STATUS` 与蒸馏结论）喂回 `planner` 重规划（最多 `max_replans` 次，范围 `0..=3`；`carry_patch: true` 时自动向下一轮移交上轮补丁）。
+
+在 Unix 下，单目标任务（支持 `mode="plan" | "write"`，含 `worktree: true`、`allowed_paths`、`verify_profile`）及 `orchestrator` 的 `executor` 可通过 `delegate_to`（支持 `codex`、`claude`、`freehand`）经受控 Unix Socket 派生子代理：所有派生子节点强制锁定为只读 `mode="plan"`（Codex 与 Claude 自动启用 `keep_session=false` 临时会话），并可通过 `leaf_mcps` 仅在末级叶子按需挂载浏览器或文档检索等窄 MCP（禁止递归挂载 `ext-models-mcp` / `hub`），子输出经 `LEAF_SUMMARY:` 与首尾有界蒸馏后再返回父级，防止冗长 DOM/Fetch 垃圾流污染父级上下文。
 
 ### 主代理引导与失败续接
 

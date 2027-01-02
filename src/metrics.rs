@@ -9,8 +9,8 @@ static START: OnceLock<Instant> = OnceLock::new();
 static DISPATCH: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static LATENCY: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 static ROUTING: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-// Pairs of started/failed counters for panel, pipeline, debate, respectively.
-static SWARM: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+// Pairs of started/failed counters for panel, pipeline, debate, orchestrator.
+static SWARM: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
 static TOKENS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 static STREAMING: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
@@ -76,6 +76,7 @@ pub enum SwarmKind {
     Panel = 0,
     Pipeline = 2,
     Debate = 4,
+    Orchestrator = 6,
 }
 
 impl SwarmKind {
@@ -84,6 +85,7 @@ impl SwarmKind {
             Self::Panel => "panel",
             Self::Pipeline => "pipeline",
             Self::Debate => "debate",
+            Self::Orchestrator => "orchestrator",
         }
     }
 }
@@ -136,7 +138,8 @@ pub fn snapshot() -> Value {
         "swarm": {
             "panel": { "count": swarm[0], "fail": swarm[1] },
             "pipeline": { "count": swarm[2], "fail": swarm[3] },
-            "debate": { "count": swarm[4], "fail": swarm[5] }
+            "debate": { "count": swarm[4], "fail": swarm[5] },
+            "orchestrator": { "count": swarm[6], "fail": swarm[7] }
         }
     })
 }

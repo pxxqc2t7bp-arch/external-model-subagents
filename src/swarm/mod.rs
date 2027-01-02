@@ -1,10 +1,12 @@
 //! Heap-bounded in-process Swarm subsystem (`types`, `registry`, `context`, `consensus`,
-//! `panel`, `pipeline`, `debate`).
+//! `panel`, `pipeline`, `debate`, `dag`, `distill`, `orchestrator`).
 
 pub mod consensus;
 pub mod context;
 mod dag;
 pub mod debate;
+pub mod distill;
+pub mod orchestrator;
 pub mod panel;
 pub mod pipeline;
 pub mod registry;
@@ -26,6 +28,9 @@ pub fn agent_to_target(agent: &SwarmAgent) -> DispatchTarget {
         prompt_override: None,
         policy: None,
         validations: Vec::new(),
+        delegate_to: None,
+        leaf_mcps: None,
+        seed_patch: None,
     }
 }
 
@@ -53,6 +58,11 @@ pub fn execute_swarm(
             Some(crate::metrics::SwarmKind::Debate),
             "swarm_debate",
             (2 * spec.rounds + 2) as u64,
+        ),
+        SwarmSpec::Orchestrator(spec) => (
+            Some(crate::metrics::SwarmKind::Orchestrator),
+            "swarm_orchestrator",
+            (2 * spec.max_replans + 2) as u64,
         ),
     };
     if let Some(progress) = &env.progress {
@@ -88,6 +98,9 @@ pub fn execute_swarm(
             debate::execute_debate(&debate_spec, task, handoff_from, env, total_max_chars)
         }
         SwarmSpec::Dag { nodes } => dag::execute(nodes, task, handoff_from, env, total_max_chars),
+        SwarmSpec::Orchestrator(orch_spec) => {
+            orchestrator::execute_orchestrator(&orch_spec, task, handoff_from, env, total_max_chars)
+        }
     };
     if let Some(kind) = kind {
         crate::metrics::swarm_finished(kind, result.0);

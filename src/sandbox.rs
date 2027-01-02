@@ -731,6 +731,16 @@ pub(crate) fn repository_root(cwd: &Path) -> Result<PathBuf, String> {
 }
 
 impl WorktreeSession {
+    pub(crate) fn apply_seed_patch(&self, patch: &Path) -> Result<(), String> {
+        let p = patch
+            .to_str()
+            .ok_or_else(|| "non-utf8 seed patch path".to_string())?;
+        if fs::metadata(patch).map_err(|e| e.to_string())?.len() == 0 {
+            return Ok(());
+        }
+        run_git(&self.wt_root, &["apply", "--whitespace=nowarn", p]).map(|_| ())
+    }
+
     pub fn create(cwd: &Path, call_id: &str, cancel: &AtomicBool) -> Result<Self, String> {
         let canon_cwd = fs::canonicalize(cwd)
             .map_err(|e| format!("failed to canonicalize cwd {}: {e}", cwd.display()))?;

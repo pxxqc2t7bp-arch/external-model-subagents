@@ -1,6 +1,6 @@
 [
   {
-    "description": "Dispatch, manage runs, or act on the ADE.",
+    "description": "Dispatch, manage runs or use ADE.",
     "inputSchema": {
       "not":{"allOf":[{"required":["ade"]},{"anyOf":[{"required":["manage_run"]},{"required":["swarm"]},{"required":["targets"]}]}]},
       "properties": {
@@ -12,10 +12,10 @@
           "type": "array"
         },
         "native_reader": {"type": "boolean", "description": "Claude Agent. Fresh plan+code."},
-        "delegate_to": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"enum": ["claude", "freehand"]}, "description": "Child route. Fresh plan+code."},
+        "delegate_to": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"enum": ["codex", "claude", "freehand"]}, "description": "Read-only child route."},
         "background": {
           "default": false,
-          "description": "Return target IDs now. Keep MCP connected. No swarm.",
+          "description": "IDs now. Keep MCP connected. No swarm.",
           "type": "boolean"
         },
         "budget": {
@@ -35,7 +35,7 @@
           "type": "object"
         },
         "capabilities": {
-          "description": "code excludes external MCPs, full enables all.",
+          "description": "External MCPs in full only.",
           "enum": [
             "code",
             "full"
@@ -62,7 +62,7 @@
           "type": "string"
         },
         "handoff_from": {
-          "description": "Prior call ID for artifact reuse.",
+          "description": "Artifacts by call ID.",
           "type": "string"
         },
         "handoff_include_patch": {
@@ -78,9 +78,10 @@
         },
         "keep_session": {
           "default": true,
-          "description": "False for temporary Codex or Claude.",
+          "description": "False for temporary Codex/Claude.",
           "type": "boolean"
         },
+        "leaf_mcps": {"description": "MCPs for delegated leaves.", "items": {"type": "string"}, "maxItems": 8, "type": "array"},
         "manage_run": {
           "additionalProperties": false,
           "properties": {
@@ -126,7 +127,7 @@
             "action"
           ],
           "type": "object",
-          "description": "Pass a target call_id except for list. After steer, inspect for live or next_turn delivery. Resume eligible stopped Codex sessions once."
+          "description": "call_id except list. Steer live/next_turn. Resume eligible stopped Codex once."
         },
         "max_auto_resumes": {
           "default": 2,
@@ -137,14 +138,14 @@
         },
         "max_chars": {
           "type": "integer",
-          "description": "Inline reply limit, default 8000."
+          "description": "Reply limit, default 8000."
         },
         "mcps": {
           "items": {
             "type": "string"
           },
           "type": "array",
-          "description": "Selective MCP server names."
+          "description": "MCP server names."
         },
         "mode": {
           "description": "Default plan is read-only.",
@@ -168,7 +169,7 @@
           "type": "string"
         },
         "prompt": {
-          "description": "Task, paths and constraints.",
+          "description": "Task, paths, constraints.",
           "type": "string"
         },
         "provider": {
@@ -191,6 +192,7 @@
           "type": "string"
         },
         "swarm": {
+          "description": "panel, pipeline, debate, dag, or orchestrator.",
           "type": "object"
         },
         "task_name": {"type": "string", "maxLength": 80},

@@ -53,26 +53,16 @@ fn prompt(nodes: &[DagNode], states: &[State], node: &DagNode, task: &str) -> St
 }
 
 fn finish(result: TargetRunResult) -> State {
-    let mut body = result.raw_body;
-    body.truncate(body.floor_char_boundary(1024));
-    let Some(receipt) = result.receipt else {
-        return State::Failed(format!("call_id={} {body}", result.call_id));
-    };
-    let header = format!(
-        "call_id={} execution={} delivery_state={}",
-        result.call_id,
-        receipt.execution,
-        receipt.delivery.label()
-    );
+    let summary = super::distill::summarize_target_result(&result, 1024);
     if result.failed {
-        let reason = if receipt.validation_failed {
-            "output_validation failed"
-        } else {
-            "worker failed"
+        let reason = match &result.receipt {
+            Some(r) if r.validation_failed => "output_validation failed: ",
+            Some(_) => "worker failed: ",
+            None => "",
         };
-        State::Failed(format!("{header} {reason}: {body}"))
+        State::Failed(format!("{reason}{summary}"))
     } else {
-        State::Done(format!("{header} diff_stat={}\n{body}", receipt.diff_stat))
+        State::Done(summary)
     }
 }
 

@@ -9,9 +9,10 @@ flowchart TD
     CLI["CLI: run / status / debug / replay"] --> Env["harness/mod.rs (DispatchEnv)"]
     MCP --> Env
     Env -->|"Single / Parallel targets"| Route["harness/catalog.rs (Version-Preserving Router)"]
-    Env -->|"Swarm: panel / pipeline / debate"| Swarm["swarm/* (In-Process Scoped Coordinator)"]
+    Env -->|"Swarm: panel / pipeline / debate / dag / orchestrator"| Swarm["swarm/* (In-Process Coordinator & Distillation)"]
     Swarm --> Route
-    Route --> Adapters["Adapters: codex, claude, trae, zcode, deepseek, kimi, pi, custom, http_client"]
+    Route --> Adapters["Adapters: codex, claude, freehand, trae, zcode, deepseek, kimi, pi, custom, http_client"]
+    Adapters -->|"Unix read-only leaf socket (delegate_to / leaf_mcps)"| Delegation["delegation.rs (Bounded Tree Budget & Leaf Distillation)"]
     Adapters --> Sandbox["sandbox.rs (Process-Group Supervisor + Git Worktree)"]
     Sandbox --> Stream["stream.rs (64 KiB Bounded Reader + Zero-Copy Artifacts)"]
 ```
@@ -31,7 +32,8 @@ Short jobs use `dispatch`. Long jobs start `ext-models-mcp run` via `run_command
 | `src/mcp_server.rs` & `src/protocol.rs` | Bounded JSON-RPC 2.0 loop, `5s` semantic `ProgressState` notifications, and 2-tool schema (`dispatch` + `status`). |
 | `src/sandbox.rs` | Cross-platform (`#[cfg(unix)]` / `#[cfg(not(unix))]`) process-group supervision, `JobPermit` concurrency semaphore, and RAII `Drop`-guarded dirty-aware `WorktreeSession`. |
 | `src/stream.rs` | `O(1)` UTF-8 safe `read_bounded_line`, owner-only `0o600` + `O_NOFOLLOW` artifacts, zero-copy `read_handoff`, and once-per-process TTL cleanup (`EXT_MODELS_ARTIFACT_TTL_DAYS`). |
-| `src/swarm/*` | In-process `Panel` (`thread::scope` + weighted `ConsensusEngine`), `Pipeline` (`SwarmContext` single-pass templates + output validators), and `Debate` (`Proposer` vs `Challenger` + `Judge`). |
+| `src/swarm/*` | In-process `Panel` (`thread::scope` + weighted `ConsensusEngine`), `Pipeline` (`SwarmContext` single-pass templates + output validators), `Debate` (`Proposer` vs `Challenger` + `Judge`), `Dag` (1–8 node dependency scheduler with branch pruning), `Orchestrator` (read-only Planner ↔ isolated Worktree Executor ↔ bounded `DistilledReceipt` friction re-plan loop), and `distill.rs` (cross-tier distillation contracts + monotonic `allowed_paths` narrowing). |
+| `src/delegation.rs` | Unix supervised socket broker allowing `codex`, `claude`, and `freehand` parents (`mode="plan" \| "write"`, including `worktree: true` delivery gates) to spawn forced read-only ephemeral (`mode="plan"`) child batches with leaf-only `leaf_mcps` isolation and head/tail output distillation. |
 | `src/harness/*` | Orthogonal 4-stage `HarnessAdapter` pipeline (`build_base` -> `headless_guard` -> `project_rules` -> `capabilities`), strict version-preserving router, and zero-exposure `curl -K -` streaming `HttpHarnessAdapter`. |
 | `src/usage.rs` | `CallMetrics`, native token usage extraction with a UTF-8-based `~est` fallback, a `1 MiB` auto-compacting `usage.jsonl` ledger, and streaming aggregation for `stats`. |
 | `src/observability.rs`, `src/metrics.rs`, `src/debug_cli.rs` | Opt-in structured event logging, zero-allocation `AtomicU64` counters + 5-bucket latency histogram, and secret-safe `debug` / `trace` / `replay` commands. |

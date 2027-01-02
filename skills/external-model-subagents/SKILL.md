@@ -1,6 +1,6 @@
 ---
 name: external-model-subagents
-description: Orchestrate external CLI & HTTP harnesses (Codex, Claude Code, FreeHand, Trae, ZCode, DeepSeek, Kimi, Pi, custom) for debugging, Panel/Pipeline/Debate swarms, isolated worktree refactors, and multi-model verification.
+description: Orchestrate external CLI & HTTP harnesses (Codex, Claude Code, FreeHand, Trae, ZCode, DeepSeek, Kimi, Pi, custom) for debugging, Panel/Pipeline/Debate/DAG/Orchestrator swarms, Unix read-only leaf delegation, isolated worktree refactors, and multi-model verification.
 ---
 
 # External Model Harnesses — Master Orchestrator Playbook (v3.2)
@@ -31,19 +31,21 @@ For CLI control, pass the inner action object to `"$HOME/.gemini/config/plugins/
 - For write, full access, external tools or uncertain delivery, inspect existing effects and patches before proceeding. A cancellation is final unless the user asks to continue. For setup failures before a turn started, address the cause first. Never silently change speed or model.
 
 ## 1. Choosing Execution Mode
-- **Direct single run**: `harness: "codex" | "claude" | "trae" | "zcode" | "deepseek" | "kimi" | "pi"`, optional `mode: "write", worktree: true` (emits a clean `git apply`-ready `.patch`).
+- **Direct single run**: `harness: "codex" | "claude" | "freehand" | "trae" | "zcode" | "deepseek" | "kimi" | "pi"`, optional `mode: "write", worktree: true` (emits a clean `git apply`-ready `.patch`). On Unix, `codex` / `claude` / `freehand` runs in `mode: "plan" | "write"` (including `worktree: true`, `allowed_paths`, `verify_profile`) can attach `delegate_to: ["claude", "codex", ...]` and optional `leaf_mcps: [...]` to spawn forced read-only ephemeral (`mode: "plan"`) subagents over a supervised socket; `leaf_mcps` mounts narrow browser/doc MCPs only on final leaves and distills output (`LEAF_SUMMARY:` + head/tail cap) before returning.
 - **Parallel `targets`**: Up to 4 independent targets `[{harness, provider, model, effort, prompt}]`.
 - **Structured `swarm`** (pass `swarm: { ... }` on `dispatch`):
   - **Panel (`type: "panel"`)**: `{type: "panel", consensus_threshold: 0.66, agents: [{harness, model, role, weight}]}` — confidence-weighted `SWARM_VOTE` consensus across specialists.
   - **Pipeline (`type: "pipeline"`)**: `{type: "pipeline", stages: [{name, harness, model, input_template, output_validation, continue_on_error}]}` — sequential chain with `{task}`, `{prev_output}`, `{context.<stage>}` templates.
   - **Debate (`type: "debate"`)**: `{type: "debate", rounds: 2, proposer: {...}, challenger: {...}, judge: {...}}` — multi-round adversarial critique and independent verdict.
+  - **DAG (`type: "dag"`)**: `{type: "dag", nodes: [{id, harness, depends_on, mode, worktree, allowed_paths, verify_profile, prompt}]}` — 1..=8 node dependency graph with `1 KiB` distilled parent summaries and branch-only failure pruning.
+  - **Orchestrator (`type: "orchestrator"`)**: `{type: "orchestrator", planner: {harness, model, role}, executor: {harness, model, effort, role}, leaf: {route: ["claude", "codex"], mcps: [...]}, max_replans: 2, carry_patch: false, allowed_paths: [...], verify_profile: "..."}` — in-turn 3-tier closed loop: Level 1 read-only `planner` (`ORCHESTRATOR_DIRECT_ANSWER:` zero-executor short-circuit or structured `ORCHESTRATOR_PLAN:` JSON with monotonic `allowed_paths` narrowing) ↔ Level 2 isolated-worktree `executor` + 0-token `verify_profile` gate ↔ optional Level 3 Unix read-only `leaf` narrow-MCP workers; on friction or gate failure (`max_replans` in `0..=3`), feeds only a bounded 5-element `DistilledReceipt` back to `planner` without raw log pollution.
 
 ## 2. Prevent Misrouting & Anti-Bloat Prompting
 - Call `status` (with `include_metrics: true` when diagnosing health) once per session before routing unfamiliar models or gateways.
 - **Strict model fidelity**: Never silently swap a user-requested model to a different version or channel (e.g. never replace `gpt6.2astra` with `claude-gpt-6-astra`); for uncached gateway models, pass through via the native harness + provider or register them in `models.json`.
 - **Mode & timeout discipline**: Use `mode: "full"` on Claude when Bash/SSH or outside-cwd access is needed (`mode: "write"` is `acceptEdits` only); on idle timeout, check the session and prior continuation attempts before changing `idle_timeout_ms`.
 - **Anti-over-defensive prompting**: Send **goal + target files + hard constraints (LOC budget, validate once at boundaries, no speculative shims) + verification command**.
-- **Single-proxy gateway note**: If two models share a single-stream local proxy (e.g. `127.0.0.1:8790`), serialize calls via `pipeline` or sequential `handoff_from` rather than simultaneous heavy streams.
+- **Single-proxy gateway note**: If two models share a single-stream local proxy, serialize calls via `pipeline` or sequential `handoff_from` rather than simultaneous heavy streams.
 
 ## 3. Three Orthogonal Axes (Combine Freely)
 1. **`project_rules` (`"smart"` | `"on"` | `"off"`)**: Controls only `AGENTS.md` / `CLAUDE.md`.

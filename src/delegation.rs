@@ -1,7 +1,9 @@
 //! A multi-round, parent-bound channel. The worker supplies a task only.
 //! Routing, directory, deadline, depth and parent identity live in the host.
 #[cfg(unix)]
-use crate::{runs::RunHandle, sandbox::CommandSpec};
+use crate::{
+    harness::ChildDispatchOutcome, runs::RunHandle, sandbox::CommandSpec, usage::CallMetrics,
+};
 use serde_json::{json, Value};
 use std::env;
 #[cfg(unix)]
@@ -15,7 +17,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -35,6 +37,24 @@ fn setting(key: &str, default: usize, max: usize) -> usize {
 fn nodes() -> usize {
     setting("EXT_MODELS_TREE_NODES", 256, 4096)
 }
+pub(crate) const MAX_LEAF_MCPS: usize = 8;
+
+pub(crate) fn is_delegatable_harness(name: &str) -> bool {
+    matches!(name, "codex" | "claude" | "freehand")
+}
+
+pub(crate) fn is_valid_leaf_mcp_syntax(name: &str) -> bool {
+    !name.is_empty() && name.trim() == name && !name.contains(char::is_control)
+}
+
+pub(crate) fn is_forbidden_leaf_mcp(name: &str) -> bool {
+    name.eq_ignore_ascii_case("ext-models-mcp") || name.eq_ignore_ascii_case("hub")
+}
+
+pub(crate) fn ephemeral_keep_session(harness: Option<&str>) -> bool {
+    !matches!(harness, Some("codex" | "claude"))
+}
+
 pub(crate) fn rounds() -> usize {
     setting("EXT_MODELS_MAX_BATCHES", 4, 64)
 }
@@ -42,13 +62,9 @@ pub(crate) fn rounds() -> usize {
 #[cfg(unix)]
 mod budget {
     use super::*;
-    use std::{
-        collections::HashMap,
-        sync::{LazyLock, Mutex, Weak},
-    };
+    use std::{collections::HashMap, sync::LazyLock};
     pub(super) type Shared = Arc<Mutex<Usage>>;
-    static TREES: LazyLock<Mutex<HashMap<String, Weak<Mutex<Usage>>>>> =
-        LazyLock::new(Default::default);
+    static TREES: LazyLock<Mutex<HashMap<String, Shared>>> = LazyLock::new(Default::default);
     #[derive(Default)]
     pub(super) struct Usage {
         pub starts: usize,
@@ -56,25 +72,27 @@ mod budget {
         cost: f64,
         unknown: bool,
     }
-    pub(super) fn bind(parent: &RunHandle) -> Shared {
+    pub(super) fn bind(key: &str, root: bool) -> io::Result<Shared> {
         let mut map = TREES.lock().unwrap();
-        let tree = parent.fingerprint["parent_call_id"]
-            .as_str()
-            .and_then(|id| map.get(id)?.upgrade())
-            .unwrap_or_else(|| {
-                Arc::new(Mutex::new(Usage {
-                    starts: 1,
-                    ..Default::default()
-                }))
-            });
-        map.insert(parent.call_id.clone(), Arc::downgrade(&tree));
-        tree
+        if let Some(tree) = map.get(key) {
+            // Batches reserve their children before starting them. Only retries need another slot.
+            if root {
+                tree.lock().unwrap().reserve(1).map_err(io::Error::other)?;
+            }
+            return Ok(Arc::clone(tree));
+        }
+        let tree = Arc::new(Mutex::new(Usage {
+            starts: 1,
+            ..Default::default()
+        }));
+        map.insert(key.into(), Arc::clone(&tree));
+        Ok(tree)
     }
     pub(super) fn unbind(id: &str) {
         TREES.lock().unwrap().remove(id);
     }
-    pub(super) fn record(parent: &str, u: &crate::usage::RawUsage) {
-        let Some(tree) = TREES.lock().unwrap().get(parent).and_then(Weak::upgrade) else {
+    pub(super) fn record(key: &str, u: &crate::usage::RawUsage) {
+        let Some(tree) = TREES.lock().unwrap().get(key).cloned() else {
             return;
         };
         let mut used = tree.lock().unwrap();
@@ -108,9 +126,28 @@ mod budget {
     }
 }
 #[cfg(unix)]
+pub(crate) struct TreeScope(pub(crate) String);
+
+#[cfg(unix)]
+impl Drop for TreeScope {
+    fn drop(&mut self) {
+        budget::unbind(&self.0);
+    }
+}
+
+#[cfg(unix)]
+fn tree_key(parent: &RunHandle) -> &str {
+    parent.fingerprint["tree_root_id"]
+        .as_str()
+        .unwrap_or(&parent.turn_id)
+}
+
+#[cfg(unix)]
 pub(crate) fn record(parent: &RunHandle, u: &crate::usage::RawUsage) {
-    if let Some(id) = parent.fingerprint["parent_call_id"].as_str() {
-        budget::record(id, u);
+    if parent.fingerprint.get("tree_root_id").is_some()
+        || parent.fingerprint["delegate_to"].is_array()
+    {
+        budget::record(tree_key(parent), u);
     }
 }
 
@@ -136,27 +173,25 @@ pub(crate) fn configure(args: &mut Value) {
         || env::var("EXT_MODELS_DELEGATION").as_deref() == Ok("off")
         || args.get("native_reader").is_some()
         || args.get("delegate_to").is_some()
-        || args["mode"] != "plan"
+        || args.get("leaf_mcps").is_some()
         || args["capabilities"] != "code"
+        || !fresh_plan(args)
+        || args.get("scope_mode").is_some()
+        || args["handoff_include_patch"] == true
         || !matches!(args["harness"].as_str(), Some("freehand" | "claude"))
     {
         return;
     }
     let bins = crate::harness::discovery::bins();
-    let mut next = args["harness"].as_str().unwrap().to_string();
+    let mut next = args["harness"].as_str().unwrap();
     let mut route = Vec::new();
     for _ in 0..32 {
-        next = match (
-            next.as_str(),
-            bins.claude.is_some(),
-            bins.freehand.is_some(),
-        ) {
+        next = match (next, bins.claude.is_some(), bins.freehand.is_some()) {
             ("claude", _, true) | (_, false, true) => "freehand",
             (_, true, _) => "claude",
             _ => break,
-        }
-        .into();
-        route.push(Value::String(next.clone()));
+        };
+        route.push(Value::String(next.into()));
         args["delegate_to"] = Value::Array(route.clone());
         if validate(args).is_err() {
             route.pop();
@@ -174,13 +209,38 @@ pub(crate) fn width() -> usize {
     setting("EXT_MODELS_FANOUT", 8, 64)
 }
 
+fn fresh_plan(args: &Value) -> bool {
+    args["mode"] == "plan"
+        && args["keep_session"] != false
+        && args["worktree"] != true
+        && ["budget", "verify_profile", "allowed_paths", "handoff_from"]
+            .iter()
+            .all(|k| args.get(k).is_none())
+}
+
 pub(crate) fn validate(args: &Value) -> Result<(), String> {
+    if let Some(mcps) = args.get("leaf_mcps") {
+        if args.get("delegate_to").is_none() {
+            return Err("leaf_mcps requires delegate_to".into());
+        }
+        let names = mcps.as_array().ok_or("leaf_mcps must be a string array")?;
+        if names.len() > MAX_LEAF_MCPS
+            || !names.iter().all(|v| {
+                v.as_str()
+                    .is_some_and(|n| is_valid_leaf_mcp_syntax(n) && !is_forbidden_leaf_mcp(n))
+            })
+        {
+            return Err("leaf_mcps accepts up to 8 nonempty server names without outer whitespace or control characters, excluding ext-models-mcp and hub".into());
+        }
+    }
     if args.get("native_reader").is_some_and(|v| !v.is_boolean()) {
         return Err("native_reader must be boolean".into());
     }
     let native = args["native_reader"] == true;
-    if native && (args["harness"] != "claude" || args.get("delegate_to").is_some()) {
-        return Err("native_reader requires Claude without a delegated route".into());
+    if native
+        && (args["harness"] != "claude" || args.get("delegate_to").is_some() || !fresh_plan(args))
+    {
+        return Err("native_reader requires a fresh Claude plan without a delegated route".into());
     }
     let native_route = json!(["claude"]);
     let Some(route) = args
@@ -207,48 +267,89 @@ pub(crate) fn validate(args: &Value) -> Result<(), String> {
         || !steps
             .iter()
             .chain(std::iter::once(&args["harness"]))
-            .all(|v| matches!(v.as_str(), Some("claude" | "freehand")))
+            .all(|v| v.as_str().is_some_and(is_delegatable_harness))
     {
         return Err(
-            "delegate_to requires 1–32 Claude/Freehand hops within depth and job limits on Unix"
+            "delegate_to requires 1–32 Codex/Claude/Freehand hops within depth and job limits on Unix"
                 .into(),
         );
     }
-    if args["mode"] != "plan"
+    if !matches!(args["mode"].as_str(), Some("plan" | "write"))
         || args["capabilities"] != "code"
-        || args["keep_session"] == false
-        || args["worktree"] == true
         || [
             "targets",
-            "budget",
             "swarm",
             "mcps",
             "review_base",
-            "verify_profile",
-            "allowed_paths",
             "session_id",
             "resume",
-            "handoff_from",
         ]
         .iter()
         .any(|k| args.get(k).is_some())
     {
-        return Err("delegation requires a single fresh plan task, capabilities=code, no budget, handoff or worktree".into());
+        return Err("delegation requires a single fresh plan or write task with capabilities=code and no parent mcps or review_base".into());
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn child_args(parent: &Value) -> Value {
+    let route = parent["delegate_to"].as_array().unwrap();
+    let rest = &route[1..];
+    let is_leaf = rest.is_empty();
+    let child_harness = route[0].as_str().unwrap_or("claude");
+    let child_keep_session = ephemeral_keep_session(Some(child_harness));
+    let mut args = json!({
+        "mode":"plan", "capabilities":"code", "worktree":false, "max_auto_resumes":0,
+        "harness":child_harness, "keep_session":child_keep_session, "_delegated_leaf":is_leaf
+    });
+    if !is_leaf {
+        args["delegate_to"] = Value::Array(rest.to_vec());
+    }
+    if let Some(names) = parent["leaf_mcps"]
+        .as_array()
+        .filter(|names| !is_leaf || !names.is_empty())
+    {
+        args[if is_leaf { "mcps" } else { "leaf_mcps" }] = Value::Array(names.clone());
+    }
+    args
+}
+
+#[cfg(unix)]
+fn child_reply(
+    outcome: ChildDispatchOutcome,
+    collected: &Mutex<Vec<CallMetrics>>,
+    per_child_max_chars: usize,
+) -> (bool, String) {
+    let summary = crate::swarm::distill::distill_leaf_output(
+        (!outcome.call_id.is_empty()).then_some(outcome.call_id.as_str()),
+        outcome.artifact_path.as_deref(),
+        &outcome.raw_body,
+        per_child_max_chars,
+    );
+    if !outcome.call_id.is_empty() {
+        let mut metrics = collected.lock().unwrap();
+        metrics.push(outcome.metrics);
+        metrics.extend(outcome.child_metrics);
+    }
+    (outcome.failed, summary)
 }
 
 #[cfg(unix)]
 pub(crate) struct Lease {
     stop: Arc<AtomicBool>,
     path: PathBuf,
-    id: String,
+    server: Option<thread::JoinHandle<()>>,
 }
 #[cfg(unix)]
 impl Drop for Lease {
     fn drop(&mut self) {
-        budget::unbind(&self.id);
         self.stop.store(true, Ordering::Release);
+        if let Some(server) = self.server.take() {
+            if let Err(panic) = server.join() {
+                crate::error::record_worker_panic("delegate-batch", panic.as_ref());
+            }
+        }
         let _ = std::fs::remove_file(self.path.join("pipe"));
         let _ = std::fs::remove_dir(&self.path);
     }
@@ -259,24 +360,28 @@ pub(crate) fn attach(
     parent: &Arc<RunHandle>,
     cancel: Arc<AtomicBool>,
     deadline: Option<Instant>,
+    parent_budget: Option<Arc<crate::usage::Budget>>,
+    collected_metrics: Arc<Mutex<Vec<CallMetrics>>>,
 ) -> io::Result<Option<Lease>> {
-    if parent.harness == "claude" && parent.fingerprint["_delegated_leaf"] == true {
-        spec.args.extend(["--tools".into(), "Read".into()]);
-        return Ok(None);
-    }
-    // A dedicated Claude task has no general-purpose command or write tool.
-    // Deny all non-allowlisted requests without prompting, including other agents.
-    if parent.harness == "claude"
-        && (parent.fingerprint["native_reader"] == true
-            || parent.fingerprint.get("delegate_to").is_some())
+    let leaf = parent.fingerprint["_delegated_leaf"] == true;
+    let native = parent.fingerprint["native_reader"] == true;
+    let route = parent.fingerprint["delegate_to"].as_array();
+    if parent.harness == "claude" && (leaf || native || (parent.mode == "plan" && route.is_some()))
     {
+        let mcps = parent.fingerprint["mcps"]
+            .as_array()
+            .filter(|names| leaf && !names.is_empty());
+        if leaf && mcps.is_none() {
+            spec.args.extend(["--tools".into(), "Read".into()]);
+            return Ok(None);
+        }
         let mode = spec
             .args
             .iter()
             .position(|a| a == "--permission-mode")
             .ok_or_else(|| io::Error::other("missing Claude permission mode"))?;
         spec.args[mode + 1] = "dontAsk".into();
-        if parent.fingerprint["native_reader"] == true {
+        if native {
             let agents = json!({"reader":{"description":"Read a local file to answer a read-only request","prompt":"Read only the specified local file. Return the requested information. Do not delegate.","tools":["Read"]}});
             spec.args.extend([
                 "--tools".into(),
@@ -291,18 +396,27 @@ pub(crate) fn attach(
         }
         spec.args
             .extend(["--tools".into(), "Read,Glob,Grep".into()]);
+        if let Some(names) = mcps {
+            spec.args
+                .extend(["--allowedTools", "Read", "Glob", "Grep"].map(String::from));
+            spec.args.extend(
+                names
+                    .iter()
+                    .map(|name| format!("mcp__{}", name.as_str().unwrap())),
+            );
+        }
     }
-    let Some(route) = parent.fingerprint["delegate_to"].as_array() else {
+    if leaf || route.is_none() {
         return Ok(None);
-    };
+    }
     let mut seed = [0; 16];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
     let path = PathBuf::from(format!("/tmp/ems-{:032x}", u128::from_le_bytes(seed)));
     std::fs::DirBuilder::new().mode(0o700).create(&path)?;
     let stop = Arc::new(AtomicBool::new(false));
-    let lease = Lease {
+    let mut lease = Lease {
         stop: stop.clone(),
-        id: parent.call_id.clone(),
+        server: None,
         path,
     };
     let socket = lease.path.join("pipe");
@@ -322,11 +436,13 @@ pub(crate) fn attach(
             "mcp__subagents__delegate".into(),
         ]);
     }
-    let route = route.clone();
     let parent = parent.clone();
     let cwd = spec.cwd.clone();
     let end = deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(180));
-    let tree = budget::bind(&parent);
+    let tree = budget::bind(
+        tree_key(&parent),
+        parent.fingerprint.get("tree_root_id").is_none(),
+    )?;
     let key = socket.to_string_lossy().into_owned();
     let serve = move || {
         let mut batches = 0;
@@ -386,39 +502,45 @@ pub(crate) fn attach(
                 continue;
             }
             batches += 1;
+            let per_child_max_chars = (8192 / count).clamp(800, 2400);
             let child_stop = Arc::new(AtomicBool::new(false));
             let (tx, rx) = std::sync::mpsc::channel();
+            let mut results = vec![(true, "Child unavailable".to_string()); count];
             for (index, task) in tasks.into_iter().enumerate() {
-                let rest = &route[1..];
                 let remaining = end.saturating_duration_since(Instant::now());
-                let mut args = json!({
-                    "mode":"plan","capabilities":"code","prompt":task,"cwd":cwd,
-                    "harness":route[0],"timeout_ms":remaining.as_millis().max(1) as u64,
-                    "_delegated_leaf":rest.is_empty(),"parent_call_id":parent.call_id,
-                    "max_chars":(8192/count).clamp(800,4096),"max_auto_resumes":0
-                });
-                if !rest.is_empty() {
-                    args["delegate_to"] = Value::Array(rest.to_vec());
-                }
+                let mut args = child_args(&parent.fingerprint);
+                args["prompt"] = task.into();
+                args["cwd"] = json!(cwd);
+                args["timeout_ms"] = (remaining.as_millis().max(1) as u64).into();
+                args["parent_call_id"] = json!(parent.call_id);
+                args["tree_root_id"] = tree_key(&parent).into();
+                args["max_chars"] = (8192 / count).clamp(800, 4096).into();
                 let admission = match crate::mcp_server::admit_child(&args) {
                     Ok(guard) => guard,
                     Err(e) => {
-                        let _ = tx.send((index, (true, e)));
+                        results[index].1 = e;
                         continue;
                     }
                 };
                 let flag = child_stop.clone();
                 let sender = tx.clone();
-                let _worker = thread::Builder::new()
+                let budget = parent_budget.clone();
+                let collected = Arc::clone(&collected_metrics);
+                if let Err(e) = thread::Builder::new()
                     .name("delegated-worker".into())
+                    .stack_size(256 * 1024)
                     .spawn(move || {
                         let _guard = admission;
-                        let result = crate::harness::execute_dispatch(&args, flag);
-                        let _ = sender.send((index, result));
-                    });
+                        let outcome =
+                            crate::harness::execute_delegated_child(&args, flag, budget, Some(end));
+                        let reply = child_reply(outcome, &collected, per_child_max_chars);
+                        drop(sender.send((index, reply)));
+                    })
+                {
+                    results[index].1 = e.to_string();
+                }
             }
             drop(tx);
-            let mut results = vec![(true, "Child unavailable".to_string()); count];
             while !stopped() {
                 match rx.recv_timeout(Duration::from_millis(75)) {
                     Ok((i, result)) => results[i] = result,
@@ -427,6 +549,8 @@ pub(crate) fn attach(
                 }
             }
             child_stop.store(true, Ordering::Release);
+            // Wait for cancelled workers to finish recording usage before returning to the parent.
+            for _ in rx {}
             if !crate::sandbox::scheduler::resume(&key, stopped) {
                 break;
             }
@@ -454,9 +578,12 @@ pub(crate) fn attach(
             }
         }
     };
-    thread::Builder::new()
-        .name("delegate-batch".into())
-        .spawn(serve)?;
+    lease.server = Some(
+        thread::Builder::new()
+            .name("delegate-batch".into())
+            .stack_size(256 * 1024)
+            .spawn(serve)?,
+    );
     Ok(Some(lease))
 }
 
@@ -500,10 +627,13 @@ pub fn client(mcp: bool, args: &[String]) -> io::Result<bool> {
             }
             Some("tools/call") if r["params"]["name"] == "delegate" => {
                 let input = &r["params"]["arguments"]["prompt"];
-                let prompts = if let Some(single) = input.as_str() {
-                    vec![single.to_string()]
+                let prompts: Vec<String> = if let Some(single) = input.as_str() {
+                    vec![single.to_owned()]
                 } else {
-                    serde_json::from_value(input.clone()).unwrap_or_default()
+                    input
+                        .as_array()
+                        .and_then(|arr| arr.iter().map(|v| v.as_str().map(str::to_owned)).collect())
+                        .unwrap_or_default()
                 };
                 let v = invoke(&prompts).unwrap_or_else(|e|{
                     let message=if e.kind()==io::ErrorKind::InvalidInput{
@@ -524,4 +654,120 @@ pub fn client(mcp: bool, args: &[String]) -> io::Result<bool> {
         println!("{}", json!({"jsonrpc":"2.0","id":id,"result":result}));
     }
     Ok(true)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn parent() -> Value {
+        json!({"harness":"codex", "mode":"write", "capabilities":"code", "worktree":true,
+            "delegate_to":["codex"], "leaf_mcps":["search"], "keep_session":false})
+    }
+
+    #[test]
+    fn write_parent_can_delegate_from_worktree() {
+        let mut args = parent();
+        validate(&args).unwrap();
+        args["leaf_mcps"] = json!([]);
+        validate(&args).unwrap();
+        args["mode"] = json!("full");
+        assert!(validate(&args).is_err());
+    }
+
+    #[test]
+    fn leaf_mcps_require_an_explicit_route() {
+        let args = json!({"leaf_mcps":[]});
+        assert_eq!(
+            validate(&args).unwrap_err(),
+            "leaf_mcps requires delegate_to"
+        );
+    }
+
+    #[test]
+    fn reject_recursive_or_invalid_leaf_mcps() {
+        let mut args = parent();
+        for names in [
+            json!(["ext-models-mcp"]),
+            json!(["HUB"]),
+            json!(["Ext-Models-MCP"]),
+            json!([""]),
+            json!([" search"]),
+            json!(["a\nb"]),
+            json!([1]),
+            json!("search"),
+            json!(vec!["search"; 9]),
+        ] {
+            args["leaf_mcps"] = names;
+            assert!(validate(&args).is_err(), "{args}");
+        }
+    }
+
+    #[test]
+    fn only_final_children_mount_mcps() {
+        let mut root = parent();
+        root["delegate_to"] = json!(["codex", "claude"]);
+        let child = child_args(&root);
+        assert_eq!(child["delegate_to"], json!(["claude"]));
+        assert!(child.get("mcps").is_none());
+        let leaf = child_args(&child);
+        assert_eq!(leaf["mcps"], root["leaf_mcps"]);
+        assert!(leaf.get("delegate_to").is_none() && leaf.get("leaf_mcps").is_none());
+        for args in [&child, &leaf] {
+            assert_eq!(args["mode"], "plan");
+            assert_eq!(args["capabilities"], "code");
+            assert_eq!(args["worktree"], false);
+            assert_eq!(args["keep_session"], false);
+        }
+        let freehand = child_args(&json!({"delegate_to":["freehand"], "leaf_mcps":[]}));
+        assert_eq!(freehand["keep_session"], true);
+        assert!(freehand.get("mcps").is_none());
+    }
+
+    #[test]
+    fn middle_summary_and_descendant_usage_survive_the_reply_limit() {
+        let padding = "x".repeat(50_000);
+        let collected = Mutex::new(Vec::new());
+        let mut outcome = ChildDispatchOutcome {
+            failed: false,
+            call_id: "leaf".into(),
+            artifact_path: Some("/tmp/leaf.txt".into()),
+            raw_body: format!("{padding}\nLEAF_SUMMARY: selector is #submit\n{padding}"),
+            metrics: CallMetrics::default(),
+            child_metrics: vec![CallMetrics::default()],
+        };
+        outcome.metrics.usage.total_tokens = 13;
+        outcome.child_metrics[0].usage.total_tokens = 21;
+        let (failed, reply) = child_reply(outcome, &collected, 800);
+        assert!(!failed);
+        let (header, body) = reply.split_once('\n').unwrap();
+        assert_eq!(header, "[leaf_id=leaf | artifact=/tmp/leaf.txt]");
+        assert_eq!(body.lines().next(), Some("selector is #submit"));
+        assert!(
+            body.chars().count() <= 800,
+            "{} chars",
+            body.chars().count()
+        );
+        let metrics = collected.into_inner().unwrap();
+        assert_eq!(metrics.len(), 2);
+        assert_eq!(metrics[0].usage.total_tokens, 13);
+        assert_eq!(metrics[1].usage.total_tokens, 21);
+    }
+
+    #[test]
+    fn tree_budget_survives_executor_retries_until_scope_ends() {
+        let key = "delegation-retry-test";
+        let scope = TreeScope(key.into());
+        let first = budget::bind(key, true).unwrap();
+        first.lock().unwrap().reserve(2).unwrap();
+        let batch = budget::bind(key, false).unwrap();
+        assert_eq!(batch.lock().unwrap().starts, 3);
+        drop(batch);
+        drop(first);
+        let retry = budget::bind(key, true).unwrap();
+        assert_eq!(retry.lock().unwrap().starts, 4);
+        drop(scope);
+        let _new_scope = TreeScope(key.into());
+        assert_eq!(budget::bind(key, true).unwrap().lock().unwrap().starts, 1);
+    }
 }

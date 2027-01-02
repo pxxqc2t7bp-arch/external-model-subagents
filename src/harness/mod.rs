@@ -119,6 +119,9 @@ pub struct DispatchTarget {
     pub prompt_override: Option<String>,
     pub(crate) policy: Option<DeliveryPolicy>,
     pub(crate) validations: Vec<crate::swarm::types::ValidationRule>,
+    pub(crate) delegate_to: Option<Vec<String>>,
+    pub(crate) leaf_mcps: Option<Vec<String>>,
+    pub(crate) seed_patch: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -637,6 +640,7 @@ impl ProgressState {
             "swarm_pipeline" => 3,
             "swarm_debate" => 4,
             "swarm_dag" => 5,
+            "swarm_orchestrator" => 6,
             "running" => 1,
             _ => 0,
         };
@@ -656,6 +660,7 @@ impl ProgressState {
             "swarm_pipeline",
             "swarm_debate",
             "swarm_dag",
+            "swarm_orchestrator",
         ][self.stage.load(Ordering::Acquire) as usize];
         let completed = self.completed.load(Ordering::Relaxed);
         json!({
@@ -676,7 +681,45 @@ pub fn execute_dispatch_with_progress(
     cancel: Arc<AtomicBool>,
     progress: Option<Arc<ProgressState>>,
 ) -> (bool, String) {
-    tracked_dispatch(args, cancel, progress, None)
+    tracked_dispatch(args, cancel, progress, None, None)
+}
+
+type ChildDispatch = (
+    Option<Arc<Budget>>,
+    Option<Instant>,
+    Option<TargetRunResult>,
+);
+
+#[cfg(unix)]
+pub(crate) struct ChildDispatchOutcome {
+    pub failed: bool,
+    pub call_id: String,
+    pub artifact_path: Option<PathBuf>,
+    pub raw_body: String,
+    pub metrics: crate::usage::CallMetrics,
+    pub child_metrics: Vec<crate::usage::CallMetrics>,
+}
+
+#[cfg(unix)]
+pub(crate) fn execute_delegated_child(
+    args: &Value,
+    cancel: Arc<AtomicBool>,
+    parent_budget: Option<Arc<Budget>>,
+    deadline: Option<Instant>,
+) -> ChildDispatchOutcome {
+    let mut child = (parent_budget, deadline, None);
+    let (failed, report) = tracked_dispatch(args, cancel, None, None, Some(&mut child));
+    let result = child
+        .2
+        .unwrap_or_else(|| TargetRunResult::error(String::new(), report));
+    ChildDispatchOutcome {
+        failed,
+        call_id: result.call_id,
+        artifact_path: result.receipt.and_then(|r| r.artifact_path),
+        raw_body: result.raw_body,
+        metrics: result.metrics,
+        child_metrics: result.child_metrics,
+    }
 }
 
 type Registration = std::sync::mpsc::Sender<Result<(usize, Value), String>>;
@@ -693,7 +736,7 @@ pub(crate) fn launch_background(
         .stack_size(crate::control::THREAD_STACK)
         .spawn(move || {
             let _guard = guard;
-            let (_, report) = tracked_dispatch(&args, cancel, None, Some(tx.clone()));
+            let (_, report) = tracked_dispatch(&args, cancel, None, Some(tx.clone()), None);
             // Validation can fail before any target has a journal.
             drop(tx.send(Err(report)));
         })
@@ -729,12 +772,13 @@ fn tracked_dispatch(
     cancel: Arc<AtomicBool>,
     progress: Option<Arc<ProgressState>>,
     ready: Option<Registration>,
+    child: Option<&mut ChildDispatch>,
 ) -> (bool, String) {
     let started = Instant::now();
     let timed_out = Arc::new(AtomicBool::new(false));
     crate::metrics::dispatch_started();
     crate::observability::event("info", "dispatch_start", || json!({}));
-    let result = dispatch_inner(args, cancel, progress, Arc::clone(&timed_out), ready);
+    let result = dispatch_inner(args, cancel, progress, Arc::clone(&timed_out), ready, child);
     let elapsed = started.elapsed();
     crate::metrics::dispatch_finished(elapsed, result.0, timed_out.load(Ordering::Relaxed));
     crate::observability::event(
@@ -754,6 +798,7 @@ fn dispatch_inner(
     progress: Option<Arc<ProgressState>>,
     timed_out: Arc<AtomicBool>,
     ready: Option<Registration>,
+    mut child: Option<&mut ChildDispatch>,
 ) -> (bool, String) {
     if let Err(err) = crate::delegation::validate(args) {
         return (true, err);
@@ -834,9 +879,13 @@ fn dispatch_inner(
     if !args["worktree"].is_null() && !args["worktree"].is_boolean() {
         return invalid("worktree must be a boolean");
     }
-    let budget = match args.get("budget").map(Budget::parse).transpose() {
-        Ok(budget) => budget.map(Arc::new),
-        Err(err) => return (true, err.to_string()),
+    let budget = if let Some(child) = &mut child {
+        child.0.take()
+    } else {
+        match args.get("budget").map(Budget::parse).transpose() {
+            Ok(budget) => budget.map(Arc::new),
+            Err(err) => return (true, err.to_string()),
+        }
     };
     let cooldown = match std::env::var_os("EXT_MODELS_COOLDOWN_SECS") {
         None => Duration::from_secs(300),
@@ -880,10 +929,7 @@ fn dispatch_inner(
     if max_auto_resumes > 2 {
         return (true, "max_auto_resumes must be 0, 1 or 2.".into());
     }
-    let timeout_ms = match args.get("timeout_ms").and_then(Value::as_u64) {
-        None | Some(0) => 0,
-        Some(n) => n.max(5_000),
-    };
+    let timeout_ms = args.get("timeout_ms").and_then(Value::as_u64).unwrap_or(0);
     let idle_timeout_ms = match args.get("idle_timeout_ms").and_then(Value::as_u64) {
         Some(0) => 0,
         Some(n) => n.max(5_000),
@@ -896,13 +942,15 @@ fn dispatch_inner(
         }
     };
 
-    if timeout_ms > 0
-        && Instant::now()
-            .checked_add(Duration::from_millis(timeout_ms))
-            .is_none()
-    {
-        return invalid("timeout_ms too large");
-    }
+    let inherited_deadline = child.as_ref().and_then(|child| child.1);
+    let deadline = if timeout_ms == 0 {
+        inherited_deadline
+    } else {
+        let Some(end) = Instant::now().checked_add(Duration::from_millis(timeout_ms)) else {
+            return invalid("timeout_ms too large");
+        };
+        Some(inherited_deadline.map_or(end, |parent| parent.min(end)))
+    };
 
     let total_max_chars = args
         .get("max_chars")
@@ -985,6 +1033,7 @@ fn dispatch_inner(
         Some(SwarmSpec::Pipeline { .. }) => "pipeline",
         Some(SwarmSpec::Debate(_)) => "debate",
         Some(SwarmSpec::Dag { .. }) => "dag",
+        Some(SwarmSpec::Orchestrator(_)) => "orchestrator",
         None if args["targets"].is_array() => "targets",
         None => "single",
     };
@@ -1010,6 +1059,14 @@ fn dispatch_inner(
         Err(err) => return (true, err.to_string()),
     };
     eprintln!("turn={}", turn.id);
+    #[cfg(unix)]
+    let _tree = child
+        .is_none()
+        .then(|| crate::delegation::TreeScope(turn.id.clone()));
+    let mut fingerprint = args.clone();
+    if child.is_none() {
+        fingerprint.as_object_mut().unwrap().remove("tree_root_id");
+    }
     let available: BTreeSet<String> = adapters
         .iter()
         .filter(|a| a.is_available())
@@ -1027,7 +1084,7 @@ fn dispatch_inner(
         budget,
         cooldown,
         policy,
-        fingerprint: Arc::new(args.clone()),
+        fingerprint: Arc::new(fingerprint),
         turn_id: turn.id.clone().into(),
         secrets: secrets.into(),
         cwd,
@@ -1038,6 +1095,7 @@ fn dispatch_inner(
         review_base,
         worktree,
         timeout_ms,
+        deadline,
         idle_timeout_ms,
         adapters,
         inventories,
@@ -1052,15 +1110,33 @@ fn dispatch_inner(
             crate::swarm::execute_swarm(spec, raw_prompt, handoff_from, &env, total_max_chars);
         (failed, text, Some(verdict))
     } else {
-        let (failed, text) = run_targets(
-            targets,
-            raw_prompt,
-            handoff_from,
-            session_req,
-            keep_session,
-            total_max_chars,
-            &env,
-        );
+        if let Some(progress) = &env.progress {
+            progress.set_stage("routing", targets.len() as u64);
+        }
+        let (failed, text) = if targets.len() == 1 {
+            let mut res = env.run_target(
+                (0, "worker", &targets[0]),
+                raw_prompt,
+                handoff_from,
+                session_req,
+                keep_session,
+                total_max_chars,
+            );
+            let report = (res.failed, std::mem::take(&mut res.formatted));
+            if let Some(child) = child {
+                child.2 = Some(res);
+            }
+            report
+        } else {
+            run_targets(
+                targets,
+                raw_prompt,
+                handoff_from,
+                keep_session,
+                total_max_chars,
+                &env,
+            )
+        };
         (failed, text, None)
     };
     if text.starts_with("[id=") {
@@ -1091,26 +1167,11 @@ fn run_targets(
     targets: Vec<DispatchTarget>,
     raw_prompt: &str,
     handoff_from: Option<&str>,
-    session_req: Option<String>,
     keep_session: bool,
     total_max_chars: usize,
     env: &DispatchEnv,
 ) -> (bool, String) {
-    if let Some(progress) = &env.progress {
-        progress.set_stage("routing", targets.len() as u64);
-    }
     let per_target_budget = (total_max_chars / targets.len().max(1)).max(800);
-    if targets.len() == 1 {
-        let res = env.run_target(
-            (0, "worker", &targets[0]),
-            raw_prompt,
-            handoff_from,
-            session_req,
-            keep_session,
-            per_target_budget,
-        );
-        return (res.failed, res.formatted);
-    }
 
     let wall_start = Instant::now();
     let mut usage = crate::usage::UsageAccumulator::default();
@@ -1138,7 +1199,7 @@ fn run_targets(
                     keep_session,
                     per_target_budget,
                 );
-                (res.failed, res.formatted, res.metrics)
+                (res.failed, res.formatted, res.metrics, res.child_metrics)
             });
         if let Err(e) = &handle {
             env.rejected(index, &e.to_string());
@@ -1154,8 +1215,11 @@ fn run_targets(
                 record_worker_panic(&format!("target_{}", idx + 1), payload.as_ref()).to_string()
             })
         }) {
-            Ok((is_err, txt, metrics)) => {
+            Ok((is_err, txt, metrics, child_metrics)) => {
                 usage.add(&metrics);
+                for child in &child_metrics {
+                    usage.add(child);
+                }
                 if !is_err {
                     all_failed = false;
                 }
@@ -1191,6 +1255,7 @@ pub struct DispatchEnv {
     pub review_base: Option<String>,
     pub worktree: bool,
     pub timeout_ms: u64,
+    pub(crate) deadline: Option<Instant>,
     pub idle_timeout_ms: u64,
     pub adapters: Arc<Vec<Box<dyn HarnessAdapter>>>,
     pub inventories: Arc<BTreeMap<String, HarnessInventory>>,
@@ -1203,6 +1268,7 @@ pub struct DispatchEnv {
 pub struct TargetRunResult {
     pub(crate) receipt: Option<TargetReceipt>,
     pub metrics: crate::usage::CallMetrics,
+    pub(crate) child_metrics: Vec<crate::usage::CallMetrics>,
     pub call_id: String,
     pub failed: bool,
     pub raw_body: String,
@@ -1214,6 +1280,16 @@ pub(crate) struct TargetReceipt {
     pub delivery: DeliveryState,
     pub diff_stat: String,
     pub validation_failed: bool,
+    pub artifact_path: Option<PathBuf>,
+    pub patch_path: Option<PathBuf>,
+    pub export_error: Option<String>,
+    pub preserved_worktree: Option<PathBuf>,
+    pub out_of_scope_count: usize,
+    pub out_of_scope_preview: Vec<String>,
+    pub verify_requested: bool,
+    pub verify_status: &'static str,
+    pub verify_exit_code: Option<i32>,
+    pub verify_output_tail: String,
 }
 
 impl TargetRunResult {
@@ -1223,6 +1299,7 @@ impl TargetRunResult {
             formatted: message.clone(),
             raw_body: message,
             metrics: Default::default(),
+            child_metrics: Vec::new(),
             failed: true,
             receipt: None,
         }
@@ -1316,7 +1393,23 @@ impl DispatchEnv {
         };
         let mut registered = None;
         let start = Instant::now();
+        let deadline = self.deadline;
+        let expired = || {
+            let expired = deadline.is_some_and(|end| Instant::now() >= end);
+            if expired {
+                self.timed_out.store(true, Ordering::Relaxed);
+            }
+            expired
+        };
+        #[cfg(unix)]
+        let collected_metrics = Arc::new(Mutex::new(Vec::new()));
         let mut result = (|| {
+            if expired() {
+                return TargetRunResult::error(
+                    call_id,
+                    "[status=timeout] request deadline exceeded".into(),
+                );
+            }
             let mut metadata = object!(
                 "call_id": call_id.as_str(), "harness": target.harness.as_deref(), "provider": target.provider.as_deref(),
                 "model": target.model.as_deref(), "cwd": self.cwd.to_string_lossy().as_ref(),
@@ -1429,10 +1522,31 @@ impl DispatchEnv {
             } else {
                 "cli"
             };
+            let mut fingerprint = Arc::clone(&self.fingerprint);
+            for (key, names) in [
+                ("delegate_to", &target.delegate_to),
+                ("leaf_mcps", &target.leaf_mcps),
+            ] {
+                if fingerprint["_delegated_leaf"] == true {
+                    if fingerprint.get(key).is_some() {
+                        Arc::make_mut(&mut fingerprint)
+                            .as_object_mut()
+                            .unwrap()
+                            .remove(key);
+                    }
+                } else if let Some(names) = names {
+                    if !fingerprint[key]
+                        .as_array()
+                        .is_some_and(|current| current == names)
+                    {
+                        Arc::make_mut(&mut fingerprint)[key] = json!(names);
+                    }
+                }
+            }
             let handle = Arc::new(RunHandle {
                 call_id: call_id.clone(),
                 turn_id: self.turn_id.to_string(),
-                fingerprint: self.fingerprint.clone(),
+                fingerprint,
                 slot: index,
                 harness: crate::debug_cli::redact_str(&route.harness, &self.secrets).into_owned(),
                 model: route
@@ -1516,16 +1630,24 @@ impl DispatchEnv {
                 }
             }
 
-            let deadline = (self.timeout_ms != 0)
-                .then(|| Instant::now() + Duration::from_millis(self.timeout_ms));
             let wt_session = if worktree {
-                match WorktreeSession::create(&self.cwd, &call_id, &self.cancel) {
-                    Ok(ws) => Some(ws),
+                let ws = match WorktreeSession::create(&self.cwd, &call_id, &self.cancel) {
+                    Ok(ws) => ws,
                     Err(e) => {
                         let msg = format!("Failed to create isolated git worktree: {e}");
                         return TargetRunResult::error(call_id, msg);
                     }
+                };
+                if let Some(seed) = &target.seed_patch {
+                    if let Err(e) = ws.apply_seed_patch(seed) {
+                        ws.abort();
+                        return TargetRunResult::error(
+                            call_id,
+                            format!("Failed to apply carried patch {}: {e}", seed.display()),
+                        );
+                    }
                 }
+                Some(ws)
             } else {
                 None
             };
@@ -1554,6 +1676,7 @@ impl DispatchEnv {
                         receipt: None,
                         formatted: format!("[id={call_id} | status=failed]\n{error}"),
                         metrics: Default::default(),
+                        child_metrics: Vec::new(),
                         call_id,
                         failed: true,
                         raw_body: error.into_owned(),
@@ -1583,6 +1706,17 @@ impl DispatchEnv {
                 let width = crate::delegation::width();
                 let batches = crate::delegation::rounds();
                 effective_prompt.push_str(&format!("\nUp to {batches} batches of 1 to {width} parallel read-only children are available via {tool}. Maximum route {route:?}. All branches share a finite task budget. Stop when the task is solved or a budget limit is reached. Only delegate when requested or necessary. You decide whether to call it. When delegating, pass down the intended remaining work. Never simulate the result or use any other delegation mechanism."));
+                if let Some(names) = handle.fingerprint["leaf_mcps"]
+                    .as_array()
+                    .filter(|names| !names.is_empty())
+                {
+                    let list = names
+                        .iter()
+                        .map(|name| name.as_str().unwrap())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    effective_prompt.push_str(&format!("\nDelegated final leaves have read-only access to MCPs: {list}. Offload noisy web, DOM, or search tasks to leaves so raw outputs stay out of your context."));
+                }
             }
             let mut req = RunRequest {
                 call_id: call_id.clone(),
@@ -1618,6 +1752,7 @@ impl DispatchEnv {
                         receipt: None,
                         formatted: format!("[id={call_id} | status=failed]\n{error}"),
                         metrics: Default::default(),
+                        child_metrics: Vec::new(),
                         call_id,
                         failed: true,
                         raw_body: error.into_owned(),
@@ -1637,11 +1772,13 @@ impl DispatchEnv {
             }
 
             #[cfg(unix)]
-            let _lease = match crate::delegation::attach(
+            let lease = match crate::delegation::attach(
                 &mut spec,
                 &handle,
                 self.cancel.clone(),
                 deadline,
+                self.budget.clone(),
+                Arc::clone(&collected_metrics),
             ) {
                 Ok(lease) => lease,
                 Err(e) => return TargetRunResult::error(call_id, e.to_string()),
@@ -1658,6 +1795,7 @@ impl DispatchEnv {
                 ws.finalize_until(gate, &|| {
                     handle.cancel.load(Ordering::Acquire)
                         || crate::sandbox::is_cancelled(&self.cancel)
+                        || expired()
                 })
             };
             let _schedule_scope = crate::sandbox::scheduler::scope(&handle.call_id);
@@ -1667,6 +1805,8 @@ impl DispatchEnv {
                 self.cancel.clone(),
                 self.max_auto_resumes,
             );
+            #[cfg(unix)]
+            drop(lease);
             if state.quota_limited || state.http_429 {
                 crate::sandbox::scheduler::limited();
                 catalog::record_quota(
@@ -1721,6 +1861,8 @@ impl DispatchEnv {
                         || handle.cancel.load(Ordering::Acquire)
                     {
                         "cancelled"
+                    } else if expired() {
+                        "timeout"
                     } else {
                         "failed"
                     };
@@ -1728,9 +1870,14 @@ impl DispatchEnv {
                         receipt: None,
                         formatted: format!("[id={call_id} | status={status_label}]\n{error}"),
                         metrics: Default::default(),
+                        child_metrics: Vec::new(),
                         call_id,
                         failed: true,
-                        raw_body: error.into_owned(),
+                        raw_body: if status_label == "timeout" {
+                            format!("[status=timeout] {error}")
+                        } else {
+                            error.into_owned()
+                        },
                     };
                 }
             };
@@ -1739,6 +1886,7 @@ impl DispatchEnv {
             outcome.stderr_tail =
                 crate::debug_cli::redact_str(&outcome.stderr_tail, &self.secrets).into_owned();
             let wt_summary = wt_session.map(finalize);
+            outcome.timed_out |= expired();
             if let Some(wt) = &wt_summary {
                 delivery_state = wt.delivery.state;
             }
@@ -1949,7 +2097,7 @@ impl DispatchEnv {
             let diff_stat =
                 crate::debug_cli::redact_str(&stat[..stat.floor_char_boundary(256)], &self.secrets)
                     .into_owned();
-            if let Some(wt) = wt_summary {
+            if let Some(wt) = &wt_summary {
                 if !wt.delivery.out_of_scope_files.is_empty() {
                     out.push_str(&format!(
                         "\n[scope warning: {} out-of-scope files; see patch manifest]",
@@ -1962,17 +2110,19 @@ impl DispatchEnv {
                     wt.skipped_untracked
                 ));
                 }
-                if let Some(err) = wt.export_error {
+                if let Some(err) = &wt.export_error {
                     let kept = wt
                         .preserved_worktree
-                        .map(|p| format!("; checkout preserved at {}", p.display()))
-                        .unwrap_or_default();
+                        .as_ref()
+                        .map_or_else(String::new, |p| {
+                            format!("; checkout preserved at {}", p.display())
+                        });
                     out.push_str(&format!("\n\n[worktree export error: {err}{kept}]"));
                 } else {
                     if !wt.diff_stat.is_empty() {
                         out.push_str(&format!("\n\n[worktree diff]\n{}", wt.diff_stat));
                     }
-                    if let Some(pp) = wt.patch_path {
+                    if let Some(pp) = &wt.patch_path {
                         put_fields!(metadata; "patch": json!(pp));
                         out.push_str(&format!("\n[patch ready: `git apply {}`]", pp.display()));
                     }
@@ -2002,20 +2152,57 @@ impl DispatchEnv {
                 progress.inc_completed();
             }
 
+            let mut receipt = TargetReceipt {
+                execution: execution_state,
+                delivery: delivery_state,
+                diff_stat,
+                validation_failed: validation_error.is_some(),
+                artifact_path: saved_path,
+                patch_path: None,
+                export_error: None,
+                preserved_worktree: None,
+                out_of_scope_count: 0,
+                out_of_scope_preview: Vec::new(),
+                verify_requested: policy.verifier.is_some(),
+                verify_status: "none",
+                verify_exit_code: None,
+                verify_output_tail: String::new(),
+            };
+            if let Some(wt) = wt_summary {
+                let redact = |s: &str| crate::debug_cli::redact_str(s, &self.secrets).into_owned();
+                receipt.patch_path = wt.patch_path;
+                receipt.export_error = wt.export_error.as_deref().map(redact);
+                receipt.preserved_worktree = wt.preserved_worktree;
+                receipt.out_of_scope_count = wt.delivery.out_of_scope_files.len();
+                receipt.out_of_scope_preview = wt
+                    .delivery
+                    .out_of_scope_files
+                    .iter()
+                    .take(4)
+                    .map(|name| crate::stream::truncate_chars(&redact(name), 128).to_owned())
+                    .collect();
+                receipt.verify_status = wt.delivery.verify_status;
+                if receipt.verify_requested {
+                    receipt.verify_exit_code = wt.delivery.verify_exit_code;
+                    let tail = redact(&wt.delivery.verify_output_tail);
+                    let offset = tail.char_indices().rev().nth(499).map_or(0, |(i, _)| i);
+                    receipt.verify_output_tail = tail[offset..].to_owned();
+                }
+            }
             TargetRunResult {
-                receipt: Some(TargetReceipt {
-                    execution: execution_state,
-                    delivery: delivery_state,
-                    diff_stat,
-                    validation_failed: validation_error.is_some(),
-                }),
+                receipt: Some(receipt),
                 metrics,
+                child_metrics: Vec::new(),
                 call_id,
                 failed,
                 raw_body: full_body,
                 formatted: out,
             }
         })();
+        #[cfg(unix)]
+        {
+            result.child_metrics = std::mem::take(&mut *collected_metrics.lock().unwrap());
+        }
         result.formatted =
             crate::debug_cli::redact_str(&result.formatted, &self.secrets).into_owned();
         result.raw_body =
@@ -2168,18 +2355,19 @@ fn run_turns(
                 true
             });
         }
-        let app_outcome = if prep.adapter.id() == "codex" && handle.steering_mode() == Steering::Live {
-            codex_app_server::run(
-                prep.req,
-                prep.spec,
-                prep.state,
-                &handle,
-                deadline,
-                dispatch_cancel.clone(),
-            )?
-        } else {
-            None
-        };
+        let app_outcome =
+            if prep.adapter.id() == "codex" && handle.steering_mode() == Steering::Live {
+                codex_app_server::run(
+                    prep.req,
+                    prep.spec,
+                    prep.state,
+                    &handle,
+                    deadline,
+                    dispatch_cancel.clone(),
+                )?
+            } else {
+                None
+            };
         let mut exec = match app_outcome {
             Some(exec) => exec,
             None => {
@@ -2555,11 +2743,22 @@ fn parse_targets(
                         service_tier: setting(t, "service_tier")?,
                         effort: setting(t, "effort")?,
                         prompt_override: t.get("prompt").and_then(Value::as_str).map(String::from),
+                        delegate_to: None,
+                        leaf_mcps: None,
+                        seed_patch: None,
                     })
                 })
                 .collect();
         }
     }
+    let names = |key: &str| {
+        args[key].as_array().map(|values| {
+            values
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect()
+        })
+    };
     Ok(vec![DispatchTarget {
         task_name: name(args)?,
         mode: None,
@@ -2578,6 +2777,9 @@ fn parse_targets(
         service_tier: setting(args, "service_tier")?,
         effort: setting(args, "effort")?,
         prompt_override: None,
+        delegate_to: names("delegate_to"),
+        leaf_mcps: names("leaf_mcps"),
+        seed_patch: None,
     }])
 }
 
@@ -2611,7 +2813,13 @@ pub fn build_status_report_with_options(
             "mcps": inv.mcps,
             "plugins": inv.plugins,
         );
-        if a.id() == "codex" && a.is_available() && discovery::bins().codex.as_ref().is_some_and(|p| p.to_string_lossy() == a.binary_display()) {
+        if a.id() == "codex"
+            && a.is_available()
+            && discovery::bins()
+                .codex
+                .as_ref()
+                .is_some_and(|p| p.to_string_lossy() == a.binary_display())
+        {
             entry["binary_source"] = discovery::bins().codex_source.into();
             if let Some(version) = discovery::codex_version() {
                 entry["binary_version"] = version.into();
